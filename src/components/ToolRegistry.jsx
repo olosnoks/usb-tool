@@ -158,7 +158,7 @@ export function renderTool(toolId, serial) {
     case 'usb-inspector':
     case 'autopsy':
     case 'usb-descriptors':
-      return <UsbInspectorWorkbench initialTab={toolId === 'usb-descriptors' ? 'descriptors' : 'recon'} isConnected={isConnected} onSendRawBytes={sendRawBytes} onSendString={sendString} onToggleSignal={toggleSignal} onBaudRateChange={setBaudRate} currentBaudRate={baudRate} onLogMessage={addLog} boards={boards} activeBoardId={activeBoardId} onSelectBoard={setActiveBoardId} />;
+      return <UsbInspectorWorkbench initialTab={toolId === 'autopsy' ? 'recon' : 'descriptors'} isConnected={isConnected} onSendRawBytes={sendRawBytes} onSendString={sendString} onToggleSignal={toggleSignal} onBaudRateChange={setBaudRate} currentBaudRate={baudRate} onLogMessage={addLog} boards={boards} activeBoardId={activeBoardId} onSelectBoard={setActiveBoardId} />;
     case 'esp-dump': return <EspMemoryInspector isConnected={isConnected} port={port} onLogMessage={addLog} />;
     case 'programmers':
     case 'ch341a':

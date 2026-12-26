@@ -1,36 +1,43 @@
 import React, { useState } from 'react';
-import { Usb, FileSearch } from 'lucide-react';
+import { Network, Terminal, Zap, BookOpen } from 'lucide-react';
 import UsbReconDeck from '../UsbReconDeck';
 import UsbDescriptorExplorer from './UsbDescriptorExplorer';
+import { ToolbarButton } from '../common/product';
+
+const VIEWS = [
+  { id: 'tree', label: 'Device tree', icon: Network },
+  { id: 'console', label: 'Raw console', icon: Terminal },
+  { id: 'knocks', label: 'Boot knocks', icon: Zap },
+  { id: 'notes', label: 'Teardown notes', icon: BookOpen }
+];
+const RECON_SECTION = { console: 'interrogate', knocks: 'forcer', notes: 'guide' };
 
 /**
- * USB Explorer & Autopsy — one place to interrogate a USB device. Two views:
- * "Recon & Autopsy" (mystery-chip analysis, baud hunting, serial-assisted recon)
- * and "Descriptor Explorer" (lsusb -v in the browser). Both panes stay mounted so
- * neither loses its connected device when you switch tabs.
+ * USB Explorer & Autopsy: one place to interrogate a USB device. The descriptor
+ * tree (lsusb -v in the browser) and the raw-transfer console stay mounted so
+ * neither loses its device when you switch views; the sample device is shared.
  */
 export default function UsbInspectorWorkbench({ initialTab = 'recon', ...reconProps }) {
-  const [tab, setTab] = useState(initialTab === 'descriptors' ? 'descriptors' : 'recon');
+  const [view, setView] = useState(initialTab === 'descriptors' ? 'tree' : 'console');
+  const [sample, setSample] = useState(false);
+  const [handoff, setHandoff] = useState(null);
 
-  const Tab = ({ id, icon: Icon, label }) => (
-    <button
-      onClick={() => setTab(id)}
-      className={`px-3 py-1.5 text-sm rounded-t border-b-2 inline-flex items-center gap-1.5 ${
-        tab === id ? 'border-amber-500 text-amber-300 bg-slate-900' : 'border-transparent text-gray-400 hover:text-gray-200'
-      }`}
-    >
-      <Icon size={14} /> {label}
-    </button>
-  );
+  const viewSwitch = VIEWS.map((v) => (
+    <ToolbarButton key={v.id} icon={v.icon} label={v.label} active={view === v.id} onClick={() => setView(v.id)} />
+  ));
+  const openConsole = (device) => {
+    if (device && !sample) setHandoff({ device });
+    setView('console');
+  };
 
   return (
-    <div className="w-full min-w-0 max-w-full">
-      <div className="flex gap-1 border-b border-slate-800 px-2 pt-2">
-        <Tab id="recon" icon={Usb} label="Recon & Autopsy" />
-        <Tab id="descriptors" icon={FileSearch} label="Descriptor Explorer" />
+    <div className="h-full min-h-0 w-full min-w-0 max-w-full">
+      <div className={view === 'tree' ? 'h-full min-h-0' : 'hidden'}>
+        <UsbDescriptorExplorer viewSwitch={viewSwitch} sample={sample} onSampleChange={setSample} onOpenConsole={openConsole} />
       </div>
-      <div className={tab === 'recon' ? '' : 'hidden'}><UsbReconDeck {...reconProps} /></div>
-      <div className={tab === 'descriptors' ? '' : 'hidden'}><UsbDescriptorExplorer /></div>
+      <div className={view === 'tree' ? 'hidden' : 'h-full min-h-0'}>
+        <UsbReconDeck {...reconProps} viewSwitch={viewSwitch} section={RECON_SECTION[view]} sample={sample} onSampleChange={setSample} handoff={handoff} />
+      </div>
     </div>
   );
 }
