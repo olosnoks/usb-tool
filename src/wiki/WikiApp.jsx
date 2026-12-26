@@ -330,6 +330,7 @@ export default function WikiApp() {
     let inTable = false;
     let tableRows = [];
     let keyIdx = 0;
+    let listStarted = false; // numbered items since the last heading
 
     const flushTable = () => {
       if (!inTable || tableRows.length === 0) return;
@@ -470,6 +471,23 @@ export default function WikiApp() {
       }
 
       // Headings
+      if (/^#{1,4} /.test(line)) listStarted = false;
+
+      // An image on its own line: a figure with a caption
+      const image = line.match(/^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/);
+      if (image) {
+        const [, caption, src] = image;
+        elements.push(
+          <figure key={`fig-${keyIdx++}`} className="my-5">
+            <a href={src} target="_blank" rel="noopener noreferrer" title="Open full size" className="block overflow-hidden rounded-xl border border-[#262c3d] bg-[#0e111a] shadow-lg">
+              <img src={src} alt={caption} loading="lazy" className="block w-full h-auto" />
+            </a>
+            {caption && <figcaption className="mt-2 text-center text-[11px] font-mono text-slate-400">{caption}</figcaption>}
+          </figure>
+        );
+        continue;
+      }
+
       if (line.startsWith('# ')) {
         elements.push(
           <h1 key={`h1-${keyIdx++}`} className="text-2xl sm:text-3xl font-extrabold text-slate-100 tracking-tight mt-2 mb-4 pb-2 border-b border-[#222736]">
@@ -502,8 +520,11 @@ export default function WikiApp() {
           </li>
         );
       } else if (/^\d+\.\s*/.test(line)) {
+        // The first numbered item under a heading restarts at its own number.
+        const start = listStarted ? undefined : parseInt(line, 10);
+        listStarted = true;
         elements.push(
-          <li key={`oli-${keyIdx++}`} className="text-xs sm:text-sm text-slate-300 ml-4 list-decimal mb-1.5 leading-relaxed">
+          <li key={`oli-${keyIdx++}`} value={start} className="text-xs sm:text-sm text-slate-300 ml-4 list-decimal mb-1.5 leading-relaxed">
             {renderInline(line.replace(/^\d+\.\s*/, ''))}
           </li>
         );

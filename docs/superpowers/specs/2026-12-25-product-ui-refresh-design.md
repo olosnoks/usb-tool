@@ -85,6 +85,17 @@ article (what it does, how-to, limits, screenshots) and the README row.
 | FIDO2 Security Key | Key manager: key card with capability chips, WebAuthn lab |
 | BadUSB and Payload Studio | Script IDE: line-numbered editor, diagnostics gutter, simulated keyboard |
 
+## Owner decisions (2026-12-25, multiple-choice round)
+
+- **Look:** each tool is laid out like its real counterpart.
+- **Finish:** per-tool skins. Each tool has its own colour identity, surface texture
+  (`ProductShell` `surface`) and model-plate `brand`, while still following the app themes.
+- **Features:** open audit items plus the next tier of useful features for each tool
+  (for example PTP device property control). The audits' large items (scrcpy-style
+  mirroring, NTFS/ext browsing) and anything needing a new runtime library stay out.
+- **Wiki:** step-by-step how-tos for each main job with a screenshot at every step,
+  plus limits and troubleshooting.
+
 ## Left to the builder
 
 Exact component props, per-tool accent choice, which screenshot states best explain each

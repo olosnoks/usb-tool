@@ -41,7 +41,7 @@
 
 **Interfaces (Produces):**
 - `accents.js`: `ACCENTS` keyed by `'cyan'|'amber'|'emerald'|'rose'|'violet'|'sky'|'orange'|'teal'|'indigo'|'pink'`, each `{ text, border, bg, glow, solid }` as full static Tailwind class strings.
-- `ProductShell({ title, subtitle, icon, accent='cyan', status, actions, toolbar, footer, children })`; `status` is `{ state: 'idle'|'ready'|'busy'|'error'|'offline', label }`. Root element carries `data-product-shell`.
+- `ProductShell({ title, subtitle, icon, accent='cyan', surface='flat', brand, status, actions, toolbar, footer, children })`; `surface` is `'flat'|'brushed'|'grid'|'scanline'|'paper'|'carbon'`; `brand` is a short model-plate string; the accent is provided through context (`useAccent()`), so kit parts default to it; `status` is `{ state: 'idle'|'ready'|'busy'|'error'|'offline', label }`. Root element carries `data-product-shell`.
 - `StatusLamp({ state, label })`, `Chip({ accent, icon, children })`.
 - `Panel({ title, icon, actions, accent, padded=true, className, children })`.
 - `Readout({ label, value, unit, accent, size='md', hint })`, sizes `'sm'|'md'|'lg'`, tabular mono digits.
@@ -79,10 +79,11 @@ Every tool task follows the same steps; the table gives files, identity and know
 
 - [ ] Read the workbench, its utils and tests, its audit section and its current wiki article. List which audit gaps and bugs are still open in the code.
 - [ ] For each open, feasible item: write the failing Vitest test with a mocked transport, implement, pass. Skip rows the audit marks not feasible.
-- [ ] Rebuild the UI on the kit with the identity above: `ProductShell` with a real status, an `EmptyState` for no device, kit panels and tables in a layout no other tool shares. Keep every existing capability and every `data-testid` the tests use.
+- [ ] Add the next tier: the one to three most useful features a user of the real counterpart would miss, sized S or M, with tests. No L items, no new runtime libraries.
+- [ ] Rebuild the UI on the kit with the identity above and its own skin (accent, `surface`, `brand` that no other tool uses): `ProductShell` with a real status, an `EmptyState` for no device, kit panels and tables in a layout no other tool shares. Keep every existing capability and every `data-testid` the tests use.
 - [ ] Add a component test: renders with no device (empty state visible), and a disconnect sets the status to offline where the tool holds a connection.
-- [ ] Write `scripts/shots/<tool-id>.mjs` with 3 to 5 shots (overview, the main working states using sample data or a fixture file where the tool offers one, one narrow 420 px shot). Run `node scripts/wiki-shots.mjs <tool-id>`, open the PNGs and fix what looks wrong.
-- [ ] Rewrite the wiki article: what it is, what you need, a numbered how-to for each main job with the screenshots embedded, limits and troubleshooting. Update the tool's `TOOL_GUIDES` entry to match.
+- [ ] Write `scripts/shots/<tool-id>.mjs` with one shot per how-to step (typically 6 to 12: overview, then each step of each main job using sample data or a fixture file where the tool offers one, plus one narrow 420 px shot). Run `node scripts/wiki-shots.mjs <tool-id>`, open the PNGs and fix what looks wrong.
+- [ ] Rewrite the wiki article: what it is, what you need, a numbered how-to for each main job with a screenshot embedded at every step, limits and troubleshooting. Update the tool's `TOOL_GUIDES` entry to match.
 - [ ] Run the tool's own tests plus `tests/demoHonesty.test.jsx`, `tests/wikiCoverage.test.js`.
 - [ ] Report: files changed, audit items closed, items left open and why, the one-line README/Sidebar description if it should change.
 
