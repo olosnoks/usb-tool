@@ -251,8 +251,11 @@ export class WebUsbSerialPort {
    * Control hardware lines (DTR, RTS, Break)
    */
   async setSignals(signals = {}) {
-    const dtr = signals.dataTerminalReady !== undefined ? signals.dataTerminalReady : true;
-    const rts = signals.requestToSend !== undefined ? signals.requestToSend : true;
+    // Like Web Serial, a line left out of the call keeps its last state (asserted until first set).
+    const dtr = signals.dataTerminalReady !== undefined ? !!signals.dataTerminalReady : (this._dtr ?? true);
+    const rts = signals.requestToSend !== undefined ? !!signals.requestToSend : (this._rts ?? true);
+    this._dtr = dtr;
+    this._rts = rts;
     const isBreak = !!signals.break;
 
     const vid = this.device.vendorId;
