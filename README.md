@@ -90,7 +90,7 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Warhog CYD & Piglet Suite | Companion app for Warhog CYD (Freenove ESP32-S3) and Piglet boards: flash, configure, browse the SD card, map and merge WiGLE logs |
 | Demo Wardrive Generator | Synthetic wardrive datasets and map art (SVG, CSV, KML, GeoJSON), clearly labelled as generated |
 | PortaPack Mayhem SDR | HackRF SDR receiver and scanner with FREQMAN, IQ capture, ADS-B, PortaPack mirror and flasher |
-| Proxmark3 / PM5 Suite | 13.56 MHz and 125 kHz RFID cloner, raw NG framing, WebFlash |
+| Proxmark3 / PM5 Suite | RFID and NFC card reader bench: identify cards, inspect and compare dumps, decode NDEF, raw NG framing |
 | Flipper Zero Suite | Screen remote, SD card manager and backup, file preview, CLI, device info |
 | Bluetooth LE Explorer | Web Bluetooth GATT client: services, notify, typed writes, Nordic DFU updates |
 
@@ -126,7 +126,7 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 
 | Tool | Description |
 |---|---|
-| Linux Setup & Drivers | Troubleshooter, udev rule builder, driver matrix and browser check |
+| Setup & Drivers | Troubleshooter, udev rule builder, driver matrix and browser check |
 | Pinouts Reference | Pin diagrams, connectors and wiring recipes |
 | Knowledge Base Wiki | Standalone documentation and firmware manual |
 | Session Log & Report | Timeline of devices, actions and errors, with notes and a Markdown / HTML / JSON report |

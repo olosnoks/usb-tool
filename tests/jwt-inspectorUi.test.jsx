@@ -81,11 +81,16 @@ describe('JwtInspectorWorkbench', () => {
     expect(out).toContain('jwt-findings');
   });
 
-  it('never offers to fetch keys named by the token', async () => {
+  it('offers key fetching only as a labelled, warned action', async () => {
     const enc = (o) => btoa(JSON.stringify(o)).replace(/=+$/, '');
     const out = html({ initialToken: `${enc({ alg: 'RS256', jku: 'https://keys.example.com/jwks' })}.${enc({ iss: 'https://login.example.com' })}.AAAA` });
-    expect(out).not.toMatch(/Fetch JWKS/);
-    expect(out).toContain('never fetched');
+    expect(out).toContain('data-jwks-fetch');
+    expect(out).toContain('Fetch JWKS from jku (untrusted)');
+    expect(out).toContain('Fetch JWKS from iss');
+    expect(out).toContain('whoever made the token chose them');
+    // HMAC tokens and tokens that name no https address get no fetch buttons.
+    expect(html({ initialToken: `${enc({ alg: 'HS256', jku: 'https://keys.example.com/jwks' })}.${enc({ iss: 'https://login.example.com' })}.AAAA` })).not.toContain('data-jwks-fetch');
+    expect(html({ initialToken: `${enc({ alg: 'RS256' })}.${enc({ iss: 'login.example.com' })}.AAAA` })).not.toContain('data-jwks-fetch');
   });
 
   it('shows a message for junk and the segment table for a JWE', async () => {

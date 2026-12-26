@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   decodeJwt, analyzeClaims, verifyJwt, signJwt, selectJwk, secretToBytes, headerWarnings,
-  b64urlToBytes, bytesToB64url, decodeJwe, keyKind, describeJwks,
+  b64urlToBytes, bytesToB64url, decodeJwe, keyKind, describeJwks, fetchJwks, fetchJwksForIssuer,
 } from '../src/utils/jwt.js';
 
 const SAMPLE = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
@@ -329,5 +329,24 @@ describe('components render', () => {
     expect(html).toContain('Encoded token');
     expect(html).toContain('John Doe');
     expect(html).toContain('Sign');
+  });
+});
+
+describe('JWKS fetching (explicit, https only)', () => {
+  it('fetches a JWKS through the supplied fetch function (https only) and discovers it from iss', async () => {
+    const calls = [];
+    const doc = { keys: [{ kty: 'oct', kid: '1', k: 'AA' }] };
+    const fetchImpl = async (url) => {
+      calls.push(url);
+      if (url.endsWith('/.well-known/openid-configuration')) return { ok: true, status: 200, text: async () => JSON.stringify({ jwks_uri: 'https://idp.example/keys' }) };
+      if (url === 'https://idp.example/keys') return { ok: true, status: 200, text: async () => JSON.stringify(doc) };
+      return { ok: false, status: 404, text: async () => '' };
+    };
+    expect(await fetchJwks('https://idp.example/keys', fetchImpl)).toEqual(doc);
+    const r = await fetchJwksForIssuer('https://idp.example/', fetchImpl);
+    expect(r.url).toBe('https://idp.example/keys');
+    await expect(fetchJwks('http://idp.example/keys', fetchImpl)).rejects.toThrow(/https/);
+    await expect(fetchJwks('https://idp.example/missing', fetchImpl)).rejects.toThrow(/404/);
+    expect(calls.every((c) => c.startsWith('https://'))).toBe(true);
   });
 });

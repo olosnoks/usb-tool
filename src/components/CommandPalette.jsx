@@ -180,7 +180,7 @@ export default function CommandPalette({
       },
       {
         id: 'sub-rfid-nfc',
-        name: 'Open Proxmark RFID & NFC Cloner',
+        name: 'Open Proxmark RFID & NFC Reader',
         category: 'RF, WIRELESS & BADGES',
         icon: Radio,
         toolId: 'rfid-nfc',

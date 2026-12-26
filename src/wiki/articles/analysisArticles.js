@@ -146,6 +146,111 @@ The input rail, list, tree, hex and inspector stack in one column.
 | Hex pane | 8 or 16 bytes per row |
 | Inspector | Values and bits, checksum and CRC, struct template |
 
+## Background: 802.11 frames, the WPA handshake and framing
+
+Reference notes for reading what the lab shows. Nothing here is a step in the tool.
+
+
+When an ESP32 Wi-Fi radio enters promiscuous mode (\`esp_wifi_set_promiscuous(true)\`), the baseband MAC filter is bypassed. Every valid RF packet on the tuned 2.4GHz channel is captured and delivered to the software callback with an \`esp_wifi_promiscuous_pkt_t\` header containing:
+- **RSSI (Received Signal Strength Indicator)**: Received power in dBm (e.g. \`-45 dBm\` is strong, \`-88 dBm\` is faint).
+- **Secondary Channel / Channel Frequency**: Which 20MHz/40MHz channel the frame arrived on.
+- **Timestamp & Noise Floor**: Internal microsecond hardware clock.
+
+### The IEEE 802.11 MAC Frame Structure
+Every raw Wi-Fi frame conforms to this binary format:
+\`\`\`
++--------------------+--------------+--------------+--------------+--------------+-------------+---------------+----------+
+| Frame Control (2B) | Duration(2B) | Address 1(6B)| Address 2(6B)| Address 3(6B)| Seq Ctrl(2B)| Payload (N B) | FCS (4B) |
++--------------------+--------------+--------------+--------------+--------------+-------------+---------------+----------+
+\`\`\`
+
+<details>
+<summary>Deep Dive: 802.11 Frame Control Bitmask & EAPOL 4-Way Handshake Cryptographic Math</summary>
+
+#### 16-Bit Frame Control Field Bitmask
+The first 2 bytes of every 802.11 packet dictate how the rest of the MAC header must be parsed:
+
+| Bit Range | Field Name | Meaning & Common Values |
+| :--- | :--- | :--- |
+| **B0 - B1** | Protocol Version | Always \`00\` in modern 802.11 networks. |
+| **B2 - B3** | Type | \`00\` = Management, \`01\` = Control, \`10\` = Data, \`11\` = Reserved. |
+| **B4 - B7** | Subtype | Detailed frame action (e.g. \`1000\` = Beacon, \`0100\` = Probe Req, \`1100\` = Deauth). |
+| **B8** | To DS | \`1\` if destination is the Distribution System (wired AP backbone). |
+| **B9** | From DS | \`1\` if frame originated from the Distribution System. |
+| **B10** | More Fragments | \`1\` if higher-layer packet was fragmented into multiple frames. |
+| **B11** | Retry | \`1\` if frame is a retransmission due to missing 802.11 ACK. |
+| **B12** | Power Mgmt | \`1\` if transmitter station is entering 802.11 Power Save mode. |
+| **B13** | More Data | \`1\` if AP has buffered frames ready for power-saving station. |
+| **B14** | Protected Frame | \`1\` if payload is encrypted (WEP, TKIP, CCMP AES, GCMP). |
+| **B15** | Order | \`1\` if StrictlyOrdered transmission service is requested. |
+
+#### EAPOL 4-Way Handshake Mathematical Key Derivation
+To authenticate and generate the session encryption keys without transmitting passwords over the air, WPA/WPA2 utilizes the 4-way handshake:
+
+1. **PMK (Pairwise Master Key)**: Derived from the WPA passphrase and SSID using PBKDF2:
+   \`\`\`text
+   PMK = PBKDF2(HMAC-SHA1, Passphrase, SSID, 4096 iterations, 256 bits)
+   \`\`\`
+2. **Message 1 (AP -> Station)**: The AP generates a 256-bit random number called the **ANonce** and transmits it with a Key Replay Counter.
+3. **Message 2 (Station -> AP)**: The station generates its own 256-bit random number called the **SNonce**. The station now has all 5 inputs to derive the **PTK (Pairwise Transient Key)**:
+   \`\`\`text
+   PTK = PRF-512(PMK, "Pairwise key expansion", Min(AA,SPA) || Max(AA,SPA) || Min(ANonce,SNonce) || Max(ANonce,SNonce))
+   \`\`\`
+   - \`AA\`: Access Point MAC Address (6 bytes).
+   - \`SPA\`: Station Supplicant MAC Address (6 bytes).
+   - The station calculates a **MIC (Message Integrity Code)** using the KCK (Key Confirmation Key, bits 0-127 of PTK) and attaches it to Message 2.
+4. **Message 3 (AP -> Station)**: The AP verifies the MIC, increments the replay counter, and transmits the **GTK (Group Temporal Key)** encrypted with the KEK (Key Encryption Key).
+5. **Message 4 (Station -> AP)**: Final confirmation MIC from the station. Both sides now activate AES-CCMP encryption.
+
+</details>
+
+<details>
+<summary>Custom Protocol Framer: SLIP & Byte Stuffing Background</summary>
+
+The **Packet Framer** supports three framing modes: **Start / End Byte** (custom hex delimiters, default \`0xAA\` / \`0x55\`), **Fixed Length** (default 16 bytes) and **SLIP (0xC0)**. COBS is background only: it appears in the tab's name but the framer has no COBS mode.
+
+#### SLIP (Serial Line Internet Protocol — RFC 1055)
+- **Frame End**: \`0xC0\` (Octal \`0300\`).
+- **Frame Escape**: \`0xDB\` (Octal \`0333\`).
+- If data byte is \`0xC0\`, the sender replaces it with \`0xDB 0xDC\`.
+- If data byte is \`0xDB\`, the sender replaces it with \`0xDB 0xDD\`.
+- The tool's SLIP mode cuts the stream at \`0xC0\` boundaries. It does not un-escape the payload.
+
+#### COBS (Consistent Overhead Byte Stuffing) — background
+- Encodes a packet of *N* bytes with at most one extra byte per 254 bytes (rounded up) of overhead.
+- Removes all zero (\`0x00\`) bytes from the payload so \`0x00\` can serve as the packet delimiter.
+
+</details>
+
+<details>
+<summary>Deep Dive: Alfa Network Wi-Fi Adapters & Kismet REST / WebSocket Architecture</summary>
+
+#### 1. Alfa Wi-Fi Adapter Chipset Matrix
+Alfa Network USB adapters are the global gold standard for 802.11 monitor mode, raw frame capture, and penetration auditing:
+
+| Model | Silicon Chipset | Frequency Bands | Max Radiated Power | Linux Kernel Driver | Special Characteristics |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **AWUS036ACH** | Realtek RTL8812AU | 2.4 GHz & 5 GHz (802.11ac) | Up to 1000 mW (30 dBm) | \`rtl8812au-dkms\` | 2x2 MIMO dual-dipole. The most widely deployed dual-band 802.11ac audit card. |
+| **AWUS1900** | Realtek RTL8814AU | 2.4 GHz & 5 GHz (802.11ac) | High Power (Quad Amp) | \`rtl8814au-dkms\` | 4T4R quad-antenna array for high-density enterprise 5GHz spectrum audits. |
+| **AWUS036NHA** | Qualcomm Atheros AR9271 | 2.4 GHz (802.11b/g/n) | 28 dBm | \`ath9k_htc\` (In-Tree) | 100% open-source firmware. Legendary frame injection and low-level MAC stability. |
+| **AWUS036AXM** | MediaTek MT7921AUN | 2.4, 5 & 6 GHz (Wi-Fi 6E) | Standard High Efficiency | \`mt7921u\` (Linux 5.18+) | Next-gen Wi-Fi 6E (802.11ax) capture supporting pristine 6GHz UNII-5 to UNII-8 channels. |
+| **AWUS036NH** | Ralink RT3070 | 2.4 GHz (802.11b/g/n) | 2000 mW (Ultra-High) | \`rt2800usb\` (In-Tree) | Exceptional receiver sensitivity for long-range rural or perimeter auditing. |
+| **Panda PAU09** | Ralink RT5572 | 2.4 GHz & 5 GHz (802.11a/b/g/n N600) | High Gain Dual-Band | \`rt2800usb\` (In-Tree) | Dual-band 2x2:2 MIMO (300Mbps + 300Mbps) with out-of-the-box monitor mode & frame injection. |
+
+#### 2. Kismet Daemon REST & WebSocket API Specification
+Kismet functions as a headless multi-threaded C++ RF capture engine serving real-time JSON and WebSockets on port \`2501\`:
+- \`GET /system/status.json\`: Server health, memory, thread pool, and total packets per second.
+- \`GET /devices/views/all/devices.json\`: Master device catalog containing BSSID, SSID, channel frequency, signal RSSI (min/max/current), cryptography types, associated clients, and OUI vendors.
+- \`GET /alerts/all_alerts.json\`: Wireless Intrusion Detection System (WIDS) alerts (Deauth floods, Rogue APs, Channel hop violations).
+- \`GET /channels/channels.json\`: Channel utilization and RF congestion across 2.4GHz and 5GHz bands.
+- \`GET /pcap/all.pcapng\`: Real-time streaming PCAP-NG capture file directly from monitor interfaces.
+- \`ws://localhost:2501/devices/views/all/devices.ws\`: High-throughput binary WebSocket stream pushing delta device updates without polling overhead.
+
+#### 3. WIDS Alerts
+The **WIDS Intrusion Alerts** tab lists the alerts Kismet itself raises (the tool polls the server's alert list and colors them by severity). Typical Kismet alerts cover deauthentication floods, suspected rogue / evil-twin access points and malformed probe responses. The detection thresholds belong to Kismet, not to this tool.
+
+</details>
+
 ## Limits
 
 - A browser cannot capture from a network card or put a Wi-Fi radio in monitor mode. Capture with other tools and open the file, or send bytes over serial.

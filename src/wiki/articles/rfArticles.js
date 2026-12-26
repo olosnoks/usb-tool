@@ -171,68 +171,120 @@ The Flipper's RPC protocol and file formats come from the [flipperzero-firmware]
     id: 'proxmark',
     toolId: 'proxmark',
     category: 'rf',
-    title: 'Proxmark3 / PM5 Suite — RFID & NFC Auditing Laboratory & Flasher',
-    summary: 'Exhaustive Proxmark3 guide: PM3 NG framing protocol (magic 0x424d5033), CommandTree schema, risk classification, HF 14A card analysis, LF EM410x/T5577 cloning, and WebFlash firmware burning.',
-    tags: ['Proxmark3', 'RFID', 'NFC', 'Mifare', '125kHz', '13.56MHz', 'T5577', 'EM4100', 'Iceman', 'WebFlash', 'PM3RDV4'],
-    readTime: '28 min read',
+    title: 'Proxmark3 / PM5 Suite: card inspection station',
+    summary: 'Identify ISO 14443A cards with a Proxmark3, read dumps from file with MIFARE Classic access-bit decoding, compare two dumps, decode NDEF, load client logs and export what was read.',
+    tags: ['Proxmark3', 'RFID', 'NFC', 'Mifare', 'NTAG', 'NDEF', '125kHz', '13.56MHz', 'Iceman', 'PM3RDV4'],
+    readTime: '8 min read',
     content: `
-# Proxmark3 / PM5 Suite — RFID & NFC Laboratory Manual
+# Proxmark3 / PM5 Suite
 
-The **Proxmark3 Suite** is a full-featured browser client and flashing workbench for Proxmark3 Easy, RDV4, and PM5 hardware. Sourced directly from official RFID Research Group (Iceman) protocol specifications and the internal \`src/protocols/pm3/\` codebase, this guide documents the binary NG packet framing, command execution schema, risk classification, card cracking workflows, and recovery flashing.
+A card inspection station in the browser. It stands in for the reading and looking side of the Proxmark3 desktop client: identify a card, understand what it is, open dumps you already have, and keep a record of what you saw.
 
----
+Only read cards that are yours or that you have written permission to examine.
 
-### 1. What Is This Tool & Why Do You Need It?
+## What you need
 
-The **Proxmark3** by Jonathan Westhues and expanded by the open-source **RfidResearchGroup (Iceman fork)** is the undisputed gold standard for RFID and NFC research. It combines an FPGA and ARM Cortex-M micro-controller with high-Q tuned antennas to intercept, sniff, emulate, and clone radio transponders spanning 125kHz Low Frequency (LF) and 13.56MHz High Frequency (HF).
+- **To read a card:** a Proxmark3 or PM5 on USB, running firmware that answers the NG protocol.
+- **Browser:** desktop Chrome or Edge (Web Serial).
+- **Drivers:** none on Linux, macOS and current Windows (the device is a USB serial port). On Linux your user needs access to serial ports (usually the \`dialout\` group).
+- **Nothing at all** for the sample device, dump viewer, access-bit decoder, compare, NDEF decoder and client log reader.
 
-Traditionally, using a Proxmark3 required installing Linux, compiling large C/C++ codebases, compiling custom flash tools, and memorizing hundreds of command-line flags.
-The **Proxmark3 Suite** communicates with the hardware over WebSerial at **115,200** or **460,800 baud**, provides a declarative **CommandTree** form with parameter validation, and includes an in-browser **WebFlash Service** to recover bricked hardware.
+![The empty tool: reader strip, Identify card, and the dump viewer waiting for a file](/wiki/shots/proxmark-start.png)
 
----
+## How to look around with the sample device
 
-### 2. The Proxmark3 "NG" Framing Protocol Specification
+1. Press **Sample device**. The status lamp reads SAMPLE, a "Simulated data" banner appears, and hardware actions are switched off.
 
-Communication with modern Proxmark3 Iceman firmware uses the **NG (Next Generation)** binary packet protocol implemented in \`src/protocols/pm3/packet.ts\`:
+![Sample mode: made-up reader, card identity and a default-format dump](/wiki/shots/proxmark-sample.png)
 
-\`\`\`
-+-----------------------+------------------+-------------------+-------------------+-------------------+-------------------+------------------+---------------------+
-| Magic (4 Bytes)       | Length (2 Bytes) | Cmd Code (2 Bytes)| Arg 0 (8 Bytes)   | Arg 1 (8 Bytes)   | Arg 2 (8 Bytes)   | Flags (4 Bytes)  | Payload Data (N B)  |
-+-----------------------+------------------+-------------------+-------------------+-------------------+-------------------+------------------+---------------------+
-\`\`\`
+2. Press **Exit sample** to return to what you had before. Every key in the sample is zero and nothing is sent to hardware.
 
-#### Header Field Breakdown:
-1. **Magic Preamble (4 Bytes)**: Exactly \`0x42 0x4D 0x50 0x33\` (\`"PM3B"\` in ASCII). Every valid packet MUST begin with this marker to prevent desynchronization over noisy USB endpoints.
-2. **Length (2 Bytes uint16)**: Little-endian integer specifying the byte length of the trailing payload data (0 to 512 bytes).
-3. **Command Code (2 Bytes uint16)**: The 16-bit command identifier defined in \`commands.ts\`:
-   - \`0x0100\` (\`CMD_PING\`): Round-trip latency test.
-   - \`0x0104\` (\`CMD_STATUS\`): Hardware status and voltage readout.
-   - \`0x0380\` (\`CMD_HF_14A_READER\`): ISO 14443A search & UID acquisition.
-   - \`0x0381\` (\`CMD_HF_14A_RAW\`): Raw RF frame transmission.
-   - \`0x0382\` (\`CMD_HF_14A_INFO\`): Detailed card architecture query.
-   - \`0x0210\` (\`CMD_LF_EM410X_READ\`): EM4100 125kHz badge reader.
-4. **Arg 0, Arg 1, Arg 2 (8 Bytes uint64 each)**: 64-bit integer arguments passed directly to the ARM firmware routines.
-5. **Flags (4 Bytes uint32)**: Bitmask controlling execution options (e.g. \`0x0001\` = Automatically calculate and append 16-bit CRC-A).
-6. **Payload Data (N Bytes)**: Variable payload (raw bytes, encrypted sectors, or memory blocks).
+## How to identify a card
 
----
+1. Press **Connect Proxmark** and pick the device in the browser dialog. Close the desktop client first, because only one program can hold the port.
+2. Check the lamp and the **Reader** strip. *Ready* means commands are allowed. *Ready · other build* means reads are allowed and write or raw commands stay locked. *Commands locked* means the firmware was not recognised.
+3. Lay your card flat on the HF antenna and press **Identify card**.
+4. Read the identity panel: type guess, UID, ATQA, SAK and technology, each with a short explanation. The type comes from SAK, so treat it as a guess.
 
-### 3. Declarative CommandTree & Risk Level Classification
+The panel looks like this (shown with the sample card):
 
-To prevent accidental hardware damage or card corruption, every action in the **CommandTree** is tagged with a strict risk level:
+![Card identity panel beside the memory view](/wiki/shots/proxmark-sample.png)
 
-| Risk Level | Visual Badge | Behavior | Allowed Operations |
-| :--- | :--- | :--- | :--- |
-| **\`diagnostic\`** | Blue Pill | Non-invasive system checks | Hardware ping, antenna coil tuning, battery voltage check |
-| **\`read\`** | Green Pill | Read-only RF carrier activation | Reading EM4100 tag ID, scanning ISO 14443A UID, reading card info |
-| **\`raw\`** | Amber Warning | Direct raw frame transmission | Sending arbitrary hex frames into the RF field without safety validation |
-| **\`dangerous\`** | Red Alert | Permanent memory modification | Writing to T5577 configuration block 0, overwriting Mifare Block 0 UID |
+## How to load antenna readings and identity from a client log
 
----
+The tool does not measure antenna voltage itself. It reads the text that \`hw tune\` prints.
 
-### 4. Low Frequency (125kHz) Transponder Cloning Manual
+1. In the desktop client, run \`hw tune\` (and \`hf 14a info\` if you want the identity), and save the output to a \`.txt\` or \`.log\` file.
+2. Press **Load client log** in the Reader strip.
+3. The LF and HF gauges and the identity panel fill in, labelled with the file name. The lines are added to the console.
 
-#### EM4100 Protocol Details:
+![Gauges and identity filled from a saved client log](/wiki/shots/proxmark-log.png)
+
+## How to inspect a dump
+
+1. On the **Memory** tab press **Load dump** and choose a \`.bin\`, \`.mfd\`, \`.dump\`, \`.eml\` or Proxmark \`.json\` file (64 KB at most).
+
+![A loaded 1K dump: sectors, hex and ASCII](/wiki/shots/proxmark-dump.png)
+
+2. Press a **Sector** heading to see its access conditions in words: which key may read, write, increment or decrement each block. A sector whose bits disagree with their inverted copies is marked invalid.
+
+![Sector 2 selected: its blocks can be read but never written](/wiki/shots/proxmark-sector.png)
+
+3. Press **Export report** for a text file of every block with its ASCII and access rules. The report contains whatever the dump contains, so store it as carefully as the dump.
+
+## How to compare two dumps
+
+1. Open the **Compare** tab.
+2. Choose **Dump A** (before) and **Dump B** (after).
+3. Read the count and the changed blocks. A is the upper line, B the lower, and differing bytes are highlighted. The Memory tab marks the same bytes in amber.
+
+![Six bytes differ across two blocks](/wiki/shots/proxmark-diff.png)
+
+## How to decode NDEF
+
+1. Load a tag dump (Ultralight, NTAG, or a MIFARE Classic formatted for NDEF), then open the **NDEF** tab. In sample mode, press **Sample tag (NDEF)** on the Memory tab first.
+
+![Text and link records decoded from the sample tag](/wiki/shots/proxmark-ndef.png)
+
+2. Or paste the message bytes as hex. A malformed record is reported with its byte position.
+
+![One link record decoded from pasted bytes](/wiki/shots/proxmark-paste.png)
+
+## How to use the console and save what was read
+
+1. Open the **Console** tab. It shows device messages and every frame sent and received. Filter with **Device text**, **Frames** or **Errors**.
+2. **Last response** shows the newest reply byte for byte. **Save bytes .bin** keeps the data bytes.
+3. **Save .txt** keeps the console with timestamps (lines loaded from a log have none), and **Export JSON** keeps the cards identified this session.
+
+![Console, last response and identified cards](/wiki/shots/proxmark-console.png)
+
+## How to run a single read command
+
+1. Open the **Commands** tab.
+2. Choose Domain, Subsystem and a read or diagnostic action. Each shows its risk class.
+3. Press **Execute**. The reply appears under **Last response** on the Console tab. Only the 14A reader reply is decoded into the identity panel; other replies are shown as bytes.
+
+![The command tree, locked until a device is connected](/wiki/shots/proxmark-commands.png)
+
+## Controls
+
+| Control | What it does |
+| --- | --- |
+| Status lamp | No device, Connecting, Ready, Waiting for reply, Commands locked, Device lost, SAMPLE |
+| Connect Proxmark / Disconnect | Opens or closes the serial port |
+| Sample device | Labelled made-up data; off while a device is connected |
+| Identify card | One ISO 14443A select, then decodes the reply |
+| Reader strip | Target, commit, build date, firmware banner, antenna gauges, Load client log |
+| Memory / Compare / NDEF | Work on files in the browser |
+| Console | Device text, frames, last response, identified cards, exports |
+| Commands | The NG command tree with its risk classes and lockouts |
+| Firmware | Manifest and SHA-256 check. Flashing is disabled: no verified hashes are published |
+
+## Background: card formats
+
+Reference notes on the two card families people meet most often. They explain what the bytes in a reply or a dump mean. This tool only reads and inspects; it has no clone, write, or key recovery actions.
+
+### EM4100 (125 kHz) format
 - **Frequency**: 125 kHz carrier frequency.
 - **Modulation**: Manchester encoding, Amplitude Shift Keying (ASK), RF/64 clock rate.
 - **Data Size**: 64 bits total:
@@ -242,18 +294,7 @@ To prevent accidental hardware damage or card corruption, every action in the **
   - 1 stop bit (\`0\`).
   - **40 actual data bits (5 Bytes)**: 1 byte Customer ID + 4 bytes Unique Tag ID.
 
-#### How to Clone an EM4100 Badge to an Atmel T5577 Rewriteable Card:
-1. In the CommandTree, select **Domain: Low Frequency (125 / 134 kHz)** -> **Subsystem: EM410x 125kHz Tags** -> **Action: EM410x Read / Search**.
-2. Place your source keyfob or badge onto the Proxmark's circular LF antenna coil. Click **Execute Command**.
-3. The PM3 captures the 40-bit ID and prints:
-   \`\`\`text
-   [+] EM410x Tag Found!
-   [+] ID: 01 02 03 04 05
-   [+] Facility Code: 01, Card Number: 030405
-   \`\`\`
-4. Remove the source badge and place a blank **T5577 card / blue keyfob** onto the coil.
-5. In the CommandTree, select **EM410x Clone to T5577**, input the 10-digit hex string (\`0102030405\`), and click **Execute**.
-6. **Under the Hood**: The PM3 programs Block 0 with configuration word \`0x00148040\` (configuring T5577 for RF/64, Manchester, MaxBlock 2) and writes the decoded bits into Blocks 1 and 2. Your clone badge is ready!
+An EM4100 number is often copied onto a rewritable T5577 card with the Proxmark desktop client. The block below explains the T5577 setting that makes it answer like an EM4100.
 
 <details>
 <summary>Deep Dive: Atmel / Microchip T5577 Configuration Block 0 Architecture</summary>
@@ -278,13 +319,11 @@ Block 0 controls the analog RF frontend, modulation type, bit rate, and maximum 
 
 </details>
 
----
-
-### 5. High Frequency (13.56MHz) Mifare Classic Security Analysis
+### MIFARE Classic 1K memory layout
 
 Mifare Classic 1K cards (NXP S50) divide memory into **16 sectors** (Sector 0 to Sector 15). Each sector contains **4 blocks** of 16 bytes each (64 bytes per sector = 1,024 bytes total).
 
-#### The Sector Trailer Format (Block 3 of each Sector):
+### The Sector Trailer Format (Block 3 of each Sector)
 \`\`\`
 +---------------------+-----------------------+---------------------+
 | Key A (6 Bytes)     | Access Bits (4 Bytes) | Key B (6 Bytes)     |
@@ -293,95 +332,32 @@ Mifare Classic 1K cards (NXP S50) divide memory into **16 sectors** (Sector 0 to
 - To read or write any block in a sector, the reader must authenticate against either **Key A** or **Key B**.
 - If access bits are set to \`0x7F 0x07 0x88\` (transport default), Key A and Key B default to \`FF FF FF FF FF FF\`.
 
-#### Key Recovery Attacks:
-1. **Dictionary Check (\`hf mf chk\`)**:
-   - Tests hundreds of known factory default keys (\`FFFFFFFFFFFF\`, \`A0A1A2A3A4A5\`, \`D3F7D3F7D3F7\`, \`000000000000\`).
-   - If even one key is discovered, it serves as the pivot for the nested attack.
-2. **Nested Attack (\`hf mf nested\`)**:
-   - Exploits weakness in the Crypto-1 stream cipher's linear feedback shift register (LFSR) pseudo-random number generator (PRNG).
-   - Authenticates using the known key, requests an encrypted authentication challenge for an unknown sector, and measures the exact PRNG state divergence.
-   - Derives all 32 sector keys in under 60 seconds!
-3. **Dump & Magic Card Clone**:
-   - The recovered keys are used to read all 64 blocks into \`dump.bin\`.
-   - The dump is written to a **Gen1A "Magic" card** (responds to backdoor unlock commands \`0x40\` and \`0x43\` to overwrite Block 0 UID) or **Gen2 "CUID" card** (accepts direct write to Block 0 without backdoors).
+The Crypto-1 cipher these cards use is weak, and the Proxmark desktop client can recover unknown sector keys once one key is known. This tool does not do that. To read a protected card, make the dump with the desktop client, then load the file here under **Dump**.
 
----
+## Limits
 
-### 6. Built-in WebFlash Service (Hardware Recovery)
+- The browser client does not read card memory into a dump. Dumps come from files you load.
+- Only the ISO 14443A select reply is decoded. 125 kHz and ISO 15693 replies are shown as raw bytes, if the firmware answers them at all.
+- Antenna voltages come only from client text or device messages.
+- The card decoder follows the upstream firmware's reply layout and has not been verified on hardware here. If a reply does not match, the tool says so and shows the bytes.
+- The narrow window layout stacks the panels.
 
-If your Proxmark3 is bricked or stuck in bootloader mode (e.g. following a failed flash):
-1. Hold down the physical button on the PM3 while connecting USB to force bootloader mode.
-2. In the **WebFlash** tab, select your target hardware:
-   - \`PM3RDV4\`: Official Proxmark3 RDV4 with AT91SAM7S512.
-   - \`PM3GENERIC\`: Proxmark3 Easy (512k or 256k AT91SAM7S).
-3. The tool loads the verified firmware manifest from \`manifest.ts\` with SHA-256 integrity validation.
-4. Click **Flash Bootrom & Fullimage**. The service streams the binaries over the bootloader protocol and restarts the device!
+![At phone width the memory view stacks under the header](/wiki/shots/proxmark-narrow.png)
 
----
+## Troubleshooting
 
-### 7. Complete UI Control Mapping
+| Symptom | What to try |
+| --- | --- |
+| The port does not open | Close the desktop client, terminals and other tabs using the device |
+| Commands locked after connecting | The version request was not answered or not recognised. Check the Console tab; update firmware with the official client |
+| No card answered | Lay the card flat, move it around the HF antenna, and remove other cards and metal nearby |
+| Device lost | The cable or device dropped. Reconnect and press Connect Proxmark again |
+| "cut off at byte" when loading | The file is truncated or is not a raw dump |
+| No NDEF message found | The tag is not NDEF formatted, or the dump does not include its data pages |
 
-| UI Element | Type | Purpose & Behavior |
-| :--- | :--- | :--- |
-| **Connect PM3** | Button | Connects WebSerial at 115200 or 460800 baud and executes initial \`CMD_PING\` (\`0x0100\`). |
-| **Target Selector** | Dropdown | Switches hardware profiles: Proxmark3 RDV4 vs Generic Easy (512k/256k). |
-| **CommandTree Accordion** | Tree View | Structured directory of all available PM3 routines categorized by RF band and subsystem. |
-| **Risk Level Badge** | Pill | Displays safety color-coding: Safe (Blue), Read (Green), Raw (Amber), Dangerous (Red). |
-| **Parameter Form** | Input Fields | Auto-generated input fields matching required uint64 arguments and hex payload buffers. |
-| **Execute Command** | Button | Serializes NG frame and transmits to hardware with timeout watchdog. |
-| **Raw Hex Sender** | Input + Button | Transmits raw hex frames directly to the Proxmark3 firmware for manual testing. |
-| **Console View** | Viewport | Displays parsed responses, hex dumps, and ASCII translations returned by PM3 ARM firmware. |
-| **WebFlash Tab** | Tab | Switches view to the recovery firmware flasher with SHA-256 verification. |
+## Credits
 
----
-
-### 8. Step-by-Step Engineering Walkthroughs
-
-#### Walkthrough A: Auditing and Cloning a 125kHz Facility Badge
-1. Connect your Proxmark3 via USB and click **Connect PM3**.
-2. Select **Low Frequency (125 / 134 kHz)** -> **EM410x 125kHz Tags** -> **EM410x Read / Search**.
-3. Place the target badge flat onto the circular LF coil. Click **Execute Command**.
-4. Read the decoded 40-bit ID from the console (e.g. \`01 0A 2B 3C 4D\`).
-5. Remove the source badge and place a blank T5577 blue fob on the antenna.
-6. Select **EM410x Clone to T5577**, enter \`010A2B3C4D\` into the ID parameter field, and click **Execute Command**.
-7. Run **EM410x Read / Search** again on the blue fob to verify identical credentials.
-
-#### Walkthrough B: Recovering Mifare Classic Keys with Nested Attack
-1. Place a 13.56MHz transit card or door key on the rectangular HF antenna.
-2. In the CommandTree, execute **High Frequency (13.56 MHz)** -> **ISO 14443A** -> **Search & Read UID**.
-3. Note the 4-byte or 7-byte UID and verify the card acknowledges ATQA and SAK \`0x08\` (Mifare Classic 1K).
-4. Run **Mifare Classic** -> **Check Default Keys**.
-5. Once at least one default key is located, execute **Mifare Classic** -> **Nested Attack**.
-6. The Proxmark3 will exploit PRNG predictability and report all 16 sector keys in under 60 seconds!
-
----
-
-### 9. Complete Troubleshooting & Diagnostic Matrix
-
-| Error Message / Symptom | Root Cause | Engineering Solution |
-| :--- | :--- | :--- |
-| **\`PM3 not responding to CMD_PING\`** | Baud rate mismatch or device is in bootloader mode. | Check if red/orange LEDs are solid. If in bootloader mode, use the WebFlash tab to burn fullimage. |
-| **\`Antenna voltage too low\` (LF < 20V)** | Antenna coil detuned or metal workbench surface absorbing RF. | Elevate the Proxmark off metal benches. Run \`hw tune\` to measure LF and HF resonance peaks. |
-| **\`Tag not found / communication timeout\`** | Tag is placed outside antenna sweet spot or uses different frequency. | Center tag over coil. For dual-frequency cards, check if tag is 125kHz HID Prox rather than ISO 14443A. |
-| **\`Flash verify failed (SHA-256 mismatch)\`** | Corrupted download or wrong hardware target selected. | Re-select correct hardware target (RDV4 vs Generic Easy) and ensure reliable internet connectivity. |
-
----
-
-### 10. Upstream Project & Engineering Attribution
-
-| Project / Component | Author(s) / Organization | Repository & Reference | License |
-| :--- | :--- | :--- | :--- |
-| **Proxmark3 RDV4 & Iceman Repository** | Jonathan Westhues (creator), Christian Herrmann (@iceman1001), and RFID Research Group (RRG) | [github.com/RfidResearchGroup/proxmark3](https://github.com/RfidResearchGroup/proxmark3) | GPL-3.0 |
-| **Proxmark3 NG Framing Protocol (\`0x424D5033\`)** | Proxmark3 Core Firmware Team | [Proxmark3 Protocol Docs](https://github.com/RfidResearchGroup/proxmark3/blob/master/doc/new_framing.md) | GPL-3.0 |
-| **NXP Mifare & Atmel T5577 RFID Standards** | NXP Semiconductors (Mifare Classic / Crypto-1) & Microchip / Atmel (ATA5577 LF Transponder) | [NXP Application Notes](https://www.nxp.com) | Industry Standard |
-
----
-
-### Implementation & Architecture
-
-- **Component:** [\`components/tools/proxmark/ProxmarkWorkbench.tsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/proxmark/ProxmarkWorkbench.tsx) with [\`devices/proxmark/ProxmarkDevice.ts\`](https://github.com/olosnoks/usb-tool/blob/main/src/devices/proxmark/ProxmarkDevice.ts) talks to a Proxmark3 / PM5 over WebSerial/WebUSB, requesting the known PM3 RDV4 / Easy / clone vendor IDs.
-- **Protocol:** the PM3 **NG framing** protocol (magic \`0x424D5033\` = "BMP3") in \`src/protocols/pm3/\` packetizes commands and responses with pre/postambles and CRC.
-- **UI:** \`CommandTreeForm\` exposes the Proxmark client command tree (the \`hf\`/\`lf\` families) so LF (125 kHz) and HF (13.56 MHz) RFID/NFC auditing commands are issued over that NG link and their frames decoded back into the UI.
+The protocol follows the [RfidResearchGroup Proxmark3](https://github.com/RfidResearchGroup/proxmark3) project (GPL-3.0), created by Jonathan Westhues and maintained by the RFID Research Group. Access condition tables follow the NXP MIFARE Classic data sheet.
 `
   },
   {

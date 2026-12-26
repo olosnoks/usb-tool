@@ -99,7 +99,7 @@ export default function HelpTroubleshootingTab({ initialTab = 'fix', initialOs, 
 
   return (
     <ProductShell
-      title="Linux Setup & Drivers"
+      title="Setup & Drivers"
       subtitle="Driver and permission assistant for Linux, Windows, macOS and ChromeOS"
       icon={LifeBuoy}
       accent="orange"

@@ -233,7 +233,8 @@ The panes stack in a narrow window:
 ## Limits
 
 - Supported: HS256/384/512, RS, PS and ES 256/384/512, and EdDSA (Ed25519) where the browser supports it. PKCS#1 \`RSA PUBLIC KEY\` blocks and encrypted private keys are not accepted.
-- No JWE decryption, no key fetching from \`jku\`, \`x5u\` or \`iss\`, and no guessing or recovery of secrets.
+- No JWE decryption, no fetching from \`x5u\`, and no guessing or recovery of secrets.
+- Keys are fetched from \`iss\` or \`jku\` only when you press a **Fetch JWKS** button. Those addresses come from the token, so a signature that passes with fetched keys only means something if you already know the address belongs to the issuer. The \`jku\` button is marked untrusted for that reason.
 - Findings are rules of thumb. A token with none is not proof that the server verifies it properly.
 - Times are compared with your computer's clock unless you set **evaluate at**.
 - The Session Log records only the algorithm and the outcome, never the token or key.

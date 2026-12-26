@@ -1,0 +1,6 @@
+[=] made-up client output for tests
+[+] LF antenna: 31.50 V - 125.00 kHz
+[+] HF antenna: 22.75 V - 13.56 MHz
+[+]  UID: 00 11 22 33
+[+] ATQA: 00 04
+[+]  SAK: 08 [2]
