@@ -1309,9 +1309,10 @@ export class FlipperZeroDriver {
     this.log('Rebooting physical Flipper Zero OS (FuriOS)...', 'warning');
     try {
       if (this.isRpcMode) {
-        // Tag 34: .PB_System.RebootRequest mode 0 = OS
+        // Tag 31: PB_Main.system_reboot_request (PB_System.RebootRequest), mode 0 = OS.
+        // Tag 34 is system_factory_reset_request and must never be sent from here.
         const cmdId = ++this.rpcCommandId;
-        const packet = buildRpcPacket(cmdId, 34, encodeUint32(1, 0));
+        const packet = buildRpcPacket(cmdId, 31, encodeUint32(1, 0));
         await this.writeBinary(packet);
       } else {
         await this.executeCommand('reboot', 1500);
@@ -1329,9 +1330,9 @@ export class FlipperZeroDriver {
     this.log('Entering STM32WB55 DFU Bootloader Mode...', 'warning');
     try {
       if (this.isRpcMode) {
-        // Tag 34: .PB_System.RebootRequest mode 1 = DFU
+        // Tag 31: PB_Main.system_reboot_request, mode 1 = DFU (never tag 34, factory reset).
         const cmdId = ++this.rpcCommandId;
-        const packet = buildRpcPacket(cmdId, 34, encodeUint32(1, 1));
+        const packet = buildRpcPacket(cmdId, 31, encodeUint32(1, 1));
         await this.writeBinary(packet);
       } else {
         await this.executeCommand('dfu', 1500);
