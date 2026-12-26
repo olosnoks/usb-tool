@@ -78,6 +78,7 @@ export const FUNCTION_NAMES = {
   0x04: 'Read Input Registers',
   0x05: 'Write Single Coil',
   0x06: 'Write Single Register',
+  0x08: 'Diagnostics (loopback)',
   0x0F: 'Write Multiple Coils',
   0x10: 'Write Multiple Registers',
   0x11: 'Report Server ID',
@@ -146,6 +147,13 @@ export function buildRequest(slaveId, fc, addr = 0, arg = 0) {
       expectedLength = 8;
       break;
     }
+    case 0x08: {
+      // Sub-function 0x0000 "Return Query Data": the slave echoes the request. No other sub-function is sent.
+      checkRange('Value', arg, 0xFFFF);
+      pdu = [fc, 0x00, 0x00, arg >> 8, arg & 0xFF];
+      expectedLength = 8;
+      break;
+    }
     case 0x0F: {
       checkRange('Address', addr, 0xFFFF);
       if (!Array.isArray(arg) || arg.length < 1 || arg.length > MAX_QUANTITY[0x0F]) throw new Error(`Coil count must be 1-${MAX_QUANTITY[0x0F]}`);
@@ -192,7 +200,7 @@ export function responseFrameLength(buf) {
   switch (buf[1]) {
     case 0x01: case 0x02: case 0x03: case 0x04: case 0x11:
       return buf.length >= 3 ? 5 + buf[2] : null;
-    case 0x05: case 0x06: case 0x0F: case 0x10:
+    case 0x05: case 0x06: case 0x08: case 0x0F: case 0x10:
       return 8;
     default:
       return null;
@@ -212,7 +220,7 @@ export function isCompleteResponse(buf) {
  * length/quiet-gap collector it ends the wait the moment a full frame (or a
  * 5-byte exception frame) is in, so exceptions do not cost a full timeout.
  */
-export function createRxTransceive({ send, subscribeRx }) {
+export function createRxTransceive({ send, subscribeRx, boardId }) {
   return (txBytes, { timeoutMs = 800 } = {}) => new Promise((resolve, reject) => {
     let buf = new Uint8Array(0);
     let done = false;
@@ -225,7 +233,9 @@ export function createRxTransceive({ send, subscribeRx }) {
       if (unsub) unsub();
       if (err) reject(err); else resolve(buf);
     };
-    unsub = subscribeRx((chunk) => {
+    unsub = subscribeRx((chunk, from) => {
+      // Another open port's traffic must not be mixed into this reply.
+      if (boardId && from && from !== boardId) return;
       const next = new Uint8Array(buf.length + chunk.length);
       next.set(buf, 0);
       next.set(chunk, buf.length);
@@ -235,6 +245,90 @@ export function createRxTransceive({ send, subscribeRx }) {
     timer = setTimeout(() => finish(), timeoutMs);
     Promise.resolve(send(txBytes)).catch((e) => finish(e));
   });
+}
+
+// ---- Modbus ASCII framing ----
+
+/** Longitudinal redundancy check: two's complement of the byte sum. */
+export function calculateLrc(bytes) {
+  let sum = 0;
+  for (const b of bytes) sum = (sum + b) & 0xFF;
+  return (256 - sum) & 0xFF;
+}
+
+/** RTU frame (with CRC) -> the ASCII frame text ':' + hex(slave+PDU+LRC) + CRLF. */
+export function rtuToAscii(frame) {
+  const body = Array.from(frame.slice(0, frame.length - 2));
+  return `:${[...body, calculateLrc(body)].map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join('')}\r\n`;
+}
+
+/**
+ * ASCII frame text -> the equivalent RTU frame, so one parser serves both.
+ * A bad LRC or non-hex text yields a frame whose CRC is deliberately wrong.
+ */
+export function asciiToRtu(text) {
+  const m = /^:((?:[0-9A-Fa-f]{2}){3,})\r?\n?$/.exec(text);
+  const bytes = m ? m[1].match(/../g).map((h) => parseInt(h, 16)) : [0, 0, 0];
+  const body = Uint8Array.from(bytes.slice(0, -1));
+  const out = frameWithCrc(body);
+  if (!m || calculateLrc(body) !== bytes[bytes.length - 1]) out[out.length - 1] ^= 0xFF;
+  return out;
+}
+
+/** ASCII counterpart of createRxTransceive: takes and returns RTU-shaped frames. */
+export function createAsciiTransceive({ send, subscribeRx, boardId }) {
+  return (txBytes, { timeoutMs = 800 } = {}) => new Promise((resolve, reject) => {
+    let text = '';
+    let done = false;
+    let unsub = null;
+    let timer = null;
+    const finish = (err) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      unsub?.();
+      if (err) { reject(err); return; }
+      const start = text.lastIndexOf(':');
+      if (!text) { resolve(new Uint8Array(0)); return; }
+      const wire = start < 0 ? text : text.slice(start);
+      const out = asciiToRtu(wire);
+      out.wire = wire.trimEnd();
+      resolve(out);
+    };
+    unsub = subscribeRx((chunk, from) => {
+      if (boardId && from && from !== boardId) return;
+      for (const b of chunk) text += String.fromCharCode(b);
+      if (text.includes(':') && text.endsWith('\n')) finish();
+    });
+    timer = setTimeout(() => finish(), timeoutMs);
+    const line = Uint8Array.from(rtuToAscii(txBytes), (c) => c.charCodeAt(0));
+    Promise.resolve(send(line)).catch((e) => finish(e));
+  });
+}
+
+// ---- Line-setting detection ----
+
+const DETECT_BAUDS = [9600, 19200, 38400, 115200, 4800, 2400, 1200, 57600, 230400];
+const DETECT_FRAMINGS = [['none', 1], ['even', 1], ['odd', 1], ['none', 2]];
+
+export function lineCombos(bauds = DETECT_BAUDS) {
+  return bauds.flatMap((baudRate) => DETECT_FRAMINGS.map(([parity, stopBits]) => ({ baudRate, parity, stopBits })));
+}
+
+/**
+ * Try line settings until the slave answers (a normal or exception reply).
+ * apply(combo) reopens the port; probe() resolves to a request() result.
+ * Returns the matching combo, or null if none answered or the signal aborted.
+ */
+export async function detectLineSettings({ combos = lineCombos(), apply, probe, signal = null, onProgress = null }) {
+  for (let i = 0; i < combos.length; i++) {
+    if (signal?.aborted) return null;
+    onProgress?.({ index: i + 1, total: combos.length, combo: combos[i] });
+    await apply(combos[i]);
+    const r = await probe();
+    if (r.ok || r.reason === 'exception') return combos[i];
+  }
+  return null;
 }
 
 function emptyStats() {
@@ -259,6 +353,8 @@ export class ModbusClient {
     // Live transport: an async (txBytes, { expectedLength, timeoutMs, fc }) => Uint8Array
     // provided by SerialContext.transceive or createRxTransceive for real RS-485 hardware.
     this.transceive = null;
+    // Called once per attempt with { at, slaveId, fc, addr, arg, attempt, tx, rx, ms, ok, reason, message, exceptionCode }.
+    this.onTransaction = null;
   }
 
   // Bind to a real serial/RS-485 adapter.
@@ -356,7 +452,15 @@ export class ModbusClient {
       } else {
         result = this._parse(resp, fc, slaveId, addr, arg, req, ms, opts.quiet);
       }
-      this._record(result.reason, ms);
+      // Scan and detection probes (quiet) are not polls; keep them out of the counters.
+      if (!opts.quiet) this._record(result.reason, ms);
+      // A scan (quiet) only reports the IDs that said something.
+      if (this.onTransaction && (!opts.quiet || result.reason !== 'timeout')) {
+        this.onTransaction({
+          at: Date.now(), slaveId, fc, addr, arg, attempt, tx: req.frame, rx: resp && resp.length ? resp : null, ms,
+          ok: result.ok, reason: result.reason, message: result.message, exceptionCode: result.exceptionCode
+        });
+      }
       if (!['timeout', 'crc', 'short'].includes(result.reason)) break;
     }
     return result;
@@ -427,6 +531,13 @@ export class ModbusClient {
         log(`[MODBUS RX] <= ${fc === 5 ? 'Coil' : 'Reg'} ${addr} acknowledged by Slave ${slaveId} (echo OK).`);
         return { ...base, ok: true, reason: 'ok', message: 'Acknowledged.' };
       }
+      case 0x08: {
+        for (let i = 0; i < 6; i++) {
+          if (frame[i] !== req.frame[i]) return mismatch('echo', 'Loopback data did not come back unchanged.');
+        }
+        log(`[MODBUS RX] <= ${toHexString(frame)} — loopback echo OK.`);
+        return { ...base, ok: true, reason: 'ok', message: 'Loopback OK.' };
+      }
       case 0x0F: case 0x10: {
         const count = Array.isArray(arg) ? arg.length : 0;
         const echoAddr = (frame[2] << 8) | frame[3];
@@ -480,6 +591,7 @@ export class ModbusClient {
   writeMultipleRegisters(addr, words, opts) { return this.request(0x10, addr, words, opts); }
   reportServerId(opts) { return this.request(0x11, 0, 0, opts); }
   readDeviceId(code = 1, objectId = 0, opts) { return this.request(0x2B, code, objectId, opts); }
+  loopback(data = 0xA537, opts) { return this.request(0x08, 0, data, opts); }
 
   // Poll holding registers (Function code 0x03). Returns generic rows ([] on failure).
   async readHoldingRegisters(startAddr = 0, count = 8) {
