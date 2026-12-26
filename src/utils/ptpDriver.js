@@ -50,10 +50,35 @@ const RESPONSE_NAMES = {
 };
 export const responseName = (code) => RESPONSE_NAMES[code] || `0x${code.toString(16)}`;
 
-const OBJECT_FORMATS = {
-  0x3000: 'Undefined', 0x3001: 'Association (folder)', 0x3002: 'Script', 0x3006: 'DPOF',
-  0x300a: 'Text', 0x300b: 'HTML', 0x3801: 'JPEG (EXIF)', 0x3804: 'BMP', 0x3808: 'TIFF',
-  0x380b: 'PNG', 0x380d: 'TIFF', 0xb101: 'RAW', 0x3000: 'Undefined', 0xb982: 'MP4', 0x300c: 'DPOF'
+const RESPONSE_HINTS = {
+  0x2002: 'The camera gave no reason. Wake it, or unplug and reconnect.',
+  0x2003: 'Disconnect and connect again.',
+  0x2005: 'This camera or mode does not offer that function.',
+  0x2009: 'The file may have been deleted on the camera. Press Refresh.',
+  0x200c: 'Free some space on the card.',
+  0x200d: 'The file is protected. Remove the protection on the camera.',
+  0x200e: 'The card is read-only. Check its lock switch.',
+  0x200f: 'Unlock the phone or camera and allow access.',
+  0x2013: 'Insert a memory card, or unlock the phone.',
+  0x2019: 'Wait for the camera to finish writing, then try again.',
+  0x201c: 'The camera refused that value in its current exposure mode.'
+};
+export const opName = (code) => Object.keys(PTP_OP).find((k) => PTP_OP[k] === code) || `operation 0x${code.toString(16)}`;
+/** One sentence a user can act on for a failed operation. */
+export function describeResponse(op, code) {
+  const hint = RESPONSE_HINTS[code];
+  return `${opName(op)} failed: ${responseName(code)} (response 0x${code.toString(16)}).${hint ? ` ${hint}` : ''}`;
+}
+
+// PIMA 15740 object format codes, plus the MTP and camera-vendor codes seen on media.
+export const OBJECT_FORMATS = {
+  0x3000: 'Undefined', 0x3001: 'Association (folder)', 0x3002: 'Script', 0x3003: 'Executable', 0x3004: 'Text',
+  0x3005: 'HTML', 0x3006: 'DPOF', 0x3007: 'AIFF', 0x3008: 'WAV', 0x3009: 'MP3', 0x300a: 'AVI', 0x300b: 'MPEG',
+  0x300c: 'ASF', 0x300d: 'QuickTime',
+  0x3800: 'Image (unknown)', 0x3801: 'JPEG (EXIF)', 0x3802: 'TIFF/EP', 0x3803: 'FlashPix', 0x3804: 'BMP',
+  0x3805: 'CIFF', 0x3807: 'GIF', 0x3808: 'JFIF', 0x3809: 'PCD', 0x380a: 'PICT', 0x380b: 'PNG',
+  0x380d: 'TIFF', 0x380e: 'TIFF/IT', 0x380f: 'JP2', 0x3810: 'JPX',
+  0xb101: 'RAW (vendor)', 0xb103: 'RAW (vendor)', 0xb982: 'MP4', 0xb984: '3GP'
 };
 export const objectFormatName = (code) => OBJECT_FORMATS[code] || `0x${code.toString(16)}`;
 
@@ -87,12 +112,13 @@ export function parseContainerHeader(bytes) {
 
 export class DataReader {
   constructor(bytes, offset = 0) { this.b = bytes; this.dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); this.o = offset; }
-  u8() { return this.b[this.o++]; }
-  u16() { const v = this.dv.getUint16(this.o, true); this.o += 2; return v; }
-  u32() { const v = this.dv.getUint32(this.o, true); this.o += 4; return v; }
+  need(n) { if (this.o + n > this.b.length) throw new PtpError(`Malformed dataset from camera: ends at byte ${this.b.length}, needed ${n} more at byte ${this.o}.`); }
+  u8() { this.need(1); return this.b[this.o++]; }
+  u16() { this.need(2); const v = this.dv.getUint16(this.o, true); this.o += 2; return v; }
+  u32() { this.need(4); const v = this.dv.getUint32(this.o, true); this.o += 4; return v; }
   u64() { const lo = this.u32(); const hi = this.u32(); return hi * 0x100000000 + lo; }
-  arr16() { const n = this.u32(); const out = []; for (let i = 0; i < n; i++) out.push(this.u16()); return out; }
-  arr32() { const n = this.u32(); const out = []; for (let i = 0; i < n; i++) out.push(this.u32()); return out; }
+  arr16() { const n = this.u32(); this.need(n * 2); const out = []; for (let i = 0; i < n; i++) out.push(this.u16()); return out; }
+  arr32() { const n = this.u32(); this.need(n * 4); const out = []; for (let i = 0; i < n; i++) out.push(this.u32()); return out; }
   str() {
     const n = this.u8();
     if (n === 0) return '';
@@ -325,19 +351,34 @@ export function parseEvent(bytes) {
 
 class Reader {
   constructor(transport) { this.transport = transport; this.buf = new Uint8Array(0); }
-  async _more() {
-    const c = await this.transport.read(512 * 1024);
-    if (c && c.length) { const m = new Uint8Array(this.buf.length + c.length); m.set(this.buf); m.set(c, this.buf.length); this.buf = m; }
-    return c ? c.length : 0;
+  reset() { this.buf = new Uint8Array(0); }
+  /** Read until at least `need` bytes are buffered; chunks are joined once, so large objects stay linear. */
+  async _fill(need, message) {
+    if (this.buf.length >= need) return;
+    const chunks = [this.buf];
+    let have = this.buf.length;
+    let empty = 0;
+    while (have < need) {
+      const c = await this.transport.read(512 * 1024);
+      // A transfer that ends on a packet boundary is followed by one zero-length packet.
+      if (!c || !c.length) { if (++empty > 1) throw new PtpError(message); continue; }
+      empty = 0;
+      chunks.push(c);
+      have += c.length;
+    }
+    const all = new Uint8Array(have);
+    let k = 0;
+    for (const c of chunks) { all.set(c, k); k += c.length; }
+    this.buf = all;
   }
   async container() {
-    while (this.buf.length < 12) if (!(await this._more())) throw new PtpError('Camera closed the connection.');
+    await this._fill(12, 'Camera closed the connection.');
     const length = new DataView(this.buf.buffer, this.buf.byteOffset, 4).getUint32(0, true);
-    while (this.buf.length < length) if (!(await this._more())) throw new PtpError('Truncated PTP container.');
-    const whole = this.buf.slice(0, length);
+    if (length < 12) throw new PtpError(`Malformed PTP container: length ${length} at byte 0.`);
+    await this._fill(length, 'Truncated PTP container.');
+    const whole = this.buf.subarray(0, length);
     this.buf = this.buf.slice(length);
-    const header = parseContainerHeader(whole);
-    return { ...header, payload: whole.slice(12) };
+    return { ...parseContainerHeader(whole), payload: whole.subarray(12) };
   }
 }
 
@@ -366,12 +407,13 @@ export class PtpDevice {
       if (dataToSend) await this.transport.write(buildContainer(PTP_TYPE.DATA, code, txid, [], dataToSend));
       let data = null;
       for (;;) {
-        const c = await this.reader.container();
+        let c;
+        try { c = await this.reader.container(); } catch (e) { this.reader.reset(); throw e; }
         if (c.type === PTP_TYPE.DATA) data = c.payload;
         else if (c.type === PTP_TYPE.RESPONSE) {
           const dv = new DataView(c.payload.buffer, c.payload.byteOffset, c.payload.byteLength);
           const rparams = []; for (let i = 0; i + 4 <= c.payload.length; i += 4) rparams.push(dv.getUint32(i, true));
-          if (c.code !== PTP_RESP.OK) throw new PtpError(`PTP operation 0x${code.toString(16)} failed: ${responseName(c.code)} (response 0x${c.code.toString(16)}).`, c.code);
+          if (c.code !== PTP_RESP.OK) throw new PtpError(describeResponse(code, c.code), c.code);
           return { responseCode: c.code, params: rparams, data };
         }
       }
@@ -519,14 +561,44 @@ export class PtpDevice {
 
   async getStorageIds() { return new DataReader((await this.transaction(PTP_OP.GetStorageIDs)).data).arr32(); }
 
-  /** List object handles. storageId 0xffffffff = all; format 0 = all; parent 0 = root (0xffffffff = all). */
-  async getObjectHandles(storageId = 0xffffffff, format = 0, parent = 0xffffffff) {
+  /**
+   * List object handles. storageId 0xffffffff = all stores; format 0 = any format;
+   * parent 0 = every object, 0xffffffff = only the root folder, else one folder's children.
+   */
+  async getObjectHandles(storageId = 0xffffffff, format = 0, parent = 0) {
     return new DataReader((await this.transaction(PTP_OP.GetObjectHandles, [storageId, format, parent])).data).arr32();
   }
 
   async getObjectInfo(handle) { return parseObjectInfo((await this.transaction(PTP_OP.GetObjectInfo, [handle])).data); }
 
   async getObject(handle) { return (await this.transaction(PTP_OP.GetObject, [handle])).data; }
+
+  /**
+   * Fetch one object in pieces with GetPartialObject and hand each piece to `write`, so a large video
+   * is not held in memory twice. Falls back to a single GetObject when the camera lacks the operation
+   * or the file is small or of unknown size (0xffffffff = over 4 GB).
+   */
+  async downloadObject(handle, size, write, { chunkSize = 1024 * 1024, onProgress } = {}) {
+    if (!this.supports(PTP_OP.GetPartialObject) || !size || size >= 0xffffffff || size <= chunkSize) {
+      const data = await this.getObject(handle);
+      await write(data);
+      onProgress?.(data.length, data.length);
+      return data.length;
+    }
+    let offset = 0;
+    while (offset < size) {
+      const data = await this.getPartialObject(handle, offset, Math.min(chunkSize, size - offset));
+      if (!data?.length) throw new PtpError(`Download stopped at byte ${offset} of ${size}: the camera sent no more data.`);
+      await write(data);
+      offset += data.length;
+      onProgress?.(offset, size);
+    }
+    return offset;
+  }
+
+  async getPartialObject(handle, offset, maxBytes) {
+    return (await this.transaction(PTP_OP.GetPartialObject, [handle, offset, maxBytes])).data;
+  }
 
   async getThumb(handle) { try { return (await this.transaction(PTP_OP.GetThumb, [handle])).data; } catch (e) { return null; } }
 
