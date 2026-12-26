@@ -1,4 +1,4 @@
-import { CommandRiskLevel, PM3_COMMANDS } from '../../../protocols/pm3';
+import { CommandRiskLevel, ISO14A, PM3_COMMANDS } from '../../../protocols/pm3';
 
 export type ParameterType = 'hex_bytes' | 'boolean' | 'number' | 'select';
 
@@ -162,20 +162,10 @@ export const COMMAND_TREE: DomainNode[] = [
             description: 'Performs anticol and reads UID, ATQA, and SAK from nearby 14443A cards.',
             risk: 'diagnostic',
             cmd: PM3_COMMANDS.CMD_HF_14A_READER,
-            parameters: [
-              {
-                id: 'timeout',
-                name: 'Scan Timeout (ms)',
-                type: 'number',
-                description: 'Duration to hold RF carrier and listen for card response',
-                defaultValue: 2000,
-                min: 100,
-                max: 10000,
-                required: false
-              }
-            ],
-            formatPayload: (p) => ({
-              arg0: Number(p.timeout) || 2000
+            parameters: [],
+            // arg0 is a flag word, not a timeout: CONNECT selects the card and reports it.
+            formatPayload: () => ({
+              arg0: ISO14A.CONNECT
             })
           },
           {
