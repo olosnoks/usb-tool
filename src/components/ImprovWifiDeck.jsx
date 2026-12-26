@@ -1,406 +1,416 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useReducer, useRef, useState } from 'react';
+import { AlertTriangle, Cable, ExternalLink, Eye, EyeOff, FlaskConical, RefreshCw, Wifi } from 'lucide-react';
 import { useSerial } from '../context/SerialContext';
-import { ImprovParser, improvRpc, improvWifiSettings, IMPROV_CMD, parseCwlapLine, parseMicropythonScan } from '../utils/improvSerial';
-import { 
-  Wifi, 
-  WifiOff, 
-  Signal, 
-  Lock, 
-  Unlock, 
-  Play, 
-  RefreshCw, 
-  CheckCircle2, 
-  AlertTriangle, 
-  Globe, 
-  Key, 
-  Cpu, 
-  ExternalLink, 
-  ShieldCheck
-} from 'lucide-react';
+import { EmptyState, Panel, ProductShell, ToolbarButton, ToolbarSeparator } from './common/product';
+import { DemoBanner } from './common/DemoNotice';
+import {
+  ImprovParser, IMPROV_CMD, MASK, PY_SCAN, atJoinCommand, credentialProblem, decodeNetworkState, describeFrame,
+  improvRpc, improvWifiSettings, parseMicropythonScan, pyJoinScript
+} from '../utils/improvSerial';
+import { TIMEOUTS, initialSession, isDone, lampFor, sessionReducer, wizardView } from '../utils/improvSession';
+import { runInRawRepl } from '../utils/micropythonRawRepl';
+import {
+  SAMPLE_INFO, SAMPLE_NAMES, SAMPLE_NETWORKS, SAMPLE_URL, sampleDetectFrames, sampleProvisionFrames, sampleScanFrames
+} from '../data/samples/improvSample';
+import { FIELD, IdentityCard, NetworkTable, ProtocolLog, ResultCard, Stepper, openLink } from './improv/ImprovViews';
 
-// Improv Wi-Fi State constants
-const IMPROV_STATE_UNKNOWN = 0x00;
-const IMPROV_STATE_AUTHORIZATION_REQUIRED = 0x01;
-const IMPROV_STATE_AUTHORIZED = 0x02;
-const IMPROV_STATE_PROVISIONING = 0x03;
-const IMPROV_STATE_PROVISIONED = 0x04;
+const MODES = [['improv', 'Improv'], ['micropython', 'MicroPython'], ['at', 'ESP-AT']];
+const LOG_LIMIT = 300;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const enc = new TextEncoder();
 
-const IMPROV_STATE_NAMES = {
-  [IMPROV_STATE_UNKNOWN]: 'INITIALIZING / UNKNOWN',
-  [IMPROV_STATE_AUTHORIZATION_REQUIRED]: 'AUTH REQUIRED (PRESS BUTTON ON DEVICE)',
-  [IMPROV_STATE_AUTHORIZED]: 'AUTHORIZED // READY TO PROVISION',
-  [IMPROV_STATE_PROVISIONING]: 'PROVISIONING WI-FI (CONNECTING)...',
-  [IMPROV_STATE_PROVISIONED]: 'PROVISIONED & CONNECTED!'
+let logId = 0;
+const logEntry = (dir, label, detail, hex = '', check = 'none') => {
+  const d = new Date();
+  const time = `${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+  return { id: ++logId, time, dir, label, detail, hex, check };
 };
+const frameEntry = (dir, frame, ok = true) => {
+  const { label, detail, hex } = describeFrame(frame, ok);
+  return logEntry(dir, label, detail, hex, ok ? 'ok' : 'bad');
+};
+const sampleEntries = (frames) => frames.map((f) => frameEntry(f.dir.toUpperCase(), f.frame));
 
+const sampleDetected = () => ({ ...initialSession, heard: true, deviceState: 0x02, info: SAMPLE_INFO });
+
+/** initialSample exists for tests and deep links. */
 export default function ImprovWifiDeck({
   isConnected = false,
   onSendRawBytes,
   onSendString,
-  latestRxText = '',
   onLogMessage,
-  boards = [],
   activeBoardId = 'board-1',
-  onSelectBoard
+  initialSample = false
 }) {
-  const [provisionMode, setProvisionMode] = useState('improv'); // 'improv', 'micropython', 'at'
+  const { subscribeRx, port, connect } = useSerial();
+  const [mode, setMode] = useState('improv');
+  const [sample, setSample] = useState(initialSample);
+  const [session, dispatch] = useReducer(sessionReducer, initialSample, (on) => (on ? sampleDetected() : initialSession));
+  const [log, setLog] = useState(() => (initialSample ? sampleEntries(sampleDetectFrames()) : []));
   const [ssid, setSsid] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [isScanning, setIsScanning] = useState(false);
-  const [isProvisioning, setIsProvisioning] = useState(false);
-  // Nothing is assumed: the state, networks and device info come from the device.
-  const [improvState, setImprovState] = useState(IMPROV_STATE_UNKNOWN);
-  const [assignedIp, setAssignedIp] = useState('');   // IP, or the URL an Improv device returns
-  const [statusMessage, setStatusMessage] = useState('Ready to scan or provision Wi-Fi');
-  const [deviceInfo, setDeviceInfo] = useState(null);  // Improv GET_INFO: [firmware, version, chip, name]
-  const [scannedNetworks, setScannedNetworks] = useState([]);
-  const [scanned, setScanned] = useState(false);
+  const [show, setShow] = useState(false);
+  const [names, setNames] = useState(null); // hostname / device name / network state, once asked
 
-  const { subscribeRx } = useSerial();
-  const parserRef = useRef(new ImprovParser());
-  const scanAccRef = useRef([]);
-  const scanTimerRef = useRef(null);
-  const textBufRef = useRef('');
-  const modeRef = useRef(provisionMode);
-  modeRef.current = provisionMode;
+  const addLog = (...entries) => setLog((l) => [...l, ...entries].slice(-LOG_LIMIT));
+  const live = useRef({});
+  live.current = { mode, sample, activeBoardId, onSendRawBytes, onSendString, onLogMessage, port, busy: session.busy };
+  const askRef = useRef(null);      // the optional RPC waiting for its reply
+  const echoOffRef = useRef(false); // ESP-AT echo switched off for a join
 
-  const finishScan = (list, note) => {
-    clearTimeout(scanTimerRef.current);
-    const byName = new Map();
-    for (const n of list) if (n.ssid && (!byName.has(n.ssid) || byName.get(n.ssid).rssi < n.rssi)) byName.set(n.ssid, n);
-    const sorted = [...byName.values()].sort((a, b) => b.rssi - a.rssi);
-    setScannedNetworks(sorted);
-    setScanned(true);
-    setIsScanning(false);
-    setStatusMessage(note || `Found ${sorted.length} network${sorted.length === 1 ? '' : 's'}. Select one below.`);
-  };
+  /** Received bytes of the active board only. */
+  const subscribe = useRef(null);
+  subscribe.current = (fn) => (subscribeRx ? subscribeRx((bytes, board) => {
+    if (board && board !== live.current.activeBoardId) return;
+    fn(bytes);
+  }) : () => {});
 
-  const handleText = (line) => {
-    const mode = modeRef.current;
-    if (mode === 'at') {
-      const net = parseCwlapLine(line);
-      if (net) { scanAccRef.current.push(net); return; }
-      if (/^OK\b/.test(line) && scanAccRef.current.length) { finishScan(scanAccRef.current); scanAccRef.current = []; return; }
-    }
-    if (mode === 'micropython') {
-      const nets = parseMicropythonScan(line);
-      if (nets) { finishScan(nets); return; }
-    }
-    if (mode !== 'improv') {
-      const ipMatch = line.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/);
-      if (ipMatch && ipMatch[0] !== '0.0.0.0' && /IP|ip|CIFSR|STAIP/.test(line)) {
-        setAssignedIp(ipMatch[0]);
-        setImprovState(IMPROV_STATE_PROVISIONED);
-        setIsProvisioning(false);
-        setStatusMessage(`Device connected. IP: ${ipMatch[0]}`);
-        onLogMessage?.(`[WI-FI PROVISIONED] Device connected: ${ipMatch[0]}`, 'sys');
-      } else if (/WIFI DISCONNECT|FAIL|NO AP FOUND|\+CWJAP:\d/.test(line)) {
-        setIsProvisioning(false);
-        setStatusMessage('Connection failed: wrong password or network out of range.');
-      }
-    }
-  };
-
-  const handleImprov = (pkt) => {
-    if (pkt.kind === 'state') {
-      setImprovState(pkt.state);
-      if (pkt.state === IMPROV_STATE_PROVISIONING) setStatusMessage('Device is connecting to the network…');
-    } else if (pkt.kind === 'error' && pkt.code !== 0) {
-      setIsProvisioning(false);
-      setIsScanning(false);
-      setStatusMessage(`Device reported an error: ${pkt.message}.`);
-      onLogMessage?.(`[IMPROV] Error: ${pkt.message}`, 'sys');
-    } else if (pkt.kind === 'result') {
-      if (pkt.command === IMPROV_CMD.SCAN) {
-        if (!pkt.strings.length) { finishScan(scanAccRef.current); scanAccRef.current = []; return; }   // empty = end of list
-        const [name, rssi, auth] = pkt.strings;
-        scanAccRef.current.push({ ssid: name, rssi: parseInt(rssi, 10) || -100, secure: auth !== 'NO' });
-      } else if (pkt.command === IMPROV_CMD.WIFI_SETTINGS) {
-        setIsProvisioning(false);
-        setImprovState(IMPROV_STATE_PROVISIONED);
-        const url = pkt.strings[0] || '';
-        setAssignedIp(url);
-        setStatusMessage(url ? `Provisioned. Device page: ${url}` : 'Provisioned.');
-        onLogMessage?.(`[IMPROV] Provisioned${url ? ': ' + url : ''}`, 'sys');
-      } else if (pkt.command === IMPROV_CMD.GET_INFO) {
-        setDeviceInfo(pkt.strings);
-      }
-    }
-  };
-
-  // Every received chunk: Improv packets (binary) and text lines (AT / MicroPython).
   useEffect(() => {
-    if (!subscribeRx) return undefined;
+    const parser = new ImprovParser((frame, ok) => {
+      const { mode: m, sample: s } = live.current;
+      if (!s && m === 'improv') addLog(frameEntry('RX', frame, ok));
+    });
     const dec = new TextDecoder();
-    return subscribeRx((bytes) => {
-      for (const pkt of parserRef.current.push(bytes)) handleImprov(pkt);
-      textBufRef.current += dec.decode(bytes, { stream: true });
-      const lines = textBufRef.current.split(/\r?\n/);
-      textBufRef.current = lines.pop().slice(-4096);
-      for (const l of lines) if (l.trim()) handleText(l.trim());
+    let text = '';
+    return subscribe.current((bytes) => {
+      const { mode: m, sample: s, busy } = live.current;
+      if (s) return;
+      if (m === 'improv') {
+        for (const packet of parser.push(bytes)) {
+          const ask = askRef.current;
+          if (ask && ((packet.kind === 'result' && packet.command === ask.command) || (packet.kind === 'error' && packet.code !== 0))) {
+            askRef.current = null;
+            ask.resolve(packet);
+            continue;
+          }
+          dispatch({ type: 'packet', packet });
+        }
+        return;
+      }
+      if (m !== 'at') return; // MicroPython replies are read by the raw REPL session
+      text += dec.decode(bytes, { stream: true });
+      const lines = text.split(/\r?\n/);
+      text = lines.pop().slice(-4096);
+      for (const line of lines.map((l) => l.trim()).filter(Boolean)) {
+        if (/^(\+CWLAP|\+CIFSR|\+CWJAP|WIFI |OK$|FAIL|ERROR)/.test(line)) addLog(logEntry('RX', 'AT', line));
+        dispatch({ type: 'at-line', line });
+        // ESP-AT does not say the address unasked.
+        if (busy === 'provision' && /^WIFI GOT IP/.test(line)) sendText('AT+CIFSR\r\n');
+      }
     });
   }, [subscribeRx]);
 
-  // Improv: ask for the current state and device info when connected.
+  const failSend = (e) => dispatch({ type: 'failed', error: `Sending failed: ${e.message}` });
+
+  const send = async (bytes) => {
+    try { await live.current.onSendRawBytes?.(bytes); } catch (e) { failSend(e); }
+  };
+
+  // Anything holding the password is written straight to the port's writer, so
+  // the app's TX history (console and hex views) never gets a copy.
+  const sendSecret = async (bytes) => {
+    const writable = live.current.port?.writable;
+    if (!writable) throw new Error('no serial port to write to');
+    const writer = writable.getWriter();
+    try { await writer.write(bytes); } finally { writer.releaseLock(); }
+  };
+
+  const sendText = (text) => {
+    addLog(logEntry('TX', 'AT', text.trim()));
+    return send(enc.encode(text));
+  };
+
+  const sendRpc = (command, payload) => {
+    const frame = improvRpc(command, payload);
+    addLog(frameEntry('TX', frame));
+    return send(frame);
+  };
+
+  const detect = async () => {
+    dispatch({ type: 'start', job: 'detect', message: 'Waiting for the device to answer.' });
+    await sendRpc(IMPROV_CMD.GET_STATE);
+    await sleep(120);
+    await sendRpc(IMPROV_CMD.GET_INFO);
+  };
+
+  // A new port, board or mode starts a new session. A real port also takes over
+  // from the sample device.
   useEffect(() => {
-    if (!isConnected || provisionMode !== 'improv') return;
-    setImprovState(IMPROV_STATE_UNKNOWN);
-    onSendRawBytes?.(improvRpc(IMPROV_CMD.GET_STATE));
-    onSendRawBytes?.(improvRpc(IMPROV_CMD.GET_INFO));
-  }, [isConnected, provisionMode]);
-
-  const handleScanNetworks = () => {
-    if (!isConnected) return;
-    setIsScanning(true);
-    scanAccRef.current = [];
-    setStatusMessage('Scanning nearby Wi-Fi access points...');
-    if (provisionMode === 'improv') {
-      onSendRawBytes?.(improvRpc(IMPROV_CMD.SCAN));
-      onLogMessage?.('[IMPROV] Sent RPC 0x04 (request scanned networks)', 'tx');
-    } else if (provisionMode === 'at') {
-      onSendString?.('AT+CWLAP\r\n');
-      onLogMessage?.('[AT] Sent AT+CWLAP (Scan APs)', 'tx');
-    } else if (provisionMode === 'micropython') {
-      onSendString?.("import network; w = network.WLAN(network.STA_IF); w.active(True); print('SCAN_RES:', w.scan())\r\n");
-      onLogMessage?.('[MICROPYTHON] Triggered wlan.scan()', 'tx');
+    if (live.current.sample) {
+      if (!isConnected) return;
+      live.current.sample = false;
+      setSample(false);
+      setLog([]);
     }
-    clearTimeout(scanTimerRef.current);
-    scanTimerRef.current = setTimeout(() => {
-      if (scanAccRef.current.length) finishScan(scanAccRef.current);
-      else { setIsScanning(false); setStatusMessage('No scan reply from the device. Check the mode (Improv / AT / MicroPython) and that the firmware supports it.'); }
-      scanAccRef.current = [];
-    }, 15000);
+    dispatch({ type: 'reset' });
+    setNames(null);
+    setPassword('');
+    setSsid('');
+    askRef.current = null;
+    echoOffRef.current = false;
+    if (isConnected && mode === 'improv') detect();
+  }, [isConnected, mode, activeBoardId]);
+
+  useEffect(() => {
+    if (!session.busy) return undefined;
+    const timer = setTimeout(() => dispatch({ type: 'timeout' }), TIMEOUTS[session.busy]);
+    return () => clearTimeout(timer);
+  }, [session.busy]);
+
+  // Once the device is on the network the password is no longer needed.
+  useEffect(() => { if (session.joined) setPassword(''); }, [session.joined]);
+
+  useEffect(() => {
+    if (session.busy !== 'provision' && echoOffRef.current) {
+      echoOffRef.current = false;
+      sendText('ATE1\r\n');
+    }
+  }, [session.busy]);
+
+  const leaveSession = () => {
+    setNames(null);
+    setPassword('');
+    setSsid('');
+    setLog([]);
+  };
+  function exitSample() {
+    setSample(false);
+    leaveSession();
+    dispatch({ type: 'reset' });
+  }
+  const enterSample = () => {
+    leaveSession();
+    setSample(true);
+    setMode('improv');
+    dispatch({ type: 'reset' });
+    dispatch({ type: 'packet', packet: { kind: 'state', state: 0x02 } });
+    dispatch({ type: 'packet', packet: { kind: 'result', command: IMPROV_CMD.GET_INFO, strings: SAMPLE_INFO } });
+    addLog(...sampleEntries(sampleDetectFrames()));
   };
 
-  const handleProvision = (e) => {
-    e.preventDefault();
-    if (!ssid || !isConnected) return;
-    setIsProvisioning(true);
-    setStatusMessage(`Provisioning network "${ssid}"...`);
-    if (provisionMode === 'improv') {
-      onSendRawBytes?.(improvWifiSettings(ssid, password));
-      onLogMessage?.(`[IMPROV] Provisioning "${ssid}" via Improv RPC 0x01`, 'tx');
-    } else if (provisionMode === 'at') {
-      onSendString?.(`AT+CWMODE=1\r\nAT+CWJAP="${ssid}","${password}"\r\n`);
-      onLogMessage?.(`[AT] Sent AT+CWJAP for "${ssid}"`, 'tx');
-    } else if (provisionMode === 'micropython') {
-      const uPyScript = `import network; w=network.WLAN(network.STA_IF); w.active(True); w.connect('${ssid}', '${password}'); import time; time.sleep(5); print('IP:', w.ifconfig()[0])\r\n`;
-      onSendString?.(uPyScript);
-      onLogMessage?.(`[MICROPYTHON] Sent Wi-Fi connect script for "${ssid}"`, 'tx');
+  const scan = async () => {
+    if (sample) {
+      addLog(...sampleEntries(sampleScanFrames()));
+      dispatch({ type: 'networks', list: SAMPLE_NETWORKS });
+      return;
+    }
+    dispatch({ type: 'start', job: 'scan', message: 'Scanning for networks.' });
+    if (mode === 'improv') await sendRpc(IMPROV_CMD.SCAN);
+    else if (mode === 'at') await sendText('AT+CWLAP\r\n');
+    else await runPython('wlan.scan()', PY_SCAN, (out) => {
+      const list = out.split(/\r?\n/).map(parseMicropythonScan).find(Boolean);
+      if (!list) throw new Error('the board returned no scan result');
+      dispatch({ type: 'networks', list });
+    });
+  };
+
+  const runPython = async (what, script, onOutput, secret) => {
+    addLog(logEntry('TX', 'REPL', what));
+    try {
+      const out = await runInRawRepl(secret ? sendSecret : (b) => live.current.onSendRawBytes?.(b), (fn) => subscribe.current(fn), script, 30000);
+      onOutput(out);
+    } catch (e) {
+      const why = secret ? e.message.split(secret).join(MASK) : e.message;
+      addLog(logEntry('RX', 'REPL', why));
+      dispatch({ type: 'failed', error: `MicroPython: ${why}` });
     }
   };
 
-  const getSignalBars = (rssi) => {
-    if (rssi >= -55) return 'text-emerald-400 font-bold';
-    if (rssi >= -70) return 'text-cyan-400';
-    if (rssi >= -85) return 'text-amber-400';
-    return 'text-rose-400';
+  const provision = async () => {
+    if (credentialProblem(ssid, password)) return;
+    if (sample) {
+      addLog(...sampleEntries(sampleProvisionFrames(ssid)));
+      dispatch({ type: 'joined', url: SAMPLE_URL });
+      setPassword('');
+      return;
+    }
+    setShow(false);
+    dispatch({ type: 'start', job: 'provision', message: `Joining "${ssid}".` });
+    live.current.onLogMessage?.(`[WI-FI] Provisioning "${ssid}" (${mode}); password not logged`, 'tx');
+    try {
+      if (mode === 'improv') {
+        const frame = improvWifiSettings(ssid, password);
+        addLog(frameEntry('TX', frame));
+        await sendSecret(frame);
+      } else if (mode === 'at') {
+        echoOffRef.current = true;
+        await sendText('ATE0\r\n'); // no echo, so the password does not come back
+        await sleep(200);
+        await sendText('AT+CWMODE=1\r\n');
+        await sleep(300);
+        addLog(logEntry('TX', 'AT', `AT+CWJAP="${ssid}","${MASK}"`));
+        await sendSecret(enc.encode(atJoinCommand(ssid, password)));
+      } else {
+        await runPython(`w.connect('${ssid}', '${MASK}')`, pyJoinScript(ssid, password), (out) => {
+          const ip = out.match(/IP:\s*((?:\d{1,3}\.){3}\d{1,3})/)?.[1];
+          addLog(logEntry('RX', 'REPL', ip ? `IP: ${ip}` : 'no IP line in the reply'));
+          if (ip && ip !== '0.0.0.0') dispatch({ type: 'joined', url: ip });
+          else dispatch({ type: 'failed', error: 'The device could not join: wrong password or network out of range.' });
+        }, password);
+      }
+    } catch (e) {
+      failSend(e);
+    }
   };
+
+  /** Send an optional RPC and wait for its reply: the packet, or null when none comes. */
+  const ask = (command, payload) => new Promise((resolve) => {
+    const timer = setTimeout(() => { askRef.current = null; resolve(null); }, 2000);
+    askRef.current = { command, resolve: (p) => { clearTimeout(timer); resolve(p); } };
+    sendRpc(command, payload);
+  });
+  const answer = (p) => (p?.kind === 'result' ? p.strings : null);
+
+  const readNames = async () => {
+    const deviceName = answer(await ask(IMPROV_CMD.DEVICE_NAME));
+    const hostname = answer(await ask(IMPROV_CMD.HOSTNAME));
+    const network = answer(await ask(IMPROV_CMD.NETWORK_STATE));
+    setNames({
+      deviceName: deviceName ? deviceName[0] || '' : null,
+      hostname: hostname ? hostname[0] || '' : null,
+      network: network ? decodeNetworkState(network) : null
+    });
+  };
+
+  const rename = async (key, value) => {
+    const bytes = enc.encode(value);
+    if (bytes.length > 200) { dispatch({ type: 'failed', error: 'That name is too long.' }); return; }
+    const reply = await ask(key === 'hostname' ? IMPROV_CMD.HOSTNAME : IMPROV_CMD.DEVICE_NAME, bytes);
+    if (reply?.kind === 'result') setNames((n) => ({ ...n, [key]: reply.strings[0] ?? value }));
+    else dispatch({ type: 'failed', error: reply ? `The device refused the new name: ${reply.message}.` : 'The device did not confirm the new name.' });
+  };
+
+  const saveLog = () => {
+    const text = log.map((e) => [e.time, e.dir, e.label, e.detail, e.check === 'none' ? '' : `checksum ${e.check}`, e.hex].join('\t')).join('\n');
+    const url = URL.createObjectURL(new Blob([`${text}\n`], { type: 'text/plain' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'improv-protocol-log.txt';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const connected = isConnected && !sample;
+  const problem = credentialProblem(ssid, password);
+  const view = wizardView(session, { connected, sample, mode, ssid, problem });
+  const done = isDone(session);
+  const run = { connect: () => connect?.(), detect, scan, provision }[view.action];
+  const primaryLabel = sample && view.action === 'scan' ? 'Show sample scan'
+    : sample && view.action === 'provision' ? 'Simulate provisioning' : view.label;
+  const sampleReason = sample ? 'Sample device: nothing is sent to hardware.' : '';
+  const idleReason = sampleReason || (!connected ? 'Connect a port first.' : session.busy ? 'The device is busy.' : '');
+  const open = session.networks.find((n) => n.ssid === ssid && !n.secure);
 
   return (
-    <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 text-slate-200 text-xs font-mono space-y-4">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-        <div className="flex items-center gap-2">
-          <Wifi className="w-5 h-5 text-emerald-400" />
-          <div>
-            <h2 className="font-bold text-sm text-slate-100 uppercase tracking-wider flex items-center gap-2">
-              IMPROV WI-FI SERIAL PROVISIONER
-              <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 font-bold">
-                ESP WEB TOOLS STANDARD
-              </span>
-            </h2>
-            <p className="text-[11px] text-slate-400">
-              Provision ESP32, ESP8266, and Raspberry Pi Pico Wi-Fi credentials directly over serial without flashing.
-            </p>
-          </div>
+    <ProductShell
+      title="Wi-Fi Setup"
+      subtitle="Improv serial provisioning, with MicroPython and ESP-AT fallbacks"
+      icon={Wifi}
+      accent="cyan"
+      surface="flat"
+      brand="PROVISION"
+      status={lampFor(session, { connected, sample })}
+      actions={!isConnected && (
+        <ToolbarButton icon={FlaskConical} label={sample ? 'Exit sample' : 'Sample device'} onClick={sample ? exitSample : enterSample} />
+      )}
+      toolbar={(
+        <div role="toolbar" className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="font-bold uppercase tracking-wide text-slate-300">Firmware speaks</span>
+          {MODES.map(([id, label]) => (
+            <ToolbarButton key={id} label={label} active={mode === id} disabled={sample || !!session.busy} title={sample ? 'The sample device speaks Improv.' : undefined} onClick={() => setMode(id)} />
+          ))}
+          <ToolbarSeparator />
+          <ToolbarButton icon={RefreshCw} label="Detect again" disabled={!!idleReason || mode !== 'improv'} title={idleReason || 'Ask for state and identity'} onClick={detect} />
+          <ToolbarButton icon={Wifi} label="Rescan" disabled={!!idleReason || !session.scanned} title={idleReason || 'Scan again'} onClick={scan} />
         </div>
+      )}
+      footer={(
+        <>
+          <span>2.4 GHz networks only on most ESP chips</span>
+          <span>The password is not stored or logged</span>
+          <span>WPA-Enterprise and static IP are not part of Improv</span>
+        </>
+      )}
+    >
+      {sample && (
+        <DemoBanner className="shrink-0">Sample device: an invented board and invented networks. Nothing is sent or received.</DemoBanner>
+      )}
 
-        {/* Provision Mode Selector */}
-        <div className="flex items-center gap-2 bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-1.5 shadow-sm">
-          <span className="text-[10px] uppercase font-bold text-slate-400">Mode:</span>
-          <select
-            value={provisionMode}
-            onChange={(e) => setProvisionMode(e.target.value)}
-            className="bg-transparent text-xs font-bold text-emerald-400 outline-none cursor-pointer"
-          >
-            <option value="improv" className="bg-slate-900 text-slate-100">
-              IMPROV RPC (Standard)
-            </option>
-            <option value="micropython" className="bg-slate-900 text-slate-100">
-              MICROPYTHON REPL
-            </option>
-            <option value="at" className="bg-slate-900 text-slate-100">
-              ESP-AT CMD
-            </option>
-          </select>
+      <Stepper step={view.step} failed={!!session.error} />
+
+      <div data-testid="improv-next" className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-2">
+        <div className="min-w-0 flex-1 basis-60">
+          <div className="text-sm font-bold text-slate-50">{view.hint}</div>
+          <div aria-live="polite" className="text-slate-300">{session.message}</div>
         </div>
+        {view.action === 'open' && session.url && !view.disabled && !sample ? openLink(session.url) : (
+          <ToolbarButton
+            variant="primary"
+            label={primaryLabel}
+            icon={view.action === 'connect' ? Cable : view.action === 'open' ? ExternalLink : Wifi}
+            onClick={run}
+            disabled={!!view.disabled || !run || (view.action === 'open')}
+            title={view.action === 'open' && sample ? 'Sample address: it opens nothing.' : view.disabled || undefined}
+          />
+        )}
       </div>
 
-      <div className="grid grid-cols-1 @lg:grid-cols-3 gap-4">
-        {/* Left Column: Scanned Access Points */}
-        <div className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-            <span className="font-bold text-slate-200 flex items-center gap-1.5">
-              <Signal className="w-4 h-4 text-emerald-400" />
-              NEARBY ACCESS POINTS ({scannedNetworks.length})
-            </span>
-            <button
-              onClick={handleScanNetworks}
-              disabled={!isConnected || isScanning}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-bold border transition-colors ${
-                !isConnected 
-                  ? 'opacity-40 cursor-not-allowed bg-slate-800 text-slate-500' 
-                  : isScanning
-                    ? 'bg-slate-800 text-slate-400 border-slate-700 animate-pulse'
-                    : 'bg-emerald-950/60 text-emerald-300 border-emerald-800 hover:bg-emerald-900/60'
-              }`}
+      {session.error && (
+        <div role="alert" className="flex shrink-0 items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-500/10 p-2 font-bold text-rose-200">
+          <AlertTriangle className="h-4 w-4 shrink-0" /> <span>{session.error}</span>
+        </div>
+      )}
+
+      {!connected && !sample ? (
+        <div className="flex shrink-0">
+          <EmptyState
+            icon={Cable}
+            title="No serial port connected"
+            body="Plug in a board whose firmware speaks Improv serial (ESPHome, ESP Web Tools builds, WLED), or one at a MicroPython or ESP-AT prompt. Then connect its port. The sample device walks the whole wizard with no hardware."
+          />
+        </div>
+      ) : (
+        <div className="grid shrink-0 grid-cols-1 gap-3 @md:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
+          <div className="flex min-w-0 flex-col gap-3">
+            {done && <ResultCard url={session.url} sample={sample} onCopy={(u) => navigator.clipboard?.writeText(u)} onRedo={() => dispatch({ type: 'redo' })} />}
+            <IdentityCard
+              info={session.info}
+              deviceState={session.deviceState}
+              mode={mode}
+              names={sample ? SAMPLE_NAMES : names}
+              onReadNames={readNames}
+              onRename={rename}
+              disabled={idleReason}
+            />
+          </div>
+          <div className="flex min-w-0 flex-col gap-3">
+            <Panel title={`Networks (${session.networks.length})`} icon={Wifi} padded={false}>
+              <NetworkTable networks={session.networks} scanned={session.scanned} selected={ssid} onSelect={(n) => { setSsid(n.ssid); if (!n.secure) setPassword(''); }} />
+            </Panel>
+            <form
+              onSubmit={(e) => { e.preventDefault(); if (view.action === 'provision' && !view.disabled) provision(); }}
+              className="grid grid-cols-1 gap-2 rounded-xl border border-slate-700 bg-slate-900 p-3 @lg:grid-cols-2"
             >
-              <RefreshCw className={`w-3 h-3 ${isScanning ? 'animate-spin' : ''}`} />
-              <span>{isScanning ? 'SCANNING...' : 'SCAN APs'}</span>
-            </button>
-          </div>
-
-          {deviceInfo && deviceInfo.length > 0 && (
-            <div className="text-[11px] text-slate-400">
-              Device: {deviceInfo.filter(Boolean).join(' · ')}
-            </div>
-          )}
-          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-            {scannedNetworks.length === 0 && (
-              <div className="py-4 text-center text-[11px] text-slate-500">
-                {scanned ? 'The device reported no networks.' : 'No scan yet. Press SCAN APs to ask the device.'}
-              </div>
-            )}
-            {scannedNetworks.map(net => (
-              <div
-                key={net.ssid}
-                onClick={() => setSsid(net.ssid)}
-                className={`p-2 rounded-lg border cursor-pointer transition-all flex items-center justify-between ${
-                  ssid === net.ssid 
-                    ? 'bg-emerald-950/50 border-emerald-500/80 shadow-emerald-glow/20' 
-                    : 'bg-slate-950 border-slate-800 hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  {net.secure ? <Lock className="w-3.5 h-3.5 text-slate-500" /> : <Unlock className="w-3.5 h-3.5 text-amber-500" />}
-                  <span className="font-bold text-slate-200 font-mono text-xs">{net.ssid}</span>
-                </div>
-                <div className="flex items-center gap-2 text-[10px]">
-                  <span className={getSignalBars(net.rssi)}>{net.rssi} dBm</span>
-                </div>
-              </div>
-            ))}
-          </div>
-          <p className="text-[10px] text-slate-500">
-            Click any network above to automatically populate the credentials field.
-          </p>
-        </div>
-
-        {/* Center & Right Column: Credentials Input & Device State */}
-        <div className="@lg:col-span-2 space-y-4">
-          {/* Status Banner */}
-          <div className={`p-3 rounded-xl border flex items-center justify-between transition-all ${
-            improvState === IMPROV_STATE_PROVISIONED 
-              ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-200' 
-              : isProvisioning 
-                ? 'bg-amber-950/40 border-amber-500/50 text-amber-200 animate-pulse'
-                : 'bg-slate-900 border-slate-800 text-slate-300'
-          }`}>
-            <div className="flex items-center gap-2">
-              {improvState === IMPROV_STATE_PROVISIONED ? (
-                <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
-              ) : isProvisioning ? (
-                <RefreshCw className="w-5 h-5 text-amber-400 shrink-0 animate-spin" />
-              ) : (
-                <Cpu className="w-5 h-5 text-cyan-400 shrink-0" />
-              )}
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">DEVICE STATUS:</span>
-                <span className="font-bold text-xs">{IMPROV_STATE_NAMES[improvState]}</span>
-                <span className="block text-[11px] text-slate-400 mt-0.5">{statusMessage}</span>
-              </div>
-            </div>
-
-            {assignedIp && (
-              <a
-                href={/^https?:\/\//.test(assignedIp) ? assignedIp : `http://${assignedIp}`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition-colors shadow-emerald-glow"
-              >
-                <span>OPEN {assignedIp}</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
-          </div>
-
-          {/* Credentials Form */}
-          <form onSubmit={handleProvision} className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-3">
-            <span className="font-bold text-slate-200 flex items-center gap-1.5 border-b border-slate-800 pb-2">
-              <Key className="w-4 h-4 text-emerald-400" />
-              WI-FI CREDENTIALS & DEPLOYMENT
-            </span>
-
-            <div className="grid grid-cols-1 @sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">
-                  Network SSID:
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. MyHomeWiFi"
-                  value={ssid}
-                  onChange={e => setSsid(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-emerald-300 font-mono text-xs outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">
-                  Wi-Fi Password:
-                </label>
-                <div className="relative">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    placeholder="WPA2 / WPA3 Pre-Shared Key"
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded px-3 py-1.5 pr-8 text-slate-200 font-mono text-xs outline-none focus:border-emerald-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-2 top-2 text-slate-500 hover:text-slate-300"
-                  >
-                    {showPassword ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+              <label className="flex min-w-0 flex-col gap-1">
+                <span className="font-bold uppercase tracking-wider text-slate-300">Network name (SSID)</span>
+                <input data-testid="improv-ssid" value={ssid} onChange={(e) => setSsid(e.target.value)} placeholder="Pick above or type a hidden one" autoComplete="off" className={`${FIELD} py-1.5 text-sm`} />
+              </label>
+              <label className="flex min-w-0 flex-col gap-1">
+                <span className="font-bold uppercase tracking-wider text-slate-300">Password</span>
+                <span className="flex min-w-0 gap-1">
+                  <input data-testid="improv-password" type={show ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={open ? 'Open network: none needed' : 'Wi-Fi password'} autoComplete="off" className={`${FIELD} flex-1 py-1.5 text-sm`} />
+                  <button type="button" onClick={() => setShow((v) => !v)} aria-label={show ? 'Hide password' : 'Show password'} className="rounded-md border border-slate-700 px-2 text-slate-200 hover:bg-slate-800">
+                    {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-2">
-              <span className="text-[10px] text-slate-500">
-                Mode: <strong className="text-emerald-400 uppercase">{provisionMode}</strong> | Frame Checksum: <strong className="text-cyan-400">MOD256</strong>
-              </span>
-
-              <button
-                type="submit"
-                disabled={!isConnected || !ssid || isProvisioning}
-                className={`flex items-center gap-2 px-5 py-2 rounded-xl font-bold text-xs transition-all ${
-                  !isConnected || !ssid || isProvisioning
-                    ? 'opacity-40 cursor-not-allowed bg-slate-800 text-slate-500'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-glow'
-                }`}
-              >
-                {isProvisioning ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
-                <span>{isProvisioning ? 'CONNECTING DEVICE...' : 'CONNECT BOARD TO WI-FI'}</span>
-              </button>
-            </div>
-          </form>
+                </span>
+              </label>
+              <button type="submit" className="hidden" aria-hidden="true" tabIndex={-1} />
+            </form>
+          </div>
         </div>
-      </div>
-    </div>
+      )}
+
+      <ProtocolLog entries={log} onClear={() => setLog([])} onSave={saveLog} />
+    </ProductShell>
   );
 }
