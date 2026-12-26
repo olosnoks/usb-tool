@@ -10,7 +10,7 @@ export default {
   shots: [
     shot('start'),
     shot('sample', sample),
-    shot('log', upload('pm3-log-file', 'hw-tune.log')),
+    shot('log', upload('pm3-log-file', 'hw-tune.txt')),
     shot('dump', upload('pm3-dump-a', 'card-before.bin')),
     shot('sector', sample, { clickText: 'Sector 2' }),
     shot('diff', upload('pm3-dump-a', 'card-before.bin'), tab('Compare'), upload('pm3-dump-b', 'card-after.eml')),

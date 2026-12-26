@@ -33,7 +33,7 @@ describe('proxmark card identity', () => {
     expect(reader.formatPayload({})).toEqual({ arg0: 1 });
   });
   it('reads tuning voltages and identity from client text', () => {
-    const text = new TextDecoder().decode(fixture('hw-tune.log'));
+    const text = new TextDecoder().decode(fixture('hw-tune.txt'));
     expect(parseTuning(text)).toEqual({ lf: 31.5, hf: 22.75 });
     expect(parseTuning('[+]  125.00 kHz ........... 45.89 V\n[+]  13.56 MHz............ 27.42 V')).toEqual({ lf: 45.89, hf: 27.42 });
     expect(parseTuning('nothing here')).toEqual({ lf: undefined, hf: undefined });
