@@ -15,16 +15,16 @@ export default function WatchlistTab({
     <div>
       <div className="overflow-x-auto max-h-[75vh] overflow-y-auto scrollbar-thin scrollbar-thumb-slate-800">
         {watchlistList.length === 0 ? (
-          <div className="p-12 text-center text-slate-600 text-xs space-y-2">
+          <div className="p-12 text-center text-slate-400 text-xs space-y-2">
             <Star className="w-8 h-8 text-amber-500/40 mx-auto" />
             <div className="font-semibold text-slate-300">Your Watchlist is empty.</div>
-            <div className="text-slate-500 max-w-sm mx-auto">
+            <div className="text-slate-400 max-w-sm mx-auto">
               Click the <span className="text-amber-400 font-bold">⭐ Star</span> icon in the Access Points or Clients table to pin targets for dedicated surveillance and offline tracking.
             </div>
           </div>
         ) : (
           <table className="w-full text-left text-xs border-collapse">
-            <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 text-[11px] text-slate-400 font-semibold uppercase tracking-wider">
+            <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 text-xs text-slate-400 font-semibold uppercase tracking-wider">
               <tr>
                 <th className="py-2.5 px-3 w-8 text-center">⭐</th>
                 <th className="py-2.5 px-3">Target Identifier</th>
@@ -86,7 +86,7 @@ export default function WatchlistTab({
                       {node.targetIdentifier}
                     </td>
                     <td className="py-2 px-3 whitespace-nowrap">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      <span className={`px-2 py-0.5 rounded text-xs font-bold ${
                         node.watchType === 'ap'
                           ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
                           : node.watchType === 'client'
@@ -105,7 +105,7 @@ export default function WatchlistTab({
                       {node.vendor || getVendor(node.targetIdentifier)}
                     </td>
                     <td className="py-2 px-3 whitespace-nowrap">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${getRssiBadge(node.rssi)}`}>
+                      <span className={`px-2 py-0.5 rounded text-xs font-bold border ${getRssiBadge(node.rssi)}`}>
                         {node.rssi != null ? `${node.rssi} dBm` : '—'}
                       </span>
                     </td>
@@ -120,7 +120,7 @@ export default function WatchlistTab({
                     </td>
                     <td className="py-2 px-3 text-right whitespace-nowrap">
                       {isMissing ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-600/30 text-rose-300 border border-rose-500/50">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-bold bg-rose-600/30 text-rose-300 border border-rose-500/50">
                           <AlertTriangle className="w-3 h-3 text-rose-400" />
                           Missing (&gt;60s)
                         </span>

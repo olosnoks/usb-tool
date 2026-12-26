@@ -31,7 +31,7 @@ export function createSimulatedCh341({ jedecId = 0xEF4017, size = 8 * MB, eeprom
     return t;
   })();
 
-  const addrLen = (op) => ([SPI_CMD.READ4, SPI_CMD.PAGE_PROG4, SPI_CMD.SECTOR_ERASE4].includes(op) ? 4 : 3);
+  const addrLen = (op) => ([SPI_CMD.READ4, SPI_CMD.PAGE_PROG4, SPI_CMD.SECTOR_ERASE4, SPI_CMD.BLOCK_ERASE_64K4].includes(op) ? 4 : 3);
   const addrOf = (b, n) => { let a = 0; for (let i = 0; i < n; i++) a = a * 256 + b[1 + i]; return a; };
 
   // Answer one SPI byte given everything clocked so far in this CS-low transaction.
@@ -62,6 +62,9 @@ export function createSimulatedCh341({ jedecId = 0xEF4017, size = 8 * MB, eeprom
     else if (op === SPI_CMD.WRSR && state.wel) { state.sr1 = t[1] & 0xfc; if (t.length > 2) state.sr2 = t[2]; state.wel = false; }
     else if ((op === SPI_CMD.SECTOR_ERASE || op === SPI_CMD.SECTOR_ERASE4) && state.wel) {
       if (!protectedBlocks) { const a = addrOf(t, addrLen(op)) & ~0xfff; flash.fill(0xff, a, a + 4096); }
+      state.wel = false;
+    } else if ((op === SPI_CMD.BLOCK_ERASE_64K || op === SPI_CMD.BLOCK_ERASE_64K4) && state.wel) {
+      if (!protectedBlocks) { const a = addrOf(t, addrLen(op)) & ~0xffff; flash.fill(0xff, a, a + 65536); }
       state.wel = false;
     } else if ((op === SPI_CMD.CHIP_ERASE || op === 0x60) && state.wel) {
       if (!protectedBlocks) flash.fill(0xff);

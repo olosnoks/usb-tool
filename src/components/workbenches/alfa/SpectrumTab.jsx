@@ -50,17 +50,17 @@ export default function SpectrumTab({
         {/* KPI Metrics */}
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <div className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
-            <span className="text-slate-500 text-[10px] uppercase block">Total Logged</span>
+            <span className="text-slate-400 text-xs uppercase block">Total Logged</span>
             <span className="font-bold text-cyan-300 text-sm">{spectrumStats.totalPkts.toLocaleString()} pkts</span>
           </div>
           <div className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
-            <span className="text-slate-500 text-[10px] uppercase block">Peak Congestion</span>
+            <span className="text-slate-400 text-xs uppercase block">Peak Congestion</span>
             <span className="font-bold text-rose-400 text-sm">
               {spectrumStats.maxCh ? `CH ${spectrumStats.maxCh} (${spectrumStats.maxPkts} pkts)` : 'None'}
             </span>
           </div>
           <div className="px-3 py-1.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40">
-            <span className="text-emerald-400 text-[10px] uppercase font-bold block">Recommended Channel</span>
+            <span className="text-emerald-400 text-xs uppercase font-bold block">Recommended Channel</span>
             <span className="font-bold text-emerald-300 text-sm">
               CH {spectrumStats.recommendedCh} (Least Traffic)
             </span>
@@ -74,7 +74,7 @@ export default function SpectrumTab({
           <span className="font-semibold text-slate-300">
             Channel Packet Density (Click any channel bar to retune radio)
           </span>
-          <div className="flex items-center gap-3 text-[11px]">
+          <div className="flex items-center gap-3 text-xs">
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-emerald-500"></span> Low Traffic</span>
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-amber-500"></span> Moderate</span>
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-rose-500"></span> Congested</span>
@@ -108,7 +108,7 @@ export default function SpectrumTab({
                 className="flex-1 min-w-[28px] max-w-[48px] h-full flex flex-col justify-end items-center cursor-pointer group select-none transition"
               >
                 {/* Packet Count label */}
-                <div className="text-[9px] text-slate-400 group-hover:text-cyan-300 font-mono mb-1 truncate">
+                <div className="text-xs text-slate-400 group-hover:text-cyan-300 font-mono mb-1 truncate">
                   {count > 0 ? count : ''}
                 </div>
 
@@ -119,14 +119,14 @@ export default function SpectrumTab({
                 />
 
                 {/* Channel Number Label */}
-                <div className={`mt-2 text-[10px] font-bold font-mono transition ${
+                <div className={`mt-2 text-xs font-bold font-mono transition ${
                   isActive ? 'text-cyan-400 font-extrabold' : 'text-slate-400 group-hover:text-slate-200'
                 }`}>
                   {c.ch}
                 </div>
 
                 {/* Band Badge */}
-                <div className="text-[8px] text-slate-500">
+                <div className="text-[8px] text-slate-400">
                   {c.band.replace(' GHz', 'G')}
                 </div>
               </div>

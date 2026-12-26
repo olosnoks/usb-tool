@@ -279,13 +279,13 @@ describe('JTAG engine', () => {
   });
 
   it('decodes IDCODEs, including unknown parts', () => {
-    expect(decodeIdcode(0x03628093)).toMatchObject({ mfr: 'Xilinx', part: 'XC6SLX9' });
+    expect(decodeIdcode(0x04001093)).toMatchObject({ mfr: 'Xilinx', part: 'XC6SLX9' });
     expect(decodeIdcode(0x16d4a093).mfr).toBe('Xilinx / AMD');
     expect(() => parseIdChain(new Array(64).fill(0))).toThrow(/stuck low/);
   });
 });
 
-const XC6 = { idcode: 0x03628093, irlen: 6, idcodeOp: 0x09, sampleOp: 0x01, bsr: [1, 0, 1, 1, 0, 0, 1, 0, 1, 1] };
+const XC6 = { idcode: 0x04001093, irlen: 6, idcodeOp: 0x09, sampleOp: 0x01, bsr: [1, 0, 1, 1, 0, 0, 1, 0, 1, 1] };
 const ARMDP = { idcode: 0x4ba00477, irlen: 4, idcodeOp: 0x0e, sampleOp: null, bsr: [] };
 const NOID = { idcode: null, irlen: 8, idcodeOp: null, sampleOp: null, bsr: [] };
 
@@ -301,7 +301,7 @@ describe('JTAG over CMSIS-DAP', () => {
   it('scans a chain with IDCODE and BYPASS-only devices', async () => {
     const { client } = await jtag([XC6, NOID, ARMDP]);
     const devs = await client.scanChain();
-    expect(devs.map((d) => d.idcode)).toEqual([0x03628093, null, 0x4ba00477]);
+    expect(devs.map((d) => d.idcode)).toEqual([0x04001093, null, 0x4ba00477]);
     expect(devs[1].bypass).toBe(true);
     expect(devs[0].part).toBe('XC6SLX9');
     expect(client.tapState).toBe('Run-Test/Idle');
@@ -314,7 +314,7 @@ describe('JTAG over CMSIS-DAP', () => {
 
   it('plays SVF and checks TDO with a mask', async () => {
     const { client } = await jtag([XC6]);
-    const r = await client.playSvf('ENDIR IDLE;\nENDDR IDLE;\nSTATE RESET IDLE;\nSIR 6 TDI (09);\nSDR 32 TDI (00000000) TDO (03628093) MASK (0FFFFFFF);\nRUNTEST 100 TCK;\n');
+    const r = await client.playSvf('ENDIR IDLE;\nENDDR IDLE;\nSTATE RESET IDLE;\nSIR 6 TDI (09);\nSDR 32 TDI (00000000) TDO (04001093) MASK (0FFFFFFF);\nRUNTEST 100 TCK;\n');
     expect(r).toMatchObject({ statements: 6, checks: 1 });
   });
 
@@ -327,7 +327,7 @@ describe('JTAG over CMSIS-DAP', () => {
   it('uses HIR/HDR/TIR/TDR to address one device in a chain', async () => {
     const { client } = await jtag([ARMDP, XC6]);
     // XC6 is index 1 (TDI side): ARMDP (index 0, TDO end) is the header.
-    const svf = 'STATE RESET;\nHIR 4;\nHDR 1;\nTIR 0;\nTDR 0;\nSIR 6 TDI (09);\nSDR 32 TDI (0) TDO (03628093);';
+    const svf = 'STATE RESET;\nHIR 4;\nHDR 1;\nTIR 0;\nTDR 0;\nSIR 6 TDI (09);\nSDR 32 TDI (0) TDO (04001093);';
     expect((await client.playSvf(svf)).checks).toBe(1);
   });
 

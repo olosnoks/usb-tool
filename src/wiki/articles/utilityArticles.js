@@ -759,74 +759,109 @@ Only send data to hardware you own or are authorised to test.
     id: 'esp-dump',
     toolId: 'esp-dump',
     category: 'utilities',
-    title: 'Silicon Memory Dump — Hardware eFuses & Flash Geometry',
-    summary: 'Identify an ESP chip (family, MAC, features, flash size) through esptool-js, read the partition table, and dump any range, a full backup or a single partition of SPI flash to a .bin file via the RAM stub.',
-    tags: ['Silicon Dump', 'eFuses', 'Flash Dump', 'esptool', 'ROM Bootloader', 'MAC Address', 'ESP32'],
-    readTime: '18 min read',
+    title: 'Silicon Memory Dump — Chip ID, eFuses & Flash Dumps',
+    summary: 'Read an ESP chip identity, security state and eFuses, map its flash from the partition table, dump and verify ranges read-only, and decode NVS and app images.',
+    tags: ['Silicon Dump', 'eFuses', 'Flash Dump', 'esptool', 'NVS', 'Partition Table', 'MAC Address', 'ESP32'],
+    readTime: '6 min read',
     content: `
-# Silicon Memory Dump — eFuse & Flash Geometry
+# Silicon Memory Dump
 
-The **Silicon Memory Dump** workbench (window title *ESP32 Silicon Inspection & Flash Memory Dump*) reads from the chip and never writes to its flash. It uses **esptool-js**, bundled with the app through npm (loaded as a lazy chunk, no CDN request), and has three functions:
-- **IDENTIFY CHIP**: connects through esptool-js and shows the **Chip** family, the factory **MAC Address**, **Features / Crystal** and the **Flash** (manufacturer, device and size decoded from the JEDEC id).
-- **READ PARTITION TABLE**: reads the table at \`0x8000\` and lists each partition, with a per-partition **Dump** button.
-- **DUMP FLASH TO .BIN**: reads a flash range (or a full backup, or one partition) and downloads it as a file, using the esptool-js RAM stub.
+The **Silicon Memory Dump** tool (brand plate **SILICON**) is the browser stand-in for \`espefuse.py summary\` plus \`esptool.py read_flash\` in one window: a chip identity card with security lamps, a decoded eFuse table, a flash map built from the partition table, a dump job and a hex viewer. It only reads. It never burns an eFuse and never writes or erases flash.
 
-It does not read or display the other eFuse blocks, security flags or silicon revision.
+## What you need
 
----
+- Desktop Chrome, Edge or Brave (Web Serial), over HTTPS or localhost.
+- An ESP board on USB, with the USB-serial driver your bridge chip needs. On Linux your user needs access to the serial port (usually the \`dialout\` group).
+- Close anything else using the port, including the app's Terminal connection.
+- No board: the **Sample device** and **Open .bin** work in any browser.
 
-### 1. What Are eFuses?
+## Read a chip
 
-eFuses are microscopic, one-time programmable (OTP) physical electronic fuses inside the silicon die. Once burned (blown from 0 to 1), an eFuse can **never** be reset or restored. They store permanent hardware characteristics and cryptographic security configurations.
+1. Open the tool. The lamp reads **No chip**. Pick a **Baud** rate (115200, 460800 or 921600).
 
-<details>
-<summary>Background: ESP32 eFuse Memory Map (BLOCK0 to BLOCK3) & SPI Flash IDs</summary>
+![Before a chip is read](/wiki/shots/esp-dump-empty.png)
 
-For reference, the original ESP32 divides its eFuse controller into 4 physical blocks (the workbench itself only reads the MAC words in BLOCK0):
+2. Press **Read chip** and choose the board's port in the browser prompt. If it does not answer, hold **BOOT**, tap **RESET**, release **BOOT** and try again. The lamp reads **Chip read**: the chip card shows the family, revision, MAC, flash maker, size and ID, crystal and features; the flash map and eFuse table fill in. To follow along without a board, press **Sample device**: the lamp reads **SAMPLE** and the pictures here use it.
 
-| Block | Name | Bit Length | Function & Security Significance |
-| :--- | :--- | :---: | :--- |
-| **BLOCK0** | System Parameters | 256 bits | Factory MAC address, silicon revision, flash voltage (1.8V vs 3.3V), JTAG disable, download mode lock. |
-| **BLOCK1** | Flash Encryption Key | 256 bits | 256-bit AES key for on-the-fly hardware flash decryption. Read-protected when active. |
-| **BLOCK2** | Secure Boot Key | 256 bits | 256-bit SHA-256 digest or RSA public key hash for cryptographically signed boot verification. |
-| **BLOCK3** | Custom User Data | 256 bits | Free space for OEM serial numbers and device certificates. |
+   On the card, read the four lamps. **ON** means the protection is active, **OFF** means it is not, **UNKNOWN** means this chip gave no answer. The **eFuses** tab lists each decoded field by block, with its bit position and meaning.
 
-#### SPI Flash JEDEC ID (decoded by IDENTIFY CHIP into the Flash card)
-SPI flash chips answer the JEDEC command \`0x9F\` with a manufacturer byte and a capacity byte:
-- **Manufacturer Byte**:
-  - \`0xEF\`: Winbond Electronics
-  - \`0xC8\`: GigaDevice
-  - \`0xC2\`: Macronix
-  - \`0x20\`: Micron / XMC
-- **Capacity Byte**:
-  - \`0x16\`: 32 Mbit (4 Megabytes)
-  - \`0x17\`: 64 Mbit (8 Megabytes)
-  - \`0x18\`: 128 Mbit (16 Megabytes)
+![The sample chip](/wiki/shots/esp-dump-sample.png)
 
-</details>
+## Dump flash
 
----
+1. Choose a range: a preset (**Bootloader Partition**, **Partition Table**, **NVS Storage (Credentials)**, **Full Flash Backup**) or type a hex **Start offset** and a **Size** (\`20480\`, \`0x5000\`, \`20K\` or \`4M\`). The bootloader preset starts where the chip's bootloader lives, and the NVS preset follows the partition table. **Full Flash Backup** needs the flash size from **Read chip** and starts at once.
 
-### 2. Using the Tool
+![The dump job with the NVS range filled in](/wiki/shots/esp-dump-range.png)
 
-1. **Pick the baud rate** in the **Baud** selector (115200, 460800 or 921600). If the faster rate fails, the tool falls back to 115200; the error text suggests retrying at 115200.
-2. **IDENTIFY CHIP**: esptool-js does not use the port already connected in the app; the browser shows its own serial port prompt (the chosen port is reused for later actions). The cards fill in with chip, MAC, features/crystal and flash. The board may need to be in download mode (see the Bootloader Forcers). The workbench does not report Secure Boot, flash encryption or JTAG state.
-3. **Pick a range**: click a **Quick Backup Targets** preset (Bootloader Partition 0x1000 / 28 KB, Partition Table 0x8000 / 4 KB, NVS Storage 0x9000 / 20 KB) or type a **Start Offset (Hex)** and **Dump Size (Bytes)**. The **Full Flash Backup** button is disabled until **IDENTIFY CHIP** has detected the flash; it then shows "0x0 • <size> (detected)" and dumps the whole flash.
-4. **READ PARTITION TABLE** lists Name, Type, Subtype, Offset, Size and Flags for each entry, and reports whether the table's MD5 entry is present and valid, plus any warnings. Click **Dump** on a row to read just that partition.
-5. Click **DUMP FLASH TO .BIN** (or a preset, Full Flash Backup or a partition's Dump). esptool-js uploads the RAM stub and reads flash with a progress bar, so it works on newer ESP chips (S2, S3, C2, C3, C6, H2) as well as the ESP8266 and ESP32.
-6. The result downloads as \`esp_flash_dump_0x<offset>_<length>B.bin\`. If the port is busy, disconnect it in the Terminal and close other serial tabs first.
+2. Press **Dump to .bin**, or **Dump** on a row of the flash map. The bar shows bytes, speed and time left. The file \`esp_flash_dump_0x<offset>_<length>B.bin\` downloads, and the bytes open in the **Hex** tab with their SHA-256. On the sample chip the row button reads **View** and shows made-up bytes (at most 64 KB); they cannot be saved.
 
-Dumps from a chip with flash encryption enabled are read as stored (ciphertext).
+![A partition in the hex viewer](/wiki/shots/esp-dump-partition.png)
 
----
+3. Use the page arrows, or type a hex address in **Go to address** and press **Go**.
 
-### 3. Upstream Project & Engineering Attribution
+![Jumping to an address](/wiki/shots/esp-dump-goto.png)
 
-| Project / Tool | Authoring Organization / Maintainers | Repository & Reference | License |
-| :--- | :--- | :--- | :--- |
-| **espefuse.py / esptool.py** | Espressif Systems (Fredrik Ahlberg, Angus Gratton, et al.) | [github.com/espressif/esptool](https://github.com/espressif/esptool) | GPL-2.0 |
-| **ESP32 Technical Reference Manual (eFuse Controller)** | Espressif Systems | [espressif.com Documentation](https://www.espressif.com) | Hardware Specification |
-| **JEDEC Solid State Technology Association Standard** | JEDEC Standard JESD216 (Serial Flash Discoverable Parameters - SFDP) | [jedec.org](https://www.jedec.org) | Open Industry Standard |
+## Read NVS entries
+
+1. Dump the NVS partition (or press **View** on \`nvs\` in the sample) and open **Decoded**. Each live entry is listed with namespace, key and type. Values are hidden.
+
+![NVS entries with values hidden](/wiki/shots/esp-dump-nvs.png)
+
+2. Press **Show values** when you want them on screen. NVS often holds Wi-Fi passwords and tokens, so check who can see your display and where you keep the dump.
+
+![NVS values shown](/wiki/shots/esp-dump-nvs-values.png)
+
+## Identify a firmware image
+
+1. Dump an app partition (or the bootloader) and open **Decoded**: project name, version, build date, ESP-IDF version, target chip, entry point, flash mode and the load segments.
+
+![App image information](/wiki/shots/esp-dump-app.png)
+
+## Look at a saved dump and verify it
+
+1. Press **Open .bin** and pick a file (up to 32 MB). A file saved by this tool keeps its offset from its name; any other file is placed at \`0x0\`.
+
+![A saved dump opened in the hex viewer](/wiki/shots/esp-dump-open.png)
+
+2. Open **Decoded** to read it the same way as a fresh dump.
+
+![The saved dump decoded](/wiki/shots/esp-dump-open-decoded.png)
+
+3. With the board plugged in, press **Verify on chip**. The chip computes an MD5 of the same flash range and the tool compares it with your bytes, reporting **Verified** or **Different**. Nothing is written. (Not shown: it needs hardware.)
+
+## Panels and controls
+
+| Control | What it does |
+| :--- | :--- |
+| Lamp | **No chip**, **Reading chip**, **Dumping n%**, **Chip read**, **Unplugged**, **Error** or **SAMPLE** |
+| Read chip | Identity, eFuses and partition table in one session |
+| Read partition table | Reads \`0x8000\` again |
+| Flash map | Flash to scale plus one row per region; the header says whether the table's MD5 entry is valid |
+| eFuses | ESP32, ESP32-S3 and ESP32-C3 only |
+| Decoded | App image, NVS pages or partition table, detected from the first bytes |
+
+## Limits
+
+- The eFuse table is a subset of \`espefuse.py summary\`, and only for ESP32, ESP32-S3 and ESP32-C3. Key blocks are never read. Other chips get lamps from the ROM security info where they offer it.
+- With flash encryption on, dumps are ciphertext, so NVS and image views will not decode. Encrypted NVS cannot be read either.
+- NVS: only live entries are listed, CRCs are not checked, and a partial dump can miss blob chunks.
+- A running dump cannot be cancelled; unplugging the board ends it.
+- A chip in secure download mode refuses most reads. A chip without an esptool RAM stub cannot be dumped here.
+- No erase, write or fuse burning. Use the flasher for writing.
+
+## Troubleshooting
+
+| Symptom | What to try |
+| :--- | :--- |
+| "The port is in use" | Disconnect it in the Terminal and close other serial tabs. |
+| No answer while connecting | Hold BOOT and tap RESET; try another cable (some are power only). |
+| Fails at 460800 or 921600 | The tool retries at 115200; select 115200 if reads still fail. |
+| "No partition table" | The flash is erased, encrypted, or the table is not at \`0x8000\`. Ranges can still be dumped by hand. |
+| Lamp reads **Unplugged** | Chips with native USB can re-enumerate after a reset. Press **Read chip** and pick the port again. |
+
+## Attribution
+
+Register reads and the RAM stub come from [esptool-js](https://github.com/espressif/esptool-js) (Espressif, Apache-2.0), bundled with the app. Field names follow Espressif's [esptool](https://github.com/espressif/esptool) and Technical Reference Manuals.
 `
   },
   {

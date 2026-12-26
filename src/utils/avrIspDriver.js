@@ -6,8 +6,6 @@
  * this driver speaks STK500v1 to the programmer: sync, enter programming
  * mode, universal SPI commands for signature / fuses / lock bits / chip erase,
  * and page-wise flash writes with read-back verification.
- *
- * Simulation: a virtual ATmega328P for exploring the interface.
  */
 
 import { SerialLink } from './serialLink';
@@ -228,6 +226,7 @@ export class AvrIspClient {
     this.chip = null;
     this.signature = null;
     this.log('Disconnected.');
+    this.onDisconnect?.();
   }
 
   // Run fn inside programming mode (target held in reset), always leaving it.
@@ -288,6 +287,22 @@ export class AvrIspClient {
       return ((back[k] | m) & 0xff) !== ((newFuses[k] | m) & 0xff);
     });
     if (mism.length) throw new Error(`Fuse read-back differs for ${mism.join(', ')}`);
+    return back;
+  }
+
+  /**
+   * Program lock bits and read them back. Lock bits can only go from 1 to 0;
+   * only a chip erase sets them back to 1.
+   */
+  async writeLock(value) {
+    if (!this.isConnected) throw new Error('Programmer not connected.');
+    if (!this.chip) throw new Error('Read the signature first: lock bits are only written to a recognized chip.');
+    const now = await this.readFuses();
+    const want = (value | 0xc0) & 0xff;
+    if (want & ~(now.lock | 0xc0)) throw new Error(`Lock bits can only be cleared to 0 by writing. The chip holds 0x${hex2(now.lock)}; only a chip erase sets them back to 1.`);
+    await this._prog((p) => p.writeFuse('lock', want));
+    const back = await this.readFuses();
+    if ((back.lock | 0xc0) !== want) throw new Error(`Lock read-back differs: wrote 0x${hex2(want)}, read 0x${hex2(back.lock)}.`);
     return back;
   }
 
@@ -563,4 +578,18 @@ export async function uploadViaBootloader(link, image, { board, resetWithDtr = t
   await stk.leaveProgmode(); // the bootloader starts the sketch
   log(`Uploaded and verified ${pages.length} page(s), ${image.data.length} bytes.`);
   return { pages: pages.length, bytes: image.data.length };
+}
+
+/**
+ * Close the client when its serial port is unplugged. `serial` is
+ * navigator.serial (or any EventTarget). Returns a function that stops watching.
+ */
+export function watchUnplug(serial, client, onLost) {
+  const handler = (e) => {
+    if (!client.link || e.target !== client.link.port) return;
+    onLost?.('Programmer unplugged.');
+    Promise.resolve(client.disconnect()).catch(() => {});
+  };
+  serial?.addEventListener?.('disconnect', handler);
+  return () => serial?.removeEventListener?.('disconnect', handler);
 }

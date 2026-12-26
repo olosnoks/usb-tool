@@ -95,19 +95,19 @@ export const TOOL_GUIDES = {
     shortcuts: 'Enter in the LBA box reads; Enter in the search box finds the next match'
   },
   flasher: {
-    title: 'Firmware Flasher & Partition Engine',
-    shortDesc: 'Program binary images (.bin, .hex, .uf2) into microcontroller flash at hexadecimal offsets.',
+    title: 'Firmware Flasher',
+    shortDesc: 'ESP flash download tool: image table with offsets and MD5, flash map with overlap checks, flash options, verify and console.',
     steps: [
-      'Click "CONNECT" in the top bar to select your USB-UART serial port.',
-      'Select a memory layout preset (e.g. ESP32 Classic, ESP32-S3/C3, or ESP8266).',
-      'Drag and drop your firmware files (.bin, .hex, or .uf2) into the partition slots.',
-      'Verify the hex offset for each partition (e.g. Bootloader @ 0x1000, App @ 0x10000).',
-      'Click "FLASH PARTITIONS" and monitor the progress bar and checksum verification.'
+      'Press CONNECT in the top bar to open the board\'s serial port. "Read chip" then shows the chip and flash size.',
+      'Pick a layout preset, then "Add files" (bootloader, partitions and app are placed by file name) or load a build from "Cloud catalog".',
+      'Check each offset and the flash map; fix anything listed in red.',
+      'Set SPI mode, speed, size, erase-all and baud under Flash options if you need them.',
+      'Press START and watch the per-image status for "MD5 OK".'
     ],
     tips: [
-      'If you see "Timed out waiting for packet header", hold the physical BOOT/IO0 button on your board while clicking Flash, then release it once flashing starts.',
-      'Intel HEX and UF2 files automatically detect their starting address.',
-      'Adjust the Reset & Boot timing sliders in the flasher settings if your dev board uses slow capacitors.'
+      'No board? "Load sample" fills the tool with a sample chip and filler images; flashing stays off.',
+      'If the chip does not answer SYNC, hold BOOT (IO0) while pressing START.',
+      '"Merge .bin" saves all ticked images as one file to flash at 0x0.'
     ],
     shortcuts: 'Use Alt+1 for Flasher workspace'
   },
@@ -273,18 +273,33 @@ export const TOOL_GUIDES = {
     ],
     shortcuts: 'Layout presets: Cluster, Dials, Bars, Digits'
   },
-  wardrive: {
-    title: 'GPS Wardriver & NMEA Sentence Tracker',
-    shortDesc: 'Parse NMEA 0183 GPS sentences ($GPRMC, $GPGGA, $GPGSV), monitor fixes, and log tracks.',
+  'wardrive-generator': {
+    title: 'Demo Wardrive Generator',
+    shortDesc: 'Synthetic data studio: draw words, routes or SVG outlines as clearly labelled fictional wardrive data.',
     steps: [
-      'Connect your GPS receiver at 9600 bps.',
-      'Incoming NMEA sentences are automatically decoded into Latitude, Longitude, Altitude, and Speed.',
-      'Monitor satellite constellation lock and Dilution of Precision (DOP).',
-      'Click "Export GPX / CSV" to save waypoints for mapping in Google Earth or QGIS.'
+      'Pick Text, Road route or SVG art, or start from a preset in the rail.',
+      'Set the network mix, density, drive and seed; the canvas redraws as you go.',
+      'Toggle the Route, Networks, Heat and Labels layers and check the statistics strip.',
+      'Export art (SVG, PNG) or data (WiGLE CSV, Kepler CSV, KML, GeoJSON), or save a recipe.'
     ],
     tips: [
-      'GPS receivers require an outdoor view of the open sky to acquire a satellite lock.',
-      'A 3D fix requires signals from at least 4 satellites.'
+      'Every file is marked SYNTHETIC. Never upload it to WiGLE.net or a shared database.',
+      'The Canvas basemap requests no map tiles.'
+    ],
+    shortcuts: 'Synthetic wardrive map art'
+  },
+  wardrive: {
+    title: 'GPS & Wardrive Suite',
+    shortDesc: 'GNSS receiver console and wardrive logger: fix, sky plot, map, NMEA and UBX, WiGLE/GPX/KML export.',
+    steps: [
+      'Pick a source. For a plain receiver set the baud rate and press the header CONNECT button; rigs and Wi-Fi adapters connect from the title strip.',
+      'Watch the lamp reach 2D or 3D FIX and check HDOP and the signal bars.',
+      'Set Max HDOP / Min sats to keep poor positions out of the log.',
+      'Export WiGLE CSV for networks, GPX or KML for the track.'
+    ],
+    tips: [
+      'No hardware: press "Sample receiver", or open a saved .nmea log or WiGLE CSV.',
+      'Map tiles are off until you turn on "Online tiles".'
     ],
     shortcuts: 'Geospatial GPS logging'
   },
@@ -350,15 +365,16 @@ export const TOOL_GUIDES = {
   },
   'esp-dump': {
     title: 'Silicon Memory Dump & eFuse Inspector',
-    shortDesc: 'Low-level inspector for reading ESP32 eFuse security registers, MAC address, and raw SPI flash.',
+    shortDesc: 'Read-only ESP chip inspector: identity, security lamps, eFuses, flash map, dumps and a hex viewer.',
     steps: [
-      'Connect your ESP32 and enter ROM bootloader mode.',
-      'Click "Read eFuse Table" to inspect Secure Boot, Flash Encryption, and Chip Revision.',
-      'Specify a start memory address and length (e.g. 0x1000, 4KB) to dump raw flash bytes to file.'
+      'Plug the board in and press "Read chip" (hold BOOT and tap RESET if it does not answer). Or press "Sample device".',
+      'Check the Secure boot, Flash encryption, JTAG and Download lamps and the eFuses tab.',
+      'Press "Dump" on a flash map row, or set a start offset and size and press "Dump to .bin".',
+      'Read the bytes in the Hex tab; the Decoded tab lists NVS entries and app image details.'
     ],
     tips: [
-      'eFuse values are burned irreversibly into silicon. This tool only reads their state safely.',
-      'Use flash hexdump to inspect partition tables and NVS encryption keys.'
+      'Nothing is written to the chip and no eFuse is burned.',
+      '"Open .bin" shows a saved dump; "Verify on chip" compares it with the flash by MD5.'
     ],
     shortcuts: 'Silicon hardware introspection'
   },
@@ -378,31 +394,31 @@ export const TOOL_GUIDES = {
     shortcuts: 'Use Alt+6 for Setup workspace'
   },
   ch341a: {
-    title: 'CH341A USB SPI/I2C BIOS & Flash Programmer',
-    shortDesc: 'Directly unbrick motherboards, GPUs, and routers by reading and writing 24/25 series SPI NOR Flash.',
+    title: 'CH341A Programmer (SPI flash and I2C EEPROM)',
+    shortDesc: 'Identify, back up, erase, write, verify and patch 25-series SPI flash and 24Cxx EEPROMs.',
     steps: [
-      'Set the physical jumper on your CH341A programmer to pins 2-3 (Parallel / SPI mode).',
-      'Click "CONNECT CH341A (WEBUSB)" or select "DEMO SIMULATION" to test.',
-      'Click "READ JEDEC ID" to auto-detect your Winbond, Macronix, or GigaDevice flash chip.',
-      'Click "DUMP FLASH" to read memory directly into the interactive browser Hex Viewer.',
-      'Load a replacement BIOS image (.bin) and click "WRITE BUFFER TO FLASH" to program and verify.'
+      'Put the CH341A jumper on SPI/I2C, seat the chip with pin 1 matched, and press "Connect CH341A" (or "Load sample" to explore).',
+      'Check the identification strip: part, size, JEDEC ID and supply voltage.',
+      'Press "Read", then "Save .bin" to keep a backup of the original contents.',
+      'Press "Open file" for a .bin or Intel .hex image; patch it in the hex editor if needed.',
+      'Press "Write" and confirm, then "Verify".'
     ],
     tips: [
-      'Ensure the chip pin 1 (marked with a small circle dot) matches pin 1 on the ZIF socket or SOIC8 test clip.',
-      'Always save a backup dump of the original chip before erasing or writing.',
-      '3.3V vs 5V: Standard CH341A black boards output 5V on data lines unless modified with a 3.3V LDO fix.'
+      'Many black CH341A boards drive 5 V data lines; measure before connecting a 3.3 V chip.',
+      'If writes do nothing, look at the Status register tab and press "Unprotect".',
+      'Two reads that differ mean a bad contact: fix it before writing.'
     ],
-    shortcuts: 'BIOS & SPI Flash unbricker'
+    shortcuts: 'Hex editor: arrows move, two hex digits overwrite, PageUp/PageDown change page'
   },
   'cmsis-dap': {
     title: 'CMSIS-DAP / ARM Cortex-M SWD Debugger',
     shortDesc: 'Debug and program ARM Cortex-M microcontrollers (STM32, RP2040, nRF52, micro:bit) through a CMSIS-DAP probe.',
     steps: [
-      'Wire the probe (Raspberry Pi Debug Probe, DAPLink, LPC-Link2, EDBG) to SWDIO, SWCLK and GND of the target, then click "CONNECT PROBE".',
-      'HALT, STEP and RESET the core; click a register to change it, or write words in the memory table.',
-      'RTT CONSOLE: start it while the firmware runs to see its SEGGER RTT output and type into its input channel.',
-      'FLASH: open the chip's CMSIS-Pack (.pack) or a .FLM, pick the device, choose a .bin/.hex/.elf and PROGRAM FLASH.',
-      'BREAK / WATCH: set hardware breakpoints and data watchpoints; DUMP saves any memory range to a file.'
+      'Wire the probe (Raspberry Pi Debug Probe, DAPLink, MCU-Link, EDBG) to SWDIO, SWCLK and GND of the powered target, then "Connect probe" (or "HID probe"). "Load sample target" shows every panel without hardware.',
+      'Toolbar: Halt, Resume, Step, Reset. Click a register value to change it; "Load ELF symbols" names addresses.',
+      'Data tabs: Memory (hex / ASCII, write a word), Peripherals (open a .svd), Watch (variables, live while running), Fault analyzer (HardFault cause).',
+      'Console tabs: RTT, SWO / ITM, Break / Watch, Dump.',
+      'Flash tab: open the chip\'s CMSIS-Pack or .FLM, then a .bin/.hex/.elf, and "Program flash" (or "Verify only" to compare without writing).'
     ],
     tips: [
       'RTT needs no extra pins and works on every Cortex-M; SWO needs the SWO pin and an M3/M4/M7/M33 core.',
@@ -410,43 +426,58 @@ export const TOOL_GUIDES = {
       'Flash algorithms run from target RAM: the pack supplies the RAM address, or use the start of SRAM (often 0x20000000).',
       'Flash begins at 0x08000000 on STM32, 0x10000000 on RP2040 and 0x00000000 on nRF52.'
     ],
-    shortcuts: 'ARM CoreSight SWD debugging'
+    shortcuts: 'Enter commits a register edit, Escape cancels'
+  },
+  ble: {
+    title: 'Bluetooth LE Explorer',
+    shortDesc: 'GATT client: service tree, decoded values, typed writes, notification history and plot, GATT export.',
+    steps: [
+      'Press "Scan & Connect" and pick the peripheral in the browser chooser. Add custom service UUIDs first.',
+      'Pick a characteristic in the GATT tree to see its value as typed decode, hex and UTF-8.',
+      'Press "Subscribe" to log notifications, plot numeric values and download the history as CSV.',
+      'For writable characteristics choose a format, type the value and press WRITE.',
+      'Use "Export JSON" or "Export Markdown" to save the tree; "Open JSON" views a saved one later.',
+      'No peripheral to hand? Click "Sample device" to fill every panel with labelled sample data.'
+    ],
+    tips: [
+      'The browser can only talk to a device you pick; it cannot list or sniff nearby advertisers.',
+      'If values are refused, pair the device in the operating system and press "Reconnect".'
+    ]
   },
   'can-bus': {
-    title: 'Automotive CAN Bus & OBD-II Diagnostic Deck',
-    shortDesc: 'Sniff and decode CAN with DBC files, transmit and replay frames, read OBD-II data and run UDS diagnostics.',
+    title: 'CAN Scanner (CAN Bus & OBD-II)',
+    shortDesc: 'Trace and by-ID CAN analyzer with DBC signals, transmit list, candump logs, OBD-II, UDS and J1939.',
     steps: [
-      'Connect a USB-CAN adapter that speaks SLCAN (CANable, Candlelight with slcan firmware) over serial.',
-      'Select the bus bit rate (500 kbps for most car powertrain buses, 125 kbps for many body buses) and START SNIFFER.',
-      'LOAD DBC to see named messages and signal values under each row; filter with "1DC, 200-2FF, !7DF".',
-      'OBD-II: live gauges, VIN, a scan of every supported PID and trouble codes. UDS: sessions, identification DIDs, DTCs, raw requests.',
-      'Record & Replay: record traffic, export candump .log or CSV, open candump logs from Linux, and replay with the original timing.'
+      'Connect an SLCAN USB-CAN adapter (CANable, candleLight with slcan firmware) with the top-bar Connect button. No hardware: press Sample capture.',
+      'Pick the bitrate (or Auto-detect), tick listen-only to stay silent, then Start capture.',
+      'Watch Trace or By ID; Load DBC to decode and open Signals for values and plots.',
+      'Transmit sends single or cyclic frames. Log & replay records, exports and opens candump logs.',
+      'OBD-II: live gauges, stored / pending / permanent codes, VIN and ECU info. UDS: sessions, DIDs, DTCs, raw requests. J1939: PGN decode.'
     ],
     tips: [
-      'CAN needs 120-ohm termination at both ends of CAN_H / CAN_L; the OBD-II port of a car is already terminated.',
-      'Bytes that change flash amber; tick "changing only" to hide static frames while you press a button in the car.',
-      'Open DBC files for many cars are in the opendbc project (github.com/commaai/opendbc).',
-      'TEST SIMULATION runs a simulated ECU, so OBD, UDS and DBC decoding can be tried without a car.'
+      'CAN needs 120 ohm termination at both ends; a car OBD-II port is already terminated.',
+      'Changed bytes light pink in By ID; tick "changing only" to hide static IDs.',
+      'Sending frames on a vehicle can trigger real actions. Only transmit on a bus you own.',
+      'The status flag lamps need Lawicel-style firmware that answers the F command.'
     ],
-    shortcuts: 'CAN sniffer, DBC, OBD-II & UDS'
+    shortcuts: 'CAN trace, DBC, OBD-II & UDS'
   },
   'logic-analyzer': {
-    title: '24MHz 8-Channel USB Logic Analyzer',
-    shortDesc: 'Capture 8 digital channels from a SUMP device or an fx2lafw board, decode eight protocols, and swap captures with PulseView.',
+    title: '24MHz Logic Analyzer',
+    shortDesc: 'Capture digital lines from an fx2lafw or SUMP board (or open VCD / .sr), trigger per channel, and decode several protocols on one timeline.',
     steps: [
-      'Connect a SUMP device over serial, or an FX2 "24MHz 8CH" board over USB (load fx2lafw firmware if asked). Or open a .vcd / .sr file.',
-      'Pick the sample rate and depth, then click "CAPTURE SIGNAL".',
-      'Choose a decoder tab (I2C, UART, SPI, 1-Wire, CAN, WS2812, IR, SWD) and map it to your channels. Decoded bytes appear under the waveforms and in the table.',
-      'Click a decoded row to jump to it. Click the waveform to set cursor A, shift-click for cursor B.',
-      'Use FIND to step through edges, glitches or channel patterns; export VCD, PulseView .sr or the decoded table as CSV.'
+      'Press "Connect FX2" or "Connect SUMP", or "Load sample capture" to explore without hardware. Files open with "Open .VCD / .SR".',
+      'Pick Rate and Samples, set a trigger with the Trig button beside a channel if you want one, then press "Run".',
+      'Add decoders (I2C, UART, SPI, 1-Wire, CAN, WS2812, IR, SWD) and map their channels. Each gets a row under the waveforms.',
+      'Click to place cursor A, shift-click for B, drag to pan, Ctrl + wheel to zoom. Hover a trace to measure a pulse.',
+      'Filter the decoded table and click a row to jump. Export VCD, .sr or CSV, or save a session.'
     ],
     tips: [
-      'Sample at least 4x the fastest signal: 4 MS/s for 400 kHz I2C or 500 kbit/s CAN, 8 MS/s or more for WS2812.',
+      'Sample at least 4x the fastest signal: 4 MS/s for 400 kHz I2C, 8 MS/s or more for WS2812.',
       'For CAN, probe the RX pin of the transceiver (logic level), not CANH/CANL.',
-      'UART AUTO-BAUD guesses the rate from the shortest pulses; it needs a few bytes with alternating bits.',
-      'Ctrl + mouse wheel zooms, plain wheel pans.'
+      'FX2 boards have no hardware trigger: the tool reads a longer stretch and cuts it in the browser.'
     ],
-    shortcuts: 'Digital waveform analysis & decoding'
+    shortcuts: 'Digital capture, triggers, cursors and protocol decode'
   },
   'usb-pd': {
     title: 'PD Trigger (STUSB4500 through a Bus Pirate)',
@@ -481,36 +512,36 @@ export const TOOL_GUIDES = {
     shortcuts: 'Android device manager'
   },
   'bus-explorer': {
-    title: 'I2C & SPI Multi-Protocol Bus Explorer & Sensor Identifier',
-    shortDesc: '1-click I2C bus scanner (0x08 - 0x77), automatic chip identification, and interactive live register read/write.',
+    title: 'I2C & SPI Bus Explorer (Bus Probe)',
+    shortDesc: 'Bus Pirate v3/v4 workbench: I2C scan and identification, register map, sensor readouts, EEPROM and SPI flash, raw commands and a transaction log.',
     steps: [
-      'Connect your I2C/SPI adapter (Bus Pirate, FT232H, or microcontroller bridge) to the target sensor.',
-      'Click "CONNECT BUS EXPLORER" or start in demo simulation mode.',
-      'Click "SCAN I2C BUS (7-BIT SWEEP)" to scan addresses from 0x08 to 0x77.',
-      'Click any green detected address in the hex matrix to view its chip name and specs.',
-      'Inspect the live 32-byte register table or enter a register address to write values.'
+      'Wire the target to a Bus Pirate v3/v4 (I2C: MOSI = SDA, CLK = SCL, GND), then click "Connect Bus Pirate". No hardware: click "Sample device".',
+      'In I2C mode click "Scan bus" and pick a lit address in the grid.',
+      'Use the Register map, Readout or EEPROM tabs for that device.',
+      'Switch Mode to SPI to build transactions, or to read the JEDEC ID and dump or write a flash chip.',
+      'Type Bus Pirate syntax such as [0xD0 0x75 [0xD1 r] at the prompt and read the result in the log.'
     ],
     tips: [
-      'I2C requires 4.7kΩ pull-up resistors on both SDA and SCL lines to 3.3V.',
-      'Address 0x68 is commonly shared between MPU-6050 and DS3231 RTCs.',
-      'Click "REFRESH REGISTERS" to re-read volatile accelerometer and sensor registers.'
+      'POWER turns the 3V3 and 5V pins on together: check which one the target is wired to.',
+      'Pull-ups on a v3 need the VPU pin wired to the target voltage.',
+      'A name marked "address" is a guess: several chips share addresses.'
     ],
-    shortcuts: 'I2C/SPI bus scanner & register inspector'
+    shortcuts: 'Enter runs the command line'
   },
   'jtag-programmer': {
-    title: 'JTAG Boundary Scanner & SVF / CPLD Bitstream Player',
-    shortDesc: 'Scan JTAG TAP chains, identify FPGA/CPLD IDCODEs, sample pin boundary states, and execute .svf bitstreams.',
+    title: 'JTAG Programmer',
+    shortDesc: 'Read a JTAG scan chain, check and play SVF files, run boundary scan and shift registers through a CMSIS-DAP probe.',
     steps: [
-      'Connect your JTAG programmer (FT2232H, ESP32-S3 JTAG, or Pico) to TMS, TCK, TDI, and TDO.',
-      'Click "CONNECT JTAG" or choose "FT2232H DEMO".',
-      'Click "SCAN JTAG CHAIN" to shift 32 bits into the DR register and read the hardware IDCODE.',
-      'Load or paste a .svf bitstream script and click "EXECUTE SVF SEQUENCE" to program your FPGA or CPLD.',
-      'Review the boundary scan matrix to inspect physical I/O pin levels across the chip.'
+      'Wire TCK, TMS, TDI, TDO and GND from a CMSIS-DAP probe with JTAG to the powered target, or press "Sample device" to look around.',
+      'Press "Connect probe" (or "HID probe"), then "Scan chain" to read every IDCODE.',
+      'In "SVF player" press "Open .svf"; the file is checked at once. Press "Run SVF" to play it with TDO checking.',
+      'In "Boundary scan" load the BSDL file and press "Sample boundary"; Drive 0/1 uses EXTEST.',
+      'In "Shift register" shift raw IR or DR values through the chain.'
     ],
     tips: [
-      'Keep JTAG wire leads under 15cm (6 inches) to prevent signal ringing at 10MHz+ TCK.',
-      'If chain scan returns 0x00000000 or 0xFFFFFFFF, check TDO and TDI continuity.',
-      'SVF player verifies expected TDO responses against the mask after each SDR shift.'
+      'If the scan reads all ones or all zeros, check TDO, ground and target power.',
+      'Lower TCK and shorten the wires if IDCODEs change between scans.',
+      'FTDI, USB-Blaster and J-Link adapters are not supported.'
     ],
     shortcuts: 'JTAG chain scan & SVF player'
   },
@@ -534,61 +565,74 @@ export const TOOL_GUIDES = {
     shortcuts: 'Modbus master and register poller'
   },
   'avr-isp': {
-    title: 'AVR & Microchip UPDI / ISP Bootloader & Fuse Programmer',
-    shortDesc: 'Recover bricked Arduino Uno/Mega/Nano boards, burn Optiboot bootloader, and configure clock/BOD fuses.',
+    title: 'AVR ISP Programmer',
+    shortDesc: 'Read, write and verify flash and EEPROM, and edit fuses and lock bits of 8-bit AVRs through ArduinoISP; or upload a sketch through an Arduino bootloader.',
     steps: [
-      'Connect your ISP programmer (USBasp or Arduino as ISP) to the 6-pin ICSP header.',
-      'Click "CONNECT AVR ISP" to read the 3-byte chip signature (e.g. 0x1E950F for ATmega328P).',
-      'Inspect the active LFUSE, HFUSE, EFUSE, and Lock bits.',
-      'Edit fuse hex values to change clock source (16MHz crystal vs internal 8MHz RC) or BOD level.',
-      'Click "BURN OPTIBOOT BOOTLOADER" to restore an unprogrammed or corrupted chip in 2 seconds.'
+      'Run the ArduinoISP sketch on an Arduino and wire pins 10/11/12/13 to the target RESET/MOSI/MISO/SCK, plus VCC and GND.',
+      'Click "Connect programmer" and pick the serial port. The signature is read and the match lamp shows the chip.',
+      'Open a .hex or .bin in the Flash or EEPROM row, then Write, Verify or Read. "Program!" erases, writes and verifies the flash.',
+      'Tick fuse bits (ticked = programmed, the bit is 0), read the warnings, then "Write fuses".',
+      'No hardware: "Sample MCU" fills the panels with a made-up ATmega328P; nothing is sent.'
     ],
     tips: [
-      'WARNING: Never disable the RSTDISBL fuse (Reset Pin Disable) unless using a High-Voltage programmer.',
-      'Optiboot bootloader operates at 115200 bps and takes only 512 bytes of flash memory.',
-      'Ensure the target board is powered with 5V or 3.3V during ISP programming.'
+      'A red warning means the write can lock you out: SPIEN, RSTDISBL, DWEN or a clock source that is not connected.',
+      'A chip erase wipes the EEPROM unless EESAVE is programmed; tick "Keep EEPROM across an erase".',
+      'If nothing answers, put a 10 uF capacitor between RESET and GND on the programmer Arduino.'
     ],
-    shortcuts: 'AVR ISP bootloader & fuse editor'
+    shortcuts: 'AVR programmer, fuse editor and bootloader upload'
   },
   'rfid-nfc': {
-    title: 'RFID / NFC Badge Deck & Proxmark3 Companion',
-    shortDesc: 'Read, decode, and clone 125kHz LF badges (EM4100, HID Prox) and 13.56MHz NFC smart cards (Mifare Classic 1K, NTAG215).',
+    title: 'Proxmark3 / PM5 Suite',
+    shortDesc: 'Identify ISO 14443A cards with a Proxmark3 and inspect dumps, access bits and NDEF records from files.',
     steps: [
-      'Connect your Proxmark3 or USB CCID contactless smart card reader.',
-      'Select carrier band: "125 kHz (LF)" for access keyfobs or "13.56 MHz (HF)" for NFC cards.',
-      'Click "SCAN PROXIMITY CARD" to interrogate the RF field.',
-      'View decoded UID, chip technology, and HID Wiegand Facility Code / Card Number.',
-      'For 125kHz badges, click "CLONE BADGE TO T5577" to write into a rewritable transponder.',
-      'For 13.56MHz cards, inspect all 16 memory sectors with Key A/B and access bits.'
+      'Press "Connect Proxmark" and pick the device, or "Sample device" to explore with made-up data.',
+      'Lay your own card on the HF antenna and press "Identify card" to see UID, ATQA, SAK and a type guess.',
+      'On "Memory", load a .bin, .mfd, .eml or .json dump and press a sector heading to read its access conditions.',
+      'On "Compare", load two dumps to see which bytes changed; "NDEF" decodes text and link records.',
+      'Load a saved client log to fill the antenna gauges, and use the "Console" tab to save what was read.'
     ],
     tips: [
-      'T5577 chips can emulate EM4100, HID Prox, and Indala badges on the same hardware.',
-      'Standard factory Mifare Classic 1K keys are typically 0xFFFFFFFFFFFF or 0xA0A1A2A3A4A5.',
-      'Keep cards parallel to the antenna at a distance of 1–3cm for clean resonance.'
+      'The card type is a guess from SAK; clones and emulators can answer the same way.',
+      'Antenna voltages are taken from hw tune text, not measured by this tool.',
+      'Only read cards you own or have written permission to examine.'
     ],
-    shortcuts: 'RFID & NFC badge cloner'
+    shortcuts: 'RFID & NFC card inspection'
   },
   'mayhem': {
     title: 'PortaPack Mayhem & HackRF One Suite',
-    shortDesc: 'Live HackRF One receiver over WebUSB (libhackrf): averaged FFT spectrum + waterfall you can zoom and pan, click-to-tune channel audio (WFM/NFM/AM/USB/LSB) with squelch, AGC, 2–20 MHz spans, a wideband sweep drawn into the same display, ADS-B, and a raw IQ recorder. A PortaPack can also connect over serial to mirror its 320x240 screen. Hardware only — there is no demo mode.',
+    shortDesc: 'A desktop-SDR style HackRF One receiver over WebUSB: digit-by-digit tuning, spectrum and waterfall, WFM/NFM/AM/USB/LSB audio, a band scanner, FREQMAN bookmarks, IQ recording and ADS-B. A PortaPack can also connect over serial to mirror its screen. The Sample receiver button shows made-up data without a radio.',
     steps: [
-      'Put the device in HackRF mode (PortaPack: pick "HackRF" on its screen; a bare HackRF One is ready as-is) and click "Connect WebUSB". The log shows the firmware, board and the RX bring-up.',
-      'On "Receiver": type a frequency and press Enter (or use the quick buttons / ± steps), pick SPAN (the HackRF sample rate, 2–20 MHz), and set LNA / VGA / AMP — or turn AGC on to let the tool hold the ADC level.',
-      'Mouse wheel on the display zooms at the cursor, drag pans, the Fit button returns to the whole span. Click a signal to pick it as the channel (the purple band), then LISTEN; double-click to move the LO there instead. The dropdown next to the zoom buttons changes the waterfall colour theme (Inferno, Viridis, Turbo, classic SDR, GQRX, phosphor…).',
-      'Choose the demod (WFM for broadcast, NFM for ham/PMR/ISM, AM for air band, USB/LSB for HF voice), set volume, and raise SQL until the noise mutes between transmissions; the bar shows the channel power.',
-      'Switch to SWEEP (Looking Glass) to scan a preset band or a custom start/end: the sweep is stitched into the spectrum and waterfall, peaks above the threshold are listed, and clicking one (or the display) tunes there and goes back to LIVE.',
-      'REC (in the audio row, with a size limit up to 512 MB) records the raw IQ stream; the strip that appears under it saves a .c8 file or a Mayhem .C16 + .TXT pair for Replay. FREQMAN manages presets; the Tactical Map shows ADS-B aircraft (tune 1090 MHz with the 2 MHz span).',
-      'For the PortaPack screen mirror and the ChibiOS shell: leave the PortaPack in normal mode and click "COM Port".',
-      '"Flash & First-Time Setup" tab: pick a Mayhem or stock HackRF release (or local files), connect the board (a HackRF, a PortaPack in HackRF mode, or a board held in DFU for rescue), then ERASE, WRITE & VERIFY writes the SPI flash like hackrf_spiflash; for Mayhem, copy the SD-card files onto a FAT32 card from the same tab. Disconnect the receiver first.'
+      'Put the device in HackRF mode (PortaPack: pick "HackRF" on its screen) and click "Connect WebUSB", or click "Sample receiver" to try the controls without a radio.',
+      'Tune on the big frequency display (wheel, click or type on a digit) or type MHz and press TUNE. Set SPAN, LNA, VGA, AMP or AGC.',
+      'Pick WFM, NFM, AM, USB or LSB (and BW for NFM/AM), click LISTEN and set SQL. Click a signal to listen to it, double-click to move the LO.',
+      '"Scanner": pick a band or type start and end, set the threshold, then "Tune & Listen" on a peak or "Export peaks CSV".',
+      '"Bookmark this channel" saves to FREQMAN; the FREQMAN page imports and exports FREQMAN.TXT.',
+      'Under "IQ record", REC and STOP, then save .c8 or Mayhem .C16 + .TXT.',
+      'For the screen mirror and shell, leave the PortaPack in normal mode, click "COM Port" and open "Screen & Console".'
     ],
     tips: [
-      'Flat waterfall / no audio? The device is not in HackRF mode, or you used the serial COM path (serial has no IQ). The log warns if no IQ or only zeros arrive; try Disconnect and connect again.',
-      'Turn off the +14 dB amp on strong local signals to avoid front-end overload and ghost spikes. A HackRF Pro needs roughly 28 dB more VGA than a HackRF One.',
-      'Wider spans make the sweep faster (each hop covers 60% of the span) but cost CPU; 8 MHz is a good compromise on a laptop.',
-      'Transmit, the HAM digital decoders and the rtl_433 sensor hub are hidden until they work over USB.',
-      'To enter DFU for firmware flashing, use the DFU control in the Virtual LCD drawer (serial) or hold DFU while plugging in USB.'
+      'Flat waterfall? The device is not in HackRF mode, or you used the serial COM path (serial has no IQ).',
+      'Turn AMP off on strong local signals. A HackRF Pro needs roughly 28 dB more VGA than a HackRF One.',
+      'ADS-B needs 1090 MHz with a 2 MHz span.',
+      'The Mayhem Mobile and SPI Flasher pages use the radio themselves, so opening them disconnects the built-in receiver.'
     ],
     shortcuts: 'PortaPack Mayhem & HackRF Suite'
+  },
+  dfu: {
+    title: 'DFU Programmer (USB DFU / DfuSe)',
+    shortDesc: 'Download, verify, upload and erase firmware over USB DFU 1.1 and STM32 DfuSe, with a flash map and file inspector.',
+    steps: [
+      'Put the board in DFU mode (STM32: BOOT0 high, then reset) and press "Select DFU Device".',
+      'Pick the memory in the alt-setting list and check the sector map.',
+      'Press "Open file" (.dfu, .bin, .hex or .elf); highlighted sectors are the ones that will be erased.',
+      'Press "Download" and confirm. "Verify" compares only; "Upload" saves device memory to a .bin.',
+      'To erase by hand, click sectors in the map, then press "Erase".'
+    ],
+    tips: [
+      '"Load sample" shows every panel with an invented device; nothing is transferred.',
+      'Windows needs the WinUSB driver (Zadig) for the STM32 bootloader.'
+    ],
+    shortcuts: 'Click map sectors to pick them for erase'
   },
   ducky: {
     title: 'BadUSB & Payload Studio',
@@ -608,23 +652,22 @@ export const TOOL_GUIDES = {
     shortcuts: 'Click a command in the reference rail to insert it'
   },
   flipper: {
-    title: 'Flipper Zero Workbench & qFlipper Companion',
-    shortDesc: 'Manage Flipper Zero over USB CDC Serial, navigate virtual 128x64 orange LCD, browse MicroSD tree, replay Sub-GHz signals, analyze NFC/RFID cards, and test BadUSB DuckyScripts.',
+    title: 'Flipper Zero Suite',
+    shortDesc: 'Screen remote, SD card file manager, CLI console and device information for a Flipper Zero over USB.',
     steps: [
-      'Connect Flipper Zero to USB (ensure official qFlipper desktop app is closed to release the COM port).',
-      'Click "CONNECT WEB SERIAL" and select your Flipper Zero (or use the built-in simulator with Demo Mode).',
-      'Click "Virtual 128x64 LCD" in the top bar to toggle the orange backlight screen and 5-way D-Pad controls.',
-      'In the "MicroSD File Manager" tab, explore /ext/subghz, /ext/nfc, /ext/rfid, /ext/badusb, and download files directly.',
-      'In the "Sub-GHz Signal Lab" tab, inspect raw pulse oscillograms (Tesla Charge Port, CAME Gate, Byron Doorbell) and click Transmit Replay.',
-      'In the "BadUSB DuckyScript" tab, edit keystroke injection payloads and test execution.'
+      'Plug the Flipper in, unlock it and close qFlipper.',
+      'Press "Connect Flipper" and pick its serial port, or "Sample device" to explore with invented data.',
+      'On "Device", watch the screen and press the pad buttons; click the screen to use your arrow keys.',
+      'On "Files", pick a folder, click a file to see it decoded, as text or as hex, then Download, Upload, Rename or Delete.',
+      'Press "Back up folder" to save the open folder as a zip.',
+      'Use "CLI" for text commands and "Firmware & info" to read, filter and export device properties.'
     ],
     tips: [
-      'Flipper Zero communicates using standard CDC serial at 115,200 baud over VID: 0483, PID: 5740.',
-      'Close any open serial consoles or qFlipper on your PC before connecting in the browser.',
-      'Use the D-Pad OK button to launch apps and the BACK button to return to the Dolphin home screen.',
-      'Files ending in .sub, .nfc, and .rfid are plain text key formats that can be edited and uploaded.'
+      'Downloads and uploads are byte for byte, so binary files are safe.',
+      'Hold Shift with a key, or switch "Long press" on, for a long press.',
+      'The tool does not install firmware.'
     ],
-    shortcuts: 'Flipper Zero & qFlipper Suite'
+    shortcuts: 'Arrows, Enter and Escape drive the Flipper while the screen has focus'
   },
   ptp: {
     title: 'PTP / MTP Camera Tether',

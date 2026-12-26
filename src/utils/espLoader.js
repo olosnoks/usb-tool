@@ -536,7 +536,22 @@ export class EspBootloaderClient {
     return true;
   }
 
-  async flashMultiplePartitions(partitions, blockSize = ROM_BLOCK_SIZE, onProgress, signal) {
+  /**
+   * Erase `size` bytes from 0x0. The ROM has no erase command; it erases the
+   * region named by FLASH_BEGIN, so this announces a region and sends no data.
+   */
+  async eraseFlash(size) {
+    await this._ensurePrepared();
+    if (this.isEsp8266) throw new Error('Erase-all is not supported on the ESP8266 ROM. Nothing was erased.');
+    if (!size) throw new Error('Erase-all needs the flash size: it could not be detected. Pick FLASH SIZE. Nothing was erased.');
+    this.log(`Erasing the whole flash (${size / 1048576} MB)...`);
+    const begin = this.chip === 'ESP32' ? u32(size, 0, ROM_BLOCK_SIZE, 0) : u32(size, 0, ROM_BLOCK_SIZE, 0, 0);
+    await this.command(ESP_CMD.FLASH_BEGIN, begin, 0, Math.max(3000, ERASE_MS_PER_MB * (size / 1e6)));
+    this.log('Flash erased.');
+  }
+
+  /** `onImage(index, { verified, compressed })` runs after each image is written (and verified). */
+  async flashMultiplePartitions(partitions, blockSize = ROM_BLOCK_SIZE, onProgress, signal, onImage) {
     if (!partitions || partitions.length === 0) throw new Error('No partitions specified for flashing.');
     await this._ensurePrepared();
     for (const p of partitions) this._checkFits(p.offset, p.data.length + ((4 - (p.data.length % 4)) % 4));
@@ -562,6 +577,7 @@ export class EspBootloaderClient {
           });
         }
       }, false, signal);
+      if (onImage) onImage(i, { verified: !this.isEsp8266, compressed: !!this.lastWrite?.compressed });
       bytesWrittenPrior += part.data.length;
     }
     if (signal?.aborted) throw new FlashAbortedError();

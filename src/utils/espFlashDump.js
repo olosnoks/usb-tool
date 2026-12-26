@@ -10,7 +10,9 @@
 // (warhogFlash.js) it owns its serial port (requestPort + esptool opens/closes
 // it) instead of using the Terminal's borrowed port: esptool's read loop holds
 // the port's reader for its whole session, which would deadlock a shared port.
+import CryptoJS from 'crypto-js';
 import { FLASH_MANUFACTURERS } from './espMemoryTool';
+import { readEfuseWords } from './espEfuse';
 import { parsePartitionTable, PARTITION_TABLE_OFFSET, PARTITION_TABLE_SIZE } from './espPartitions';
 
 export const ESP_BAUD_RATES = [115200, 460800, 921600];
@@ -61,7 +63,7 @@ export function fullFlashLength(flashInfo) {
 }
 
 // Download a Uint8Array as a .bin file.
-function downloadBin(data, startOffset) {
+export function downloadBin(data, startOffset) {
   if (typeof document === 'undefined') return;
   const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
   const link = document.createElement('a');
@@ -146,19 +148,49 @@ export async function withEspSession({ port, baudrate = ROM_BAUD, report, onLog 
   }
 }
 
-/** Chip, features, crystal, MAC and flash identity through esptool-js (every chip it supports). */
+/** "ESP32-S3 (QFN56) (revision v0.1)" -> "v0.1"; null when the text carries none. */
+export function chipRevisionOf(description) {
+  const m = /\(revision ([^)]+)\)/.exec(description || '');
+  return m ? m[1] : null;
+}
+
+async function readTable(esploader) {
+  const raw = await esploader.readFlash(PARTITION_TABLE_OFFSET, PARTITION_TABLE_SIZE);
+  return parsePartitionTable(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
+}
+
+/**
+ * Chip, features, crystal, MAC and flash identity through esptool-js (every
+ * chip it supports), plus the eFuse words and ROM security info where the chip
+ * has them. All reads. With `readTable`, the partition table is read in the
+ * same session; a failure there is returned as `tableError`.
+ */
 export function identifyEsp(opts) {
   return withEspSession(opts, async ({ esploader, chip, flash, baudrate }) => {
     const safe = async (f) => { try { return await f(); } catch (_) { return null; } };
+    const family = esploader.chip.CHIP_NAME || null;
+    opts.report?.({ stage: `Reading eFuses (${chip})`, busy: true });
     const info = {
       chip,
+      family,
+      revision: chipRevisionOf(chip),
+      bootloaderOffset: esploader.chip.BOOTLOADER_FLASH_OFFSET ?? null,
       features: await safe(() => esploader.chip.getChipFeatures(esploader)),
       crystalMHz: await safe(() => esploader.chip.getCrystalFreq(esploader)),
       mac: await safe(() => esploader.chip.readMac(esploader)),
+      efuse: await safe(() => readEfuseWords(family, (a) => esploader.readReg(a))),
+      // The ESP32 and ESP8266 ROMs have no security-info command.
+      securityInfo: ['ESP32', 'ESP8266'].includes(family) ? null : await safe(() => esploader.getSecurityInfo()),
       flash,
       baudrate
     };
-    return { info };
+    if (!opts.readTable) return { info };
+    opts.report?.({ stage: `Reading partition table (${chip})`, busy: true });
+    try {
+      return { info, table: await readTable(esploader) };
+    } catch (e) {
+      return { info, table: null, tableError: e?.message || String(e) };
+    }
   });
 }
 
@@ -166,9 +198,20 @@ export function identifyEsp(opts) {
 export function readPartitionTable(opts) {
   return withEspSession(opts, async ({ esploader, chip }) => {
     opts.report?.({ stage: `Reading partition table (${chip})`, busy: true });
-    const raw = await esploader.readFlash(PARTITION_TABLE_OFFSET, PARTITION_TABLE_SIZE);
-    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-    return { table: parsePartitionTable(bytes) };
+    return { table: await readTable(esploader) };
+  });
+}
+
+/**
+ * Compare bytes with the chip's flash at `offset` using the stub's MD5 command
+ * (esptool `verify_flash`). Reads only.
+ */
+export function verifyFlashRegion({ data, offset, ...opts }) {
+  return withEspSession(opts, async ({ esploader, chip }) => {
+    opts.report?.({ stage: `Hashing flash on the chip (${chip})`, busy: true });
+    const chipMd5 = String(await esploader.flashMd5sum(offset, data.length)).toLowerCase();
+    const localMd5 = CryptoJS.MD5(CryptoJS.lib.WordArray.create(data)).toString();
+    return { match: chipMd5 === localMd5, chipMd5, localMd5 };
   });
 }
 

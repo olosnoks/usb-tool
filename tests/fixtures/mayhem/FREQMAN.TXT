@@ -1,0 +1,8 @@
+# Example bookmarks (made up)
+f=145500000,a=NFM,d=Club repeater,bw=12500
+f=162400000,a=NFM,d=Weather channel,bw=16000
+f=433420000,a=NFM,d=Workshop sensor,bw=12500
+f=433920000,a=NFM,d=Gate remote band,bw=12500
+f=434300000,a=NFM,d=Test beacon,bw=12500
+f=91300000,a=WFM,d=Local FM station,bw=200000
+f=500000,a=AM,d=Below range,bw=9000

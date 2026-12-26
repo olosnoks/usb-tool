@@ -58,8 +58,21 @@ export class Butterworth4 {
 /** Channel bandwidth (Hz) each mode listens to; used for the filter and the UI marker. */
 export const MODE_BANDWIDTH_HZ = { WFM: 200000, NFM: 12500, AM: 10000, USB: 3000, LSB: 3000 };
 
+/**
+ * Selectable channel filter widths per mode (Hz). `null` is the mode's default
+ * filter. WFM and SSB have fixed filters, so they offer only the default.
+ */
+export const MODE_BANDWIDTH_CHOICES = {
+  WFM: [null], NFM: [null, 8000, 10000, 16000, 25000], AM: [null, 6000, 8000, 15000], USB: [null], LSB: [null]
+};
+
+/** The width actually in use for `mode` given the requested `bandwidthHz`. */
+export const channelBandwidthHz = (mode, bandwidthHz) =>
+  (bandwidthHz && MODE_BANDWIDTH_CHOICES[mode]?.includes(bandwidthHz) ? bandwidthHz : MODE_BANDWIDTH_HZ[mode] || 12500);
+
 export class Demodulator {
-  constructor({ inRate = 2000000, audioRate = 48000, mode = 'WFM', offsetHz = 0 } = {}) {
+  constructor({ inRate = 2000000, audioRate = 48000, mode = 'WFM', offsetHz = 0, bandwidthHz = null } = {}) {
+    this.bandwidthHz = bandwidthHz;
     this.inRate = inRate;
     this.targetAudioRate = audioRate;
     this.channelPowerDb = -200;
@@ -83,7 +96,8 @@ export class Demodulator {
     this.ssbGain = 3.0;
 
     // Channel filter (NFM/AM) at the intermediate rate.
-    const cutoff = mode === 'AM' ? 5000 : mode === 'NFM' ? 6500 : 0;
+    const chosen = this.bandwidthHz && MODE_BANDWIDTH_CHOICES[mode]?.includes(this.bandwidthHz) ? this.bandwidthHz / 2 : 0;
+    const cutoff = chosen || (mode === 'AM' ? 5000 : mode === 'NFM' ? 6500 : 0);
     this.chanI = cutoff ? new Butterworth4(cutoff, this.interRate) : null;
     this.chanQ = cutoff ? new Butterworth4(cutoff, this.interRate) : null;
 
@@ -104,6 +118,12 @@ export class Demodulator {
     this.weaverPhase = 0;
     this.acc1I = 0; this.acc1Q = 0; this.cnt1 = 0;
     this.acc2 = 0; this.cnt2 = 0;
+  }
+
+  /** Change the NFM / AM channel filter width (null = the mode's default). */
+  setBandwidth(hz) {
+    this.bandwidthHz = hz || null;
+    this.setMode(this.mode);
   }
 
   /** Listen `hz` away from the LO center (positive = above center). */

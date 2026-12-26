@@ -1,25 +1,15 @@
 import { useState, useEffect, useRef } from 'react';
 import {
-  Radio,
-  RotateCcw,
-  Terminal as TerminalIcon,
-  Zap,
-  ChevronUp,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  FileText,
-  AlertTriangle,
-  CheckCircle2,
-  MapPin,
-  ExternalLink,
-  Flame,
-  Monitor
+  Radio, RadioReceiver, Unplug, Zap, Usb, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, AlertTriangle,
+  FlaskConical, ScanLine, BookOpen, MapPin, Terminal as TerminalIcon, ExternalLink
 } from 'lucide-react';
-import { MayhemPortaPackDriver } from '../../../utils/mayhemDriver';
+import { MayhemPortaPackDriver, FREQMAN_MIN_HZ, FREQMAN_MAX_HZ } from '../../../utils/mayhemDriver';
+import { createSampleDriver, SAMPLE_REASON } from '../../../data/samples/mayhemSample';
+import { confirmAction } from '../../../utils/sessionLog';
+import { ProductShell, Panel, SplitPane, EmptyState, Toolbar, ToolbarButton, ToolbarSeparator } from '../../common/product';
+import { DemoBanner } from '../../common/DemoNotice';
 import TacticalMapDeck from '../TacticalMapDeck';
 import ReceiverDeck from '../hackrf/ReceiverDeck';
-import StatusBadge from '../../common/StatusBadge';
 import FreqmanView from './FreqmanView';
 import CliView from './CliView';
 
@@ -30,46 +20,74 @@ import CliView from './CliView';
 // The components still exist under tools/hackrf and tools/portapack.
 export const HIDDEN_TABS = ['ham', 'sensors', 'tx'];
 
-// The built-in (native WebUSB) HackRF / PortaPack receiver: restored from before the Mayhem Mobile
-// embed (fb79b26) and mounted as the "Built-in receiver" tab of PortapackWorkbench.
-export default function NativeReceiver() {
-  const [driver] = useState(() => new MayhemPortaPackDriver());
-  const [state, setState] = useState(() => ({
-    isConnected: false,
-    connectionType: null,
-    frequency: 433920000,
-    channelOffsetHz: 0,
-    amp: 0,
-    lnaGain: 24,
-    vgaGain: 24,
-    agcEnabled: false,
-    sampleRate: 2000000,
-    capturing: false,
-    activeApp: 'menu',
-    selectedMenuIndex: 0,
-    firmwareVersion: null,
-    boardId: null,
-    boardRev: null,
-    cpldVersion: null,
-    batteryMv: null,
-    sdCardMounted: null,
-    sdCardFreeGb: null,
-    rssi: -120
-  }));
+const PAGES = [
+  { id: 'receiver', label: 'Built-in Receiver', icon: RadioReceiver },
+  { id: 'scanner', label: 'Scanner', icon: ScanLine },
+  { id: 'freqman', label: 'FREQMAN', icon: BookOpen },
+  { id: 'map', label: 'Tactical Map (ADS-B)', icon: MapPin },
+  { id: 'device', label: 'Screen & Console', icon: TerminalIcon }
+];
 
-  const [activeTab, setActiveTab] = useState('receiver'); // receiver, map, freqman, capture, cli
+const readState = (d) => ({
+  isConnected: d.isConnected, connectionType: d.connectionType, frequency: d.frequency, channelOffsetHz: d.channelOffsetHz,
+  amp: d.amp, lnaGain: d.lnaGain, vgaGain: d.vgaGain, agcEnabled: d.agcEnabled, sampleRate: d.sampleRate, capturing: false,
+  captureSeq: 0, firmwareVersion: d.firmwareVersion, boardId: d.boardId, boardRev: d.boardRev, rssi: d.rssi
+});
+
+/** Subscribe to a driver's state and log. */
+function useDriver(driver) {
+  const [state, setState] = useState(() => readState(driver));
+  const [logs, setLogs] = useState([]);
+  useEffect(() => {
+    driver.onStateChangeCallback = (s) => setState({ ...s });
+    driver.onLogCallback = (log) => setLogs((prev) => [...prev.slice(-100), log]);
+    return () => {
+      driver.onStateChangeCallback = null;
+      driver.onLogCallback = null;
+      driver.disconnect();
+    };
+  }, [driver]);
+  return [state, logs];
+}
+
+// The built-in (native WebUSB) HackRF / PortaPack receiver, and the frame of the
+// whole tool. `extraPages` ({ id, label, icon, lamp, render }) are pages that
+// drive the radio themselves (the embedded app, the flasher), so entering one
+// releases the receiver's connection. initial* exist for tests and deep links.
+export default function NativeReceiver({ extraPages = [], initialPage = 'receiver', initialSample = false }) {
+  const [hwDriver] = useState(() => new MayhemPortaPackDriver());
+  const [sampleDriver] = useState(createSampleDriver);
+  const [hwState, hwLogs] = useDriver(hwDriver);
+  const [sampleState, sampleLogs] = useDriver(sampleDriver);
+  const [sample, setSample] = useState(initialSample);
+  const driver = sample ? sampleDriver : hwDriver;
+  const state = sample ? sampleState : hwState;
+  const logs = sample ? sampleLogs : hwLogs;
+
+  const [page, setPage] = useState(initialPage);
   const [customFreqInput, setCustomFreqInput] = useState('433.920');
   const [customMod, setCustomMod] = useState('NFM');
-  const [customLabel, setCustomLabel] = useState('Car Key Fob');
+  const [customLabel, setCustomLabel] = useState('');
   const [cliInput, setCliInput] = useState('');
-  const [logs, setLogs] = useState([]);
+  const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState(null);
   const [connectDetails, setConnectDetails] = useState([]);
-  const failConnect = (err) => {
-    setConnectError(err.message);
-    setConnectDetails(driver.logs.filter((l) => l.type === 'warning' || l.type === 'error').slice(-8).map((l) => l.text));
-  };
-  const [showVirtualLcd, setShowVirtualLcd] = useState(false);
+  const [lost, setLost] = useState('');
+  const [note, setNote] = useState('');
+  const [, setBookTick] = useState(0);
+  const tuneRef = useRef(null);
+  const [sweeping, setSweeping] = useState(false);
+  // Which view the receiver is in; other pages leave it (and a running sweep) alone.
+  const deckMode = useRef(initialPage === 'scanner' ? 'sweep' : 'live');
+  if (page === 'scanner') deckMode.current = 'sweep';
+  if (page === 'receiver') deckMode.current = 'live';
+  const connected = !!hwState.connectionType;
+
+  useEffect(() => {
+    hwDriver.onLostCallback = (reason) => setLost(reason);
+    return () => { hwDriver.onLostCallback = null; };
+  }, [hwDriver]);
+
   // Real screen mirror (serial console `screenframeshort`)
   const [mirrorTick, setMirrorTick] = useState(0);
   const [mirrorLive, setMirrorLive] = useState(false);
@@ -83,40 +101,24 @@ export default function NativeReceiver() {
     finally { mirrorBusyRef.current = false; }
   };
   useEffect(() => {
-    if (!mirrorLive || !isSerialHw || !showVirtualLcd) return undefined;
+    if (!mirrorLive || !isSerialHw || page !== 'device') return undefined;
     captureMirror();
     const iv = setInterval(captureMirror, 1500);
     return () => clearInterval(iv);
-  }, [mirrorLive, isSerialHw, showVirtualLcd]);
+  }, [mirrorLive, isSerialHw, page]);
 
   const canvasRef = useRef(null);
   const logContainerRef = useRef(null);
-
-  // Driver state + log subscriptions.
   useEffect(() => {
-    driver.onStateChangeCallback = (s) => setState({ ...s });
-    driver.onLogCallback = (log) => {
-      setLogs(prev => [...prev.slice(-100), log]);
-    };
-    return () => {
-      driver.onStateChangeCallback = null;
-      driver.onLogCallback = null;
-      driver.disconnect();
-    };
-  }, [driver]);
-
-  // Scroll logs
-  useEffect(() => {
-    if (logContainerRef.current) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
-    }
-  }, [logs]);
+    if (logContainerRef.current) logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+  }, [logs, page]);
 
   // Virtual LCD: mirrors the real PortaPack screen pulled over the serial console.
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return undefined;
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
+    if (!ctx) return;
     ctx.fillStyle = '#020617';
     ctx.fillRect(0, 0, 320, 240);
     const f = driver.lastFrame;
@@ -127,44 +129,77 @@ export default function NativeReceiver() {
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(off, 0, 0, 320, 240);
     } else {
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '11px monospace';
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '12px monospace';
       const msg = state.connectionType === 'serial'
         ? ['Press Refresh or Live to pull', 'the real screen from the PortaPack.']
-        : ['Screen mirroring needs the serial console:', 'put the PortaPack in normal mode', 'and connect over serial.'];
-      msg.forEach((m, idx) => ctx.fillText(m, 16, 100 + idx * 16));
+        : ['Screen mirroring needs the', 'serial console: put the PortaPack', 'in normal mode and click COM Port.'];
+      msg.forEach((m, idx) => ctx.fillText(m, 16, 100 + idx * 18));
     }
-  }, [state, showVirtualLcd, mirrorTick]);
+  }, [state, page, mirrorTick]);
 
-  // Tune the LO and listen right there (clears any channel offset).
-  const tuneTo = (hz) => { driver.sendCommand(`freq ${Math.round(hz)}`); driver.setChannelOffset(0); };
+  const connect = async (fn) => {
+    setConnectError(null);
+    setLost('');
+    setNote('');
+    setConnecting(true);
+    try { await fn(); }
+    catch (err) {
+      setConnectError(err.message);
+      setConnectDetails(hwDriver.logs.filter((l) => l.type === 'warning' || l.type === 'error').slice(-8).map((l) => l.text));
+    } finally { setConnecting(false); }
+  };
 
+  const extra = extraPages.find((p) => p.id === page);
+  const openPage = async (id) => {
+    if (extraPages.some((p) => p.id === id) && hwDriver.connectionType) {
+      if (hwState.capturing && !confirmAction('A recording is running. Opening this page disconnects the receiver and discards it. Continue?')) return;
+      await hwDriver.disconnect();
+      setNote('The receiver was disconnected so this page can use the radio.');
+    }
+    setPage(id);
+  };
+  const toggleSample = () => {
+    setSample((v) => !v);
+    setConnectError(null);
+    setLost('');
+    setNote('');
+    if (extra) setPage('receiver');
+  };
+
+  // Tune the LO; the deck also switches to the bookmark's demodulator.
+  const tuneTo = (hz, mode) => {
+    if (tuneRef.current) tuneRef.current(hz, mode);
+  };
   const handleTunePreset = (preset) => {
-    tuneTo(preset.freq);
+    setPage('receiver');
+    tuneTo(preset.freq, ['WFM', 'NFM', 'AM', 'USB', 'LSB'].includes(preset.mod) ? preset.mod : null);
     driver.log(`Tuned preset: ${preset.label} (${preset.mod})`, 'success');
-    setActiveTab('receiver');
   };
-
+  const handleBookmark = (hz, mod, bw) => {
+    const freq = Math.round(hz);
+    hwDriver.addFrequency(freq, mod, `${(freq / 1e6).toFixed(4)} MHz${sample ? ' (sample)' : ''}`, bw);
+    setBookTick((t) => t + 1);
+    setNote(`Bookmarked ${(freq / 1e6).toFixed(4)} MHz ${mod}. Rename or delete it on the FREQMAN page.`);
+  };
   const handleAddCustomFreq = () => {
-    const mhz = parseFloat(customFreqInput);
-    if (!isNaN(mhz)) {
-      const hz = Math.round(mhz * 1000000);
-      driver.addFrequency(hz, customMod, customLabel);
-    }
+    const mhz = Number(customFreqInput.trim());
+    const hz = Math.round(mhz * 1e6);
+    if (!(hz >= FREQMAN_MIN_HZ && hz <= FREQMAN_MAX_HZ)) return `"${customFreqInput}" is not a frequency between 1 and 6000 MHz.`;
+    hwDriver.addFrequency(hz, customMod, customLabel.trim() || `${mhz.toFixed(4)} MHz`, customMod === 'WFM' ? 200000 : 12500);
+    setCustomLabel('');
+    return '';
   };
-
   const handleExportFreqman = () => {
-    const text = driver.exportFreqmanTxt();
-    const blob = new Blob([text], { type: 'text/plain' });
+    const blob = new Blob([hwDriver.exportFreqmanTxt()], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = 'FREQMAN.TXT';
     a.click();
     URL.revokeObjectURL(url);
-    driver.log('Exported FREQMAN.TXT for PortaPack MicroSD card.', 'success');
+    hwDriver.log('Exported FREQMAN.TXT for PortaPack MicroSD card.', 'success');
   };
-
   const handleSendCli = (e) => {
     e.preventDefault();
     if (!cliInput.trim()) return;
@@ -172,368 +207,180 @@ export default function NativeReceiver() {
     setCliInput('');
   };
 
+  let lamp;
+  if (extra) lamp = extra.lamp;
+  else if (sample) lamp = { state: 'idle', label: 'SAMPLE' };
+  else if (connecting) lamp = { state: 'busy', label: 'Connecting' };
+  else if (hwState.connectionType === 'serial') lamp = { state: 'ready', label: 'Serial console' };
+  else if (hwState.connectionType === 'webusb') lamp = hwState.capturing ? { state: 'busy', label: 'Recording' } : sweeping ? { state: 'busy', label: 'Sweeping' } : { state: 'ready', label: 'Receiving' };
+  else if (lost) lamp = { state: 'offline', label: 'Device lost' };
+  else if (connectError) lamp = { state: 'error', label: 'Connect failed' };
+  else lamp = { state: 'offline', label: 'No radio' };
+
+  const deckPage = page === 'receiver' || page === 'scanner';
+  const keyBtn = 'rounded border border-slate-700 bg-slate-800 p-2 text-slate-100 hover:border-amber-500/60 active:scale-95 disabled:opacity-40 flex items-center justify-center';
+  const keyOff = !isSerialHw;
+  const keyWhy = sample ? SAMPLE_REASON : 'Connect the serial console (COM Port) first';
+  const pad = (name, label, icon) => (
+    <button type="button" onClick={() => driver.pressKey(name)} disabled={keyOff} className={keyBtn} title={keyOff ? keyWhy : label} aria-label={label}>{icon}</button>
+  );
+
   return (
-    <div className="h-full min-h-0 flex flex-col gap-2">
-      {/* Header bar (attribution, status, connect). Once connected it folds into the tab row below. */}
-      {!state.isConnected && (
-      <div className="bg-slate-900/90 border border-purple-500/30 rounded-xl px-4 py-2.5 shadow-xl backdrop-blur flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Title + RocketGod Credit & Link + Status */}
-        <div className="flex items-center gap-3">
-          <div className="p-1.5 bg-purple-500/20 border border-purple-500/40 rounded-lg text-purple-400">
-            <Radio className="w-4 h-4 animate-pulse" />
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-sm font-bold text-white tracking-wide">
-              PORTAPACK MAYHEM & HACKRF
-            </span>
-            <span className="text-[10px] px-2 py-0.5 bg-purple-950/80 border border-purple-500/40 text-purple-300 rounded font-mono font-semibold">
-              {state.firmwareVersion || 'Mayhem (not connected)'}
-            </span>
-            <StatusBadge status={state.isConnected ? 'success' : 'warning'} label={state.isConnected ? 'CONNECTED' : 'OFFLINE'} />
-            <span className="text-slate-600 text-xs">•</span>
-            <div className="flex items-center gap-1.5 text-xs text-slate-300">
-              <span className="text-slate-400">By</span>
-              <a 
-                href="https://github.com/RocketGod-git/mayhem-mobile"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-purple-300 hover:text-purple-200 font-mono font-bold underline decoration-purple-500/50 flex items-center gap-1 transition group"
-                title="RocketGod mayhem-mobile on GitHub"
-              >
-                <span>RocketGod / mayhem-mobile</span>
-                <ExternalLink className="w-3 h-3 group-hover:scale-110 transition" />
-              </a>
-            </div>
-          </div>
-        </div>
-
-        {/* Center/Right: Hardware Chip & Connect Actions */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="hidden @md:flex items-center gap-1.5 px-2.5 py-1 bg-cyan-950/60 border border-cyan-500/30 rounded text-[11px] font-mono text-cyan-300">
-            <CheckCircle2 className={`w-3.5 h-3.5 flex-shrink-0 ${state.isConnected ? 'text-emerald-400' : 'text-slate-500'}`} />
-            <span>
-              {!state.isConnected ? 'Not connected'
-                : state.connectionType === 'serial' ? 'Mayhem serial console (1D50:6018)'
-                : 'HackRF One (1D50:6089 WinUSB)'}
-            </span>
-          </div>
-
-          {state.isConnected ? (
-            <button
-              onClick={() => driver.disconnect()}
-              className="px-2.5 py-1 bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/30 text-rose-300 rounded text-xs font-mono transition flex items-center gap-1"
-            >
-              <RotateCcw className="w-3 h-3" /> Disconnect
-            </button>
-          ) : (
+    <ProductShell
+      title="PORTAPACK MAYHEM SDR"
+      subtitle="HackRF One receiver, scanner and PortaPack remote"
+      icon={Radio}
+      accent="amber"
+      surface="carbon"
+      brand="SDR-RX"
+      status={lamp}
+      actions={!extra && (
+        <>
+          {!sample && !connected && (
             <>
-              <button
-                onClick={async () => {
-                  setConnectError(null);
-                  try {
-                    await driver.connectWebUsb();
-                  } catch (err) {
-                    failConnect(err);
-                  }
-                }}
-                className="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold rounded text-xs font-mono transition shadow-md shadow-cyan-600/20 flex items-center gap-1.5"
-                title="Connect via WebUSB (HackRF One WinUSB driver)"
-              >
-                <Zap className="w-3.5 h-3.5" /> Connect WebUSB
-              </button>
-
-              <button
-                onClick={async () => {
-                  setConnectError(null);
-                  try {
-                    await driver.connectHardware({ baudRate: 115200, noFilter: true });
-                  } catch (err) {
-                    failConnect(err);
-                  }
-                }}
-                className="px-2.5 py-1 bg-purple-600/20 hover:bg-purple-600/40 text-purple-200 border border-purple-500/30 rounded text-xs font-mono transition flex items-center gap-1"
-                title="Connect via Web Serial (COM Port)"
-              >
-                <Radio className="w-3 h-3" /> COM Port
-              </button>
+              <ToolbarButton variant="primary" icon={Zap} label="Connect WebUSB" disabled={connecting} onClick={() => connect(() => hwDriver.connectWebUsb())} title="HackRF mode (WinUSB driver on Windows)" />
+              <ToolbarButton icon={Usb} label="COM Port" disabled={connecting} onClick={() => connect(() => hwDriver.connectHardware({ baudRate: 115200, noFilter: true }))} title="PortaPack serial console (normal mode)" />
             </>
           )}
-
-          <button
-            onClick={() => setShowVirtualLcd(prev => !prev)}
-            className={`px-2.5 py-1 rounded text-xs font-mono transition flex items-center gap-1.5 ${
-              showVirtualLcd 
-                ? 'bg-purple-600/40 border border-purple-400 text-purple-200 font-bold shadow-lg shadow-purple-600/20' 
-                : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
-            }`}
-            title="Toggle Virtual PortaPack 320x240 LCD & D-Pad Keypad"
-          >
-            <Monitor className="w-3.5 h-3.5 text-purple-400" />
-            <span>Virtual LCD & Keypad</span>
-            <span className="text-[10px]">{showVirtualLcd ? '▲ Hide' : '▼ Show'}</span>
-          </button>
+          {!sample && connected && <ToolbarButton icon={Unplug} label="Disconnect" onClick={() => hwDriver.disconnect()} />}
+          {!connected && <ToolbarButton variant={sample ? 'primary' : 'ghost'} icon={FlaskConical} label={sample ? 'Exit sample' : 'Sample receiver'} onClick={toggleSample} disabled={connecting} />}
+        </>
+      )}
+      toolbar={(
+        <Toolbar>
+          {PAGES.map((p) => <ToolbarButton key={p.id} icon={p.icon} label={p.label} active={page === p.id} onClick={() => openPage(p.id)} />)}
+          {extraPages.length > 0 && <ToolbarSeparator />}
+          {extraPages.map((p) => <ToolbarButton key={p.id} icon={p.icon} label={p.label} active={page === p.id} onClick={() => openPage(p.id)} />)}
+        </Toolbar>
+      )}
+      footer={(
+        <>
+          <span>Built-in receiver is receive only</span>
+          {!sample && connected && <span>{hwState.connectionType === 'serial' ? 'Mayhem serial console (1D50:6018)' : hwState.boardId || 'HackRF'}{hwState.firmwareVersion ? ` · ${hwState.firmwareVersion}` : ''}</span>}
+          <a href="https://github.com/RocketGod-git/mayhem-mobile" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-slate-300 underline">
+            RocketGod Mayhem Mobile Port <ExternalLink className="h-3 w-3" />
+          </a>
+        </>
+      )}
+    >
+      {sample && !extra && (
+        <DemoBanner className="shrink-0 !py-1 [&_b]:mr-2 [&_b]:inline [&_span]:inline">Sample receiver: made-up carriers, not a measurement. Tuning works; nothing is sent to hardware.</DemoBanner>
+      )}
+      {(connectError || lost) && !extra && !sample && (
+        <div role="alert" className="flex shrink-0 items-start gap-2 rounded-md border border-rose-500/50 bg-rose-500/10 p-2 text-xs text-rose-200">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="font-bold">{lost ? `Connection lost: ${lost}.` : `Connection Error: ${connectError}`}</div>
+            <div>WebUSB: unplug and replug the HackRF (on a PortaPack, re-enter HackRF mode), close SDR# / SDR++ / hackrf_* tools, then Connect WebUSB again. COM Port: pick the PortaPack's COM port and make sure no terminal has it open.</div>
+            {!lost && connectDetails.map((t, i) => <div key={i} className="text-rose-200/80">{t}</div>)}
+          </div>
+          <button type="button" onClick={() => { setConnectError(null); setLost(''); }} className="text-slate-200" aria-label="Dismiss">✕</button>
         </div>
+      )}
+      {note && !extra && <div className="shrink-0 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200">{note}</div>}
+
+      {/* The receiver stays mounted so the waterfall history, audio and tuning
+          survive a visit to another page. */}
+      <div className={deckPage ? 'flex flex-col @md:min-h-0 @md:flex-1' : 'hidden'}>
+        <ReceiverDeck
+          key={sample ? 'sample' : 'hw'}
+          driver={driver}
+          state={state}
+          mode={deckMode.current}
+          onSweepingChange={setSweeping}
+          onModeChange={(m) => setPage(m === 'sweep' ? 'scanner' : 'receiver')}
+          bookmarks={hwDriver.freqList}
+          onBookmark={handleBookmark}
+          tuneRef={tuneRef}
+        />
       </div>
+
+      {page === 'freqman' && (
+        <FreqmanView
+          customFreqInput={customFreqInput}
+          customLabel={customLabel}
+          customMod={customMod}
+          driver={hwDriver}
+          handleAddCustomFreq={handleAddCustomFreq}
+          handleExportFreqman={handleExportFreqman}
+          handleTunePreset={handleTunePreset}
+          setCustomFreqInput={setCustomFreqInput}
+          setCustomLabel={setCustomLabel}
+          setCustomMod={setCustomMod}
+          onFreqmanChange={() => setBookTick((t) => t + 1)}
+        />
       )}
 
-      {connectError && (
-        <div className="bg-rose-950/60 border border-rose-500/40 rounded-xl p-3 text-xs font-mono text-rose-300 flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
-            <div>
-              <div className="font-bold">Connection Error: {connectError}</div>
-              <div className="text-[11px] text-rose-400/80 mt-1">
-                WebUSB: unplug and replug the HackRF (on a PortaPack, re-enter HackRF mode), close SDR# / SDR++ / hackrf_* tools, then Connect WebUSB again. COM Port: pick the PortaPack's COM port and make sure no terminal has it open.
-              </div>
-              {connectDetails.length > 0 && (
-                <div className="mt-2 text-[10px] text-rose-200/80 space-y-0.5 border-t border-rose-500/20 pt-1.5">
-                  {connectDetails.map((t, i) => <div key={i}>{t}</div>)}
-                </div>
-              )}
-            </div>
-          </div>
-          <button 
-            onClick={() => setConnectError(null)}
-            className="text-slate-400 hover:text-white"
-          >
-            ✕
-          </button>
+      {page === 'map' && (sample ? (
+        <EmptyState icon={MapPin} title="No aircraft in sample mode"
+          body="The map plots only aircraft decoded from a real 1090 MHz signal, so the sample receiver draws none. Exit the sample, connect a HackRF, tune 1090 MHz and set SPAN to 2 MHz." />
+      ) : (
+        <div className="min-h-0 shrink-0">
+          <TacticalMapDeck centerFreq={state.frequency} onTuneFreq={(hz) => tuneTo(hz)} />
         </div>
-      )}
+      ))}
 
-      {/* Collapsible Virtual PortaPack LCD & Hardware Controls Drawer */}
-      {showVirtualLcd && (
-        <div className="w-full bg-slate-950/95 border border-purple-500/40 rounded-2xl p-4 @sm:p-5 shadow-2xl flex flex-col items-center animate-in slide-in-from-top-2 duration-200">
-          <div className="w-full flex items-center justify-between pb-3 border-b border-slate-800/80 mb-4">
-            <span className="text-xs font-bold text-purple-400 tracking-wider flex items-center gap-2">
-              <Radio className="w-4 h-4" /> 320x240 LCD SCREEN // ILI9341 & HARDWARE CONTROLS
-            </span>
-            <div className="flex items-center gap-3 text-[10px] text-slate-400 font-mono">
-              {isSerialHw ? (
-                <>
-                  <button onClick={captureMirror} className="px-2 py-0.5 rounded bg-slate-800 text-[10px] border border-slate-700 text-cyan-300 hover:text-white">Refresh</button>
-                  <button onClick={() => setMirrorLive((v) => !v)} className={`px-2 py-0.5 rounded text-[10px] border ${mirrorLive ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50' : 'bg-slate-800 text-slate-300 border-slate-700'}`}>{mirrorLive ? 'Live ●' : 'Live'}</button>
-                </>
-              ) : null}
-              <button
-                onClick={() => setShowVirtualLcd(false)}
-                className="text-slate-400 hover:text-white px-2 py-0.5 rounded bg-slate-800 text-[10px] border border-slate-700 transition"
-              >
-                ✕ Close
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-8 w-full">
-            {/* Simulated LCD Screen Frame */}
-            <div className="relative p-2 bg-slate-900 border-2 border-slate-700 rounded-xl shadow-[0_0_30px_rgba(6,182,212,0.15)] shrink-0">
-              <canvas
-                ref={canvasRef}
-                width={320}
-                height={240}
-                className="rounded-lg shadow-inner cursor-pointer"
-                title={isSerialHw ? 'Click to touch the real screen' : 'Click on screen to simulate touch coordinates'}
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const f = driver.lastFrame;
-                  if (isSerialHw && f) {
+      {page === 'device' && (
+        <SplitPane
+          initial={0.45}
+          min={300}
+          left={(
+            <Panel title="PortaPack screen" icon={TerminalIcon} className="shrink-0" actions={(
+              <>
+                <ToolbarButton label="Refresh" onClick={captureMirror} disabled={!isSerialHw} title={isSerialHw ? 'Pull one frame' : keyWhy} />
+                <ToolbarButton label="Live" active={mirrorLive} onClick={() => setMirrorLive((v) => !v)} disabled={!isSerialHw} title={isSerialHw ? 'Pull a frame every 1.5 s' : keyWhy} />
+              </>
+            )}>
+              <div className="flex flex-col items-center gap-3">
+                <canvas
+                  ref={canvasRef}
+                  width={320}
+                  height={240}
+                  className={`w-full max-w-[320px] rounded-md border-4 border-slate-700 ${isSerialHw ? 'cursor-pointer' : ''}`}
+                  title={isSerialHw ? 'Click to touch the real screen' : keyWhy}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const f = driver.lastFrame;
+                    if (!isSerialHw || !f) return;
                     const x = Math.floor(((e.clientX - rect.left) / rect.width) * f.width);
                     const y = Math.floor(((e.clientY - rect.top) / rect.height) * f.height);
                     driver.sendTouch(x, y).then(() => captureMirror()).catch((err) => driver.log(`touch failed: ${err.message}`, 'error'));
-                    return;
-                  }
-                  const x = Math.floor(e.clientX - rect.left);
-                  const y = Math.floor(e.clientY - rect.top);
-                  driver.log(`Touch Event at (${x}, ${y})`, 'info');
-                }}
-              />
-            </div>
-
-            {/* PortaPack Physical Hardware Keypad & D-Pad */}
-            <div className="w-full max-w-sm bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex flex-col items-center gap-4">
-              <div className="text-[11px] font-mono text-slate-400 tracking-wider">
-                HARDWARE KEYPAD & ROTARY JOG DIAL
-              </div>
-
-              <div className="flex items-center justify-around w-full">
-                {/* 4-Way D-Pad */}
-                <div className="grid grid-cols-3 gap-1.5 w-28 h-28">
-                  <div></div>
-                  <button
-                    onClick={() => driver.pressKey('up')}
-                    className="bg-slate-800 hover:bg-purple-600/40 text-slate-200 border border-slate-700 rounded p-2 flex items-center justify-center transition active:scale-95"
-                    title="D-Pad Up"
-                  >
-                    <ChevronUp className="w-4 h-4" />
-                  </button>
-                  <div></div>
-
-                  <button
-                    onClick={() => driver.pressKey('left')}
-                    className="bg-slate-800 hover:bg-purple-600/40 text-slate-200 border border-slate-700 rounded p-2 flex items-center justify-center transition active:scale-95"
-                    title="D-Pad Left"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    onClick={() => driver.pressKey('select')}
-                    className="bg-purple-600 hover:bg-purple-500 text-white font-bold rounded p-2 flex items-center justify-center transition shadow-lg shadow-purple-600/30 active:scale-95 text-xs font-mono"
-                    title="Center Select"
-                  >
-                    SEL
-                  </button>
-
-                  <button
-                    onClick={() => driver.pressKey('right')}
-                    className="bg-slate-800 hover:bg-purple-600/40 text-slate-200 border border-slate-700 rounded p-2 flex items-center justify-center transition active:scale-95"
-                    title="D-Pad Right"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-
-                  <div></div>
-                  <button
-                    onClick={() => driver.pressKey('down')}
-                    className="bg-slate-800 hover:bg-purple-600/40 text-slate-200 border border-slate-700 rounded p-2 flex items-center justify-center transition active:scale-95"
-                    title="D-Pad Down"
-                  >
-                    <ChevronDown className="w-4 h-4" />
-                  </button>
-                  <div></div>
-                </div>
-
-                {/* Rotary Jog Dial Tuning & Back Button */}
-                <div className="flex flex-col items-center gap-2">
-                  <div className="text-[10px] text-slate-400 font-mono">ROTARY WHEEL</div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => driver.pressKey('step_down')}
-                      className="p-3 bg-slate-800 hover:bg-cyan-600/30 border border-slate-700 text-cyan-300 rounded-lg text-xs font-mono transition active:scale-90"
-                      title="-25 kHz Step"
-                    >
-                      -25k
-                    </button>
-                    <button
-                      onClick={() => driver.pressKey('step_up')}
-                      className="p-3 bg-slate-800 hover:bg-cyan-600/30 border border-slate-700 text-cyan-300 rounded-lg text-xs font-mono transition active:scale-90"
-                      title="+25 kHz Step"
-                    >
-                      +25k
-                    </button>
+                  }}
+                />
+                <div className="flex flex-wrap items-center justify-center gap-6 text-xs">
+                  <div className="grid w-32 grid-cols-3 gap-1">
+                    <span />{pad('up', 'D-Pad Up', <ChevronUp className="h-4 w-4" />)}<span />
+                    {pad('left', 'D-Pad Left', <ChevronLeft className="h-4 w-4" />)}
+                    {pad('select', 'Center Select', 'SEL')}
+                    {pad('right', 'D-Pad Right', <ChevronRight className="h-4 w-4" />)}
+                    <span />{pad('down', 'D-Pad Down', <ChevronDown className="h-4 w-4" />)}<span />
                   </div>
-
-                  <div className="flex items-center gap-2 mt-2">
-                    <button
-                      onClick={() => driver.pressKey('back')}
-                      className="px-3 py-1 bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/30 text-amber-300 rounded text-xs font-mono transition"
-                    >
-                      BACK / MENU
-                    </button>
-                    <button
-                      onClick={() => driver.sendCommand('dfu')}
-                      className="px-2.5 py-1 bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/30 text-rose-300 rounded text-xs font-mono transition"
-                      title="Enter LPC43xx DFU Mode"
-                    >
-                      DFU
-                    </button>
+                  <div className="flex flex-col items-center gap-1.5">
+                    <span className="text-slate-300">Rotary wheel</span>
+                    <div className="flex gap-1.5">{pad('step_down', 'Rotate left', '⟲')}{pad('step_up', 'Rotate right', '⟳')}</div>
+                    <div className="flex gap-1.5">
+                      {pad('back', 'Back (left)', 'BACK')}
+                      <button type="button" disabled={keyOff} className={keyBtn} title={keyOff ? keyWhy : 'Reboot into LPC43xx DFU mode'}
+                        onClick={() => { if (confirmAction('Reboot the PortaPack into DFU mode? The screen and console stop until it is power-cycled.')) driver.sendCommand('dfu'); }}>
+                        DFU
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
+            </Panel>
+          )}
+          right={(
+            <Panel title="Console & Log" icon={TerminalIcon} className="min-h-0 flex-1">
+              <div className="flex h-full min-h-0 flex-col">
+                <CliView cliInput={cliInput} driver={driver} handleSendCli={handleSendCli} logContainerRef={logContainerRef} logs={logs} setCliInput={setCliInput} />
+              </div>
+            </Panel>
+          )}
+        />
       )}
 
-      {/* Main Full-Width Operational Deck */}
-      <div className="w-full flex-1 min-h-0 bg-slate-900/90 border border-slate-800 rounded-xl p-2 shadow-2xl flex flex-col">
-          {/* Workspace Subtabs */}
-          <div className="shrink-0 flex items-center gap-1.5 border-b border-slate-800 pb-2 mb-2 overflow-x-auto">
-            {[
-              { id: 'receiver', name: 'Receiver', icon: Flame },
-              { id: 'map', name: 'Tactical Map (ADS-B)', icon: MapPin },
-              { id: 'freqman', name: 'FREQMAN', icon: FileText },
-              { id: 'cli', name: 'Console & Log', icon: TerminalIcon }
-            ].map(tab => {
-              const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-mono transition flex items-center gap-2 whitespace-nowrap ${
-                    isActive
-                      ? 'bg-purple-600/20 border border-purple-500/40 text-purple-300 font-bold'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {tab.name}
-                </button>
-              );
-            })}
-            {state.isConnected && (
-              <div className="ml-auto shrink-0 flex items-center gap-1.5 pl-2">
-                <span className="hidden @md:flex items-center gap-1.5 px-2 py-0.5 bg-cyan-950/60 border border-cyan-500/30 rounded text-[11px] font-mono text-cyan-300" title={state.connectionType === 'serial' ? 'Mayhem serial console (1D50:6018)' : 'HackRF One (1D50:6089 WinUSB)'}>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  {state.connectionType === 'serial' ? 'Mayhem serial' : (state.boardId || 'HackRF One')}{state.firmwareVersion ? ` · ${state.firmwareVersion}` : ''}
-                </span>
-                <a href="https://github.com/RocketGod-git/mayhem-mobile" target="_blank" rel="noopener noreferrer" className="hidden @lg:inline text-[10px] text-purple-300/80 hover:text-purple-200 underline decoration-purple-500/40" title="Based on RocketGod's mayhem-mobile">RocketGod</a>
-                <button onClick={() => driver.disconnect()} className="px-2 py-0.5 bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/30 text-rose-300 rounded text-xs font-mono flex items-center gap-1" title="Disconnect the HackRF">
-                  <RotateCcw className="w-3 h-3" /> Disconnect
-                </button>
-                <button onClick={() => setShowVirtualLcd((prev) => !prev)}
-                  className={`px-2 py-0.5 rounded text-xs font-mono flex items-center gap-1 ${showVirtualLcd ? 'bg-purple-600/40 border border-purple-400 text-purple-200 font-bold' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'}`}
-                  title="Toggle the virtual PortaPack 320x240 LCD & keypad">
-                  <Monitor className="w-3.5 h-3.5 text-purple-400" /> LCD
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* The receiver stays mounted so the waterfall history, audio and a
-              running sweep survive a visit to another tab. */}
-          <div className={activeTab === 'receiver' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
-            <ReceiverDeck driver={driver} state={state} />
-          </div>
-
-          <div className={activeTab === 'receiver' ? 'hidden' : 'flex-1 min-h-0 overflow-auto'}>
-          {activeTab === 'map' && (
-            <div className="flex-1">
-              <TacticalMapDeck
-                centerFreq={state.frequency}
-                onTuneFreq={(hz) => tuneTo(hz)}
-              />
-            </div>
-          )}
-
-          {activeTab === 'freqman' && (
-            <FreqmanView
-              customFreqInput={customFreqInput}
-              customLabel={customLabel}
-              customMod={customMod}
-              driver={driver}
-              handleAddCustomFreq={handleAddCustomFreq}
-              handleExportFreqman={handleExportFreqman}
-              handleTunePreset={handleTunePreset}
-              setCustomFreqInput={setCustomFreqInput}
-              setCustomLabel={setCustomLabel}
-              setCustomMod={setCustomMod}
-            />
-          )}
-
-          {activeTab === 'cli' && (
-            <CliView
-              cliInput={cliInput}
-              driver={driver}
-              handleSendCli={handleSendCli}
-              logContainerRef={logContainerRef}
-              logs={logs}
-              setCliInput={setCliInput}
-            />
-          )}
-          </div>
-        </div>
-      </div>
-    );
-  }
+      {extra && extra.render({ note })}
+    </ProductShell>
+  );
+}

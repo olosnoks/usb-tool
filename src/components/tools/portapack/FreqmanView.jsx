@@ -1,7 +1,13 @@
-// "freqman" view of the PortaPack workbench (PortapackWorkbench.jsx).
-// Extracted as-is; all state and handlers come in as props.
+// Frequency manager page of the PortaPack workbench: the bookmark table with
+// search, add, delete, and Mayhem FREQMAN.TXT import / export. The list lives
+// on the driver (and in localStorage); handlers come in as props.
 import { useRef, useState } from 'react';
-import { Download, Trash2, Upload, RotateCcw } from 'lucide-react';
+import { Download, Trash2, Upload, RotateCcw, ArrowUpRight, Plus } from 'lucide-react';
+import { DataTable } from '../../common/product';
+import { confirmAction } from '../../../utils/sessionLog';
+
+const FIELD = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100';
+const BTN = 'inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs font-bold text-slate-200 hover:border-amber-500/60';
 
 export default function FreqmanView({
   customFreqInput,
@@ -18,6 +24,7 @@ export default function FreqmanView({
 }) {
   const fileRef = useRef(null);
   const [notice, setNotice] = useState('');
+  const [query, setQuery] = useState('');
   const [, setTick] = useState(0);
   const changed = () => { setTick((t) => t + 1); if (onFreqmanChange) onFreqmanChange(); };
   const onImportFile = async (file) => {
@@ -30,105 +37,74 @@ export default function FreqmanView({
       changed();
     } catch (e) { setNotice(`Could not read ${file.name}: ${e.message}`); }
   };
+  const add = () => {
+    const problem = handleAddCustomFreq();
+    setNotice(problem || '');
+    changed();
+  };
+  const reset = () => {
+    if (!confirmAction('Reset the frequency list to the built-in presets? Your own and imported entries are removed.')) return;
+    driver.resetFreqmanToPresets();
+    setNotice('List reset to the built-in presets.');
+    changed();
+  };
+
+  const q = query.trim().toLowerCase();
+  const rows = q
+    ? driver.freqList.filter((f) => `${(f.freq / 1e6).toFixed(4)} ${f.mod} ${f.label} ${f.category}`.toLowerCase().includes(q))
+    : driver.freqList;
+
   return (
-    <div className="space-y-4 flex-1 flex flex-col">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-mono text-slate-400">
-          /FREQMAN/ DATABASE ({driver.freqList.length} FREQUENCIES)
-        </span>
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => fileRef.current && fileRef.current.click()}
-            className="px-2.5 py-1 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-sky-300 rounded text-xs font-mono transition flex items-center gap-1.5"
-          >
-            <Upload className="w-3.5 h-3.5" /> Import FREQMAN.TXT
-          </button>
-          <input ref={fileRef} type="file" accept=".txt,text/plain" className="hidden" data-testid="freqman-import"
-            onChange={(e) => { onImportFile(e.target.files && e.target.files[0]); e.target.value = ''; }} />
-          <button
-            onClick={() => { driver.resetFreqmanToPresets(); setNotice('List reset to the built-in presets.'); changed(); }}
-            className="px-2.5 py-1 bg-slate-700/40 hover:bg-slate-700/60 border border-slate-600/50 text-slate-300 rounded text-xs font-mono transition flex items-center gap-1.5"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset to presets
-          </button>
-          <button
-            onClick={handleExportFreqman}
-            className="px-2.5 py-1 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 rounded text-xs font-mono transition flex items-center gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5" /> Export FREQMAN.TXT
-          </button>
-        </div>
-      </div>
-      {notice && <div role="status" className="text-[11px] font-mono text-slate-300 bg-slate-900 border border-slate-800 rounded px-2.5 py-1.5">{notice}</div>}
-
-      {/* Frequency List Table */}
-      <div className="flex-1 bg-slate-950 border border-slate-800 rounded-xl overflow-y-auto max-h-64 divide-y divide-slate-800/60 font-mono text-xs">
-        {driver.freqList.map((item) => (
-          <div key={item.id} className="p-2.5 flex items-center justify-between hover:bg-slate-900/60 transition">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-cyan-400">
-                  {(item.freq / 1000000).toFixed(4)} MHz
-                </span>
-                <span className="text-[10px] px-1.5 py-0.2 bg-purple-950/60 text-purple-300 border border-purple-500/30 rounded">
-                  {item.mod}
-                </span>
-                <span className="text-[10px] text-slate-500">{item.category}</span>
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">{item.label}</div>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => handleTunePreset(item)}
-                className="px-2 py-1 bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/40 rounded text-[11px] transition"
-              >
-                TUNE
-              </button>
-              <button
-                onClick={() => { driver.deleteFrequency(item.id); changed(); }}
-                className="p-1 hover:text-rose-400 text-slate-500 transition"
-                title="Delete"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        ))}
+    <div className="flex min-h-0 flex-col gap-2 text-xs @md:flex-1">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <span className="font-bold uppercase tracking-widest text-amber-300">/FREQMAN/ database ({driver.freqList.length} frequencies)</span>
+        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search label, MHz, mode" aria-label="Search bookmarks" className={`${FIELD} min-w-[10rem] flex-1`} />
+        <button type="button" onClick={() => fileRef.current && fileRef.current.click()} className={BTN}>
+          <Upload className="h-3.5 w-3.5" /> Import FREQMAN.TXT
+        </button>
+        <input ref={fileRef} type="file" accept=".txt,text/plain" className="hidden" data-testid="freqman-import"
+          onChange={(e) => { onImportFile(e.target.files && e.target.files[0]); e.target.value = ''; }} />
+        <button type="button" onClick={handleExportFreqman} className={BTN}>
+          <Download className="h-3.5 w-3.5" /> Export FREQMAN.TXT
+        </button>
+        <button type="button" onClick={reset} className={BTN}>
+          <RotateCcw className="h-3.5 w-3.5" /> Reset to presets
+        </button>
       </div>
 
-      {/* Add Custom Frequency Entry */}
-      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 grid grid-cols-1 @md:grid-cols-4 gap-2">
-        <input
-          type="text"
-          value={customFreqInput}
-          onChange={(e) => setCustomFreqInput(e.target.value)}
-          placeholder="Freq (MHz)"
-          className="bg-slate-900 border border-slate-700 text-slate-200 font-mono px-2.5 py-1 rounded text-xs"
-        />
-        <select
-          value={customMod}
-          onChange={(e) => setCustomMod(e.target.value)}
-          className="bg-slate-900 border border-slate-700 text-slate-200 font-mono px-2 py-1 rounded text-xs"
-        >
+      <form className="flex shrink-0 flex-wrap items-center gap-2 rounded-md border border-slate-800 bg-slate-900/80 p-2" onSubmit={(e) => { e.preventDefault(); add(); }}>
+        <input type="text" value={customFreqInput} onChange={(e) => setCustomFreqInput(e.target.value)} placeholder="Freq (MHz)" aria-label="New frequency in MHz" className={`${FIELD} w-28`} />
+        <select value={customMod} onChange={(e) => setCustomMod(e.target.value)} aria-label="New modulation" className={FIELD}>
           <option value="NFM">NFM (Narrow)</option>
           <option value="WFM">WFM (Wide)</option>
           <option value="AM">AM (Voice)</option>
+          <option value="USB">USB</option>
+          <option value="LSB">LSB</option>
           <option value="SPEC">SPEC (Raw)</option>
           <option value="ASK">ASK (OOK)</option>
         </select>
-        <input
-          type="text"
-          value={customLabel}
-          onChange={(e) => setCustomLabel(e.target.value)}
-          placeholder="Description label"
-          className="bg-slate-900 border border-slate-700 text-slate-200 font-mono px-2.5 py-1 rounded text-xs"
-        />
-        <button
-          onClick={handleAddCustomFreq}
-          className="bg-purple-600 hover:bg-purple-500 text-white font-mono text-xs font-bold rounded py-1 transition"
-        >
-          + ADD
+        <input type="text" value={customLabel} onChange={(e) => setCustomLabel(e.target.value)} placeholder="Description label" aria-label="New label" className={`${FIELD} min-w-[10rem] flex-1`} />
+        <button type="submit" className="inline-flex items-center gap-1.5 rounded bg-amber-400 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-300">
+          <Plus className="h-3.5 w-3.5" /> Add
         </button>
+      </form>
+      {notice && <div role="status" className="shrink-0 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-200">{notice}</div>}
+
+      <div className="min-h-0 overflow-auto rounded-md border border-slate-800 bg-slate-950/80 @md:flex-1">
+        <DataTable dense rowKey="id" rows={rows} empty={q ? 'No bookmark matches the search.' : 'No bookmarks. Add one above or import a FREQMAN.TXT.'}
+          columns={[
+            { key: 'freq', label: 'MHz', align: 'right', render: (f) => <span className="font-bold text-amber-300">{(f.freq / 1e6).toFixed(4)}</span> },
+            { key: 'mod', label: 'Mode', render: (f) => f.mod },
+            { key: 'label', label: 'Description', render: (f) => <span className="text-slate-100">{f.label}</span> },
+            { key: 'bw', label: 'BW kHz', align: 'right', render: (f) => +(f.bw / 1000).toFixed(1) },
+            { key: 'category', label: 'Group', render: (f) => f.category },
+            { key: 'act', label: '', align: 'right', render: (f) => (
+              <span className="inline-flex gap-1">
+                <button type="button" onClick={() => handleTunePreset(f)} className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 text-slate-100 hover:border-amber-500/60"><ArrowUpRight className="h-3 w-3" /> TUNE</button>
+                <button type="button" onClick={() => { driver.deleteFrequency(f.id); changed(); }} className="rounded px-1 text-slate-300 hover:text-rose-300" title="Delete" aria-label={`Delete ${f.label}`}><Trash2 className="h-3.5 w-3.5" /></button>
+              </span>
+            ) }
+          ]} />
       </div>
     </div>
   );

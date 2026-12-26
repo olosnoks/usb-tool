@@ -197,6 +197,8 @@ export class DapProbe {
     };
     this.product = (await str(DAP.INFO_PRODUCT)) || this.transport.device?.productName || 'CMSIS-DAP probe';
     this.firmware = await str(DAP.INFO_FW_VERSION);
+    this.vendor = await str(DAP.INFO_VENDOR);
+    this.serial = await str(DAP.INFO_SERIAL);
     return this;
   }
 

@@ -54,7 +54,7 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Firmware Flasher | Multi-binary partition flashing (ESP32 / ESP8266 ROM bootloader) |
 | WebUSB DFU Flasher | USB DFU 1.1 and ST DfuSe firmware download: STM32, nRF and others |
 | Hardware Programmers | CH341A SPI flash, CMSIS-DAP debugger (RTT, SWO, flash), JTAG / SVF and AVR ISP |
-| Silicon Memory Dump | Direct eFuse and flash reader |
+| Silicon Memory Dump | ESP chip identity, eFuses, flash map and read-only dumps |
 
 ### USB Devices
 
@@ -76,22 +76,22 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Tool | Description |
 |---|---|
 | 24MHz Logic Analyzer | 8-channel capture (SUMP, fx2lafw, VCD/.sr) with I2C, UART, SPI, 1-Wire, CAN, WS2812, IR and SWD decoders |
-| I2C & SPI Bus Explorer | I2C scan, registers, live sensor readouts, OLED test and SPI flash dumps via Bus Pirate |
+| I2C & SPI Bus Explorer | I2C scan, registers, sensor readouts, EEPROM and SPI flash read/write via Bus Pirate |
 | CAN Bus & OBD-II Scanner | Sniffer with DBC decoding, replay, OBD-II and UDS diagnostics |
-| USBTMC Instrument | SCPI console, scope waveforms and screenshots, DMM logging and scripts over WebUSB |
+| USBTMC Instrument | Bench control for USB scopes, meters and supplies: SCPI console, waveform capture, logging with limits |
 
 ### Radio & Wireless
 
 | Tool | Description |
 |---|---|
-| Wi-Fi Monitor (Alfa / Panda PAU09) | WebUSB monitor mode and 802.11 frame capture for Alfa RTL8812AU and Panda PAU09 (RT5572) |
+| Wi-Fi Monitor (Alfa / Panda PAU09) | Passive Wi-Fi survey (Alfa RTL8812AU / Panda PAU09): network table, channel and signal charts, beacon decode, CSV/JSON/WiGLE export |
 | WPA PMKID Cracker | Offline WPA/WPA2 PMKID dictionary attack |
-| GPS & Wardrive Suite | Warhog CYD, Piglet, Panda PAU09, NMEA tracker and u-blox UBX |
+| GPS & Wardrive Suite | GNSS receiver console and wardrive logger: fix, sky plot, map, NMEA/UBX, WiGLE, GPX and KML |
 | Warhog CYD & Piglet Suite | Warhog CYD (ESP32-2432S028R) and Piglet ESP32-C5/S3 wardriver deck |
-| Demo Wardrive Generator | Synthetic wardriving vector art for Kepler.gl and WiGLE (generates synthetic data on purpose) |
-| PortaPack Mayhem SDR | HackRF receiver: spectrum and waterfall, audio, sweep, ADS-B, IQ recorder, firmware flasher and first-time setup |
+| Demo Wardrive Generator | Synthetic wardrive datasets and map art (SVG, CSV, KML, GeoJSON), clearly labelled as generated |
+| PortaPack Mayhem SDR | HackRF SDR receiver and scanner with FREQMAN, IQ capture, ADS-B, PortaPack mirror and flasher |
 | Proxmark3 / PM5 Suite | 13.56 MHz and 125 kHz RFID cloner, raw NG framing, WebFlash |
-| Flipper Zero Suite | qFlipper companion: 128x64 LCD, BadUSB, Sub-GHz, NFC and SD |
+| Flipper Zero Suite | Screen remote, SD card manager and backup, file preview, CLI, device info |
 | Bluetooth LE Explorer | Web Bluetooth GATT client: services, notify, typed writes, Nordic DFU updates |
 
 ### Network & Web

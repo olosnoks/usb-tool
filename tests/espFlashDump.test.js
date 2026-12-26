@@ -14,6 +14,8 @@ vi.mock('esptool-js', () => {
       state.constructed.push(opts.baudrate);
       this.IS_STUB = true;
       this.chip = {
+        CHIP_NAME: 'ESP32-S3',
+        BOOTLOADER_FLASH_OFFSET: 0,
         getChipFeatures: async () => ['WiFi', 'BLE'],
         getCrystalFreq: async () => 40,
         readMac: async () => '24:6f:28:aa:bb:cc'
@@ -23,6 +25,9 @@ vi.mock('esptool-js', () => {
       if (state.failFast && this.opts.baudrate > 115200) throw new Error('lost sync at high baud');
       return 'ESP32-S3 (revision v0.1)';
     }
+    async readReg() { return 0; }
+    async getSecurityInfo() { return null; }
+    async flashMd5sum(addr, len) { return 'd41d8cd98f00b204e9800998ecf8427e'; }
     async readFlashId() { return state.jedec; }
     async readFlash(addr, len) {
       state.readFlashCalls.push([addr, len]);
@@ -34,7 +39,7 @@ vi.mock('esptool-js', () => {
   return { ESPLoader, Transport };
 });
 
-import { identifyEsp, dumpFlashViaStub, readPartitionTable, parseFlashId, fullFlashLength } from '../src/utils/espFlashDump';
+import { identifyEsp, dumpFlashViaStub, readPartitionTable, verifyFlashRegion, chipRevisionOf, parseFlashId, fullFlashLength } from '../src/utils/espFlashDump';
 
 const port = {};
 beforeEach(() => {
@@ -92,5 +97,21 @@ describe('esptool-js identify / dump flow (mocked)', () => {
     expect(state.readFlashCalls.at(-1)).toEqual([0x9000, 0x6000]);
     await expect(dumpFlashViaStub({ port, startOffset: 0x3f0000, length: 0x20000 })).rejects.toThrow(/past the detected 4 MB/);
     expect(state.disconnects).toBe(2);
+  });
+
+  it('reads eFuse words, revision and the partition table in one session', async () => {
+    const r = await identifyEsp({ port, readTable: true });
+    expect(r.info).toMatchObject({ family: 'ESP32-S3', revision: 'v0.1', bootloaderOffset: 0 });
+    expect(r.info.efuse.DATA2).toBe(0);
+    expect(r.table.partitions[0].name).toBe('nvs');
+    expect(state.disconnects).toBe(1);
+    expect(chipRevisionOf('ESP32-C3')).toBeNull();
+  });
+
+  it('verifies a region by MD5 without writing', async () => {
+    const same = await verifyFlashRegion({ port, data: new Uint8Array(0), offset: 0 });
+    expect(same.match).toBe(true);
+    const differs = await verifyFlashRegion({ port, data: new Uint8Array([1]), offset: 0 });
+    expect(differs.match).toBe(false);
   });
 });

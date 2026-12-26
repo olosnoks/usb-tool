@@ -97,7 +97,7 @@ export default function SetupGuideModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
-      <div className="bg-[#171920] border border-cyan-500/40 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div className="bg-cyber-card border border-cyan-500/40 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Modal Header */}
         <div className="p-4 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -107,11 +107,11 @@ export default function SetupGuideModal({
             <div>
               <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2">
                 <span>Windows WebUSB Driver Setup Guide</span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                <span className="px-2 py-0.5 rounded text-xs font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
                   WinUSB
                 </span>
               </h3>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-xs text-slate-400">
                 Required for direct hardware monitor mode and raw packet capture on Windows
               </p>
             </div>
@@ -132,7 +132,7 @@ export default function SetupGuideModal({
               <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
               <div>
                 <div className="font-bold text-rose-300">Connection Failed: Interface Claimed by OS</div>
-                <div className="text-[11px] text-rose-200/80 mt-0.5">
+                <div className="text-xs text-rose-200/80 mt-0.5">
                   {initialError}
                 </div>
               </div>
@@ -142,7 +142,7 @@ export default function SetupGuideModal({
           {/* Architecture Context Banner */}
           <div className="p-3.5 bg-cyan-950/30 border border-cyan-500/30 rounded-xl text-slate-300 leading-relaxed">
             <span className="font-bold text-cyan-300">Why is this required? </span>
-            Windows standard kernel drivers (<code className="px-1 py-0.5 rounded bg-slate-900 text-cyan-300 font-mono text-[10px]">wlanapi.dll</code>) 
+            Windows standard kernel drivers (<code className="px-1 py-0.5 rounded bg-slate-900 text-cyan-300 font-mono text-xs">wlanapi.dll</code>) 
             lock Wi-Fi adapters into managed station mode and block browser WebUSB endpoints. 
             Replacing the manufacturer driver with generic <span className="font-semibold text-white">WinUSB</span> grants 
             the WASM driver direct access to bulk RX/TX endpoints for raw 802.11 monitor mode.
@@ -172,7 +172,7 @@ export default function SetupGuideModal({
                     <div className="font-bold text-slate-200 text-xs">
                       {step.title}
                     </div>
-                    <div className="text-slate-400 text-[11px] leading-relaxed">
+                    <div className="text-slate-400 text-xs leading-relaxed">
                       {step.desc}
                     </div>
                     {step.actionUrl && (
@@ -181,7 +181,7 @@ export default function SetupGuideModal({
                           href={step.actionUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 font-bold text-[11px] transition shadow-sm"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 font-bold text-xs transition shadow-sm"
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>{step.actionLabel}</span>
@@ -190,7 +190,7 @@ export default function SetupGuideModal({
                       </div>
                     )}
                     {step.tip && (
-                      <div className="mt-1.5 flex items-start gap-1.5 text-[10px] text-amber-300/80 bg-amber-950/20 border border-amber-500/20 rounded-lg px-2 py-1.5">
+                      <div className="mt-1.5 flex items-start gap-1.5 text-xs text-amber-300/80 bg-amber-950/20 border border-amber-500/20 rounded-lg px-2 py-1.5">
                         <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
                         <span>{step.tip}</span>
                       </div>
@@ -207,11 +207,11 @@ export default function SetupGuideModal({
               <AlertTriangle className="w-4 h-4" />
               <span>Temporary Wi-Fi Functionality Notice</span>
             </div>
-            <div className="text-[11px] leading-relaxed">
+            <div className="text-xs leading-relaxed">
               While WinUSB is bound, Windows will <strong>not</strong> display this adapter in your regular system Wi-Fi tray. 
               The adapter is dedicated exclusively to monitor mode packet capture.
             </div>
-            <div className="text-[10px] text-amber-300/70 pt-1">
+            <div className="text-xs text-amber-300/70 pt-1">
               <strong>How to revert:</strong> Open Windows Device Manager &rarr; Right-click adapter under "Universal Serial Bus devices" &rarr; Select "Update driver" &rarr; "Search automatically for drivers".
             </div>
           </div>

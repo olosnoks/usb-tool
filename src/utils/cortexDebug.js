@@ -801,3 +801,139 @@ export async function nrf52EraseAll(target, { timeoutMs = 30000, sleepMs = 20 } 
   await target.writeApRegister(C.APSEL, C.RESET, 0);
   await target.writeApRegister(C.APSEL, C.ERASEALL, 0);
 }
+
+// ---------------------------------------------------------------------------
+// Typed input, watch values, image compare and the fault analyzer
+// ---------------------------------------------------------------------------
+
+/** Strict hex address or value (0x optional, up to 32 bits). Errors name the bad position. */
+export function parseHex32(text) {
+  const t = String(text).trim();
+  const body = t.replace(/^0x/i, '');
+  if (!body) throw new Error('Enter a hex number, e.g. 0x20000000.');
+  const bad = body.search(/[^0-9a-f]/i);
+  if (bad >= 0) throw new Error(`"${t}" is not hex: unexpected "${body[bad]}" at position ${bad + (t.length - body.length) + 1}.`);
+  if (body.length > 8) throw new Error(`"${t}" does not fit in 32 bits.`);
+  return parseInt(body, 16) >>> 0;
+}
+
+/** An address typed as hex, a symbol name, or symbol+offset (when an ELF is loaded). */
+export function resolveAddress(text, symbols) {
+  const t = String(text).trim();
+  const m = t.match(/^([A-Za-z_.][\w.$]*)(?:\s*\+\s*(0x[0-9a-f]+|\d+))?$/i);
+  if (m && symbols) {
+    const base = symbolAddress(symbols, m[1]);
+    if (base !== null) return (base + Number(m[2] || 0)) >>> 0;
+  }
+  if (/^(0x)?[0-9a-f]+$/i.test(t) || /^0x/i.test(t) || !m) return parseHex32(t);
+  throw new Error(symbols ? `No symbol "${m[1]}" in the loaded ELF.` : `"${t}" is not a hex address (load an ELF to use symbol names).`);
+}
+
+export const WATCH_TYPES = { u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4, float: 4 };
+
+/** Decode little-endian bytes as one of WATCH_TYPES. */
+export function formatWatch(bytes, type) {
+  const size = WATCH_TYPES[type];
+  const v = new DataView(Uint8Array.from(bytes).buffer);
+  const value = type === 'float' ? Number(v.getFloat32(0, true).toPrecision(7))
+    : v[`get${type[0] === 'i' ? 'Int' : 'Uint'}${size * 8}`](0, true);
+  let raw = 0;
+  for (let i = size - 1; i >= 0; i--) raw = raw * 256 + bytes[i];
+  return { value: String(value), hex: `0x${raw.toString(16).toUpperCase().padStart(size * 2, '0')}` };
+}
+
+/** Compare target memory with firmware segments without erasing or writing anything. */
+export async function compareImage(target, segments, onProgress = () => {}) {
+  const total = segments.reduce((n, s) => n + s.data.length, 0);
+  let done = 0;
+  let mismatches = 0;
+  let first = null;
+  for (const s of segments) {
+    for (let off = 0; off < s.data.length; off += 4096) {
+      const n = Math.min(4096, s.data.length - off);
+      const got = await readBytes(target, (s.addr + off) >>> 0, n);
+      for (let k = 0; k < n; k++) {
+        if (got[k] === s.data[off + k]) continue;
+        mismatches++;
+        first ||= { addr: (s.addr + off + k) >>> 0, expected: s.data[off + k], actual: got[k] };
+      }
+      done += n;
+      onProgress(done / total);
+    }
+  }
+  return { bytes: total, mismatches, first };
+}
+
+export const SCB_FAULT = { CFSR: 0xe000ed28, HFSR: 0xe000ed2c, DFSR: 0xe000ed30, MMFAR: 0xe000ed34, BFAR: 0xe000ed38 };
+
+const FAULT_BITS = {
+  CFSR: {
+    0: ['IACCVIOL', 'MemManage: instruction fetch from a no-execute or protected address'],
+    1: ['DACCVIOL', 'MemManage: data access violated the MPU'],
+    3: ['MUNSTKERR', 'MemManage: fault while unstacking on exception return'],
+    4: ['MSTKERR', 'MemManage: fault while stacking for exception entry'],
+    5: ['MLSPERR', 'MemManage: fault during lazy FPU state preservation'],
+    7: ['MMARVALID', 'MMFAR holds the faulting address'],
+    8: ['IBUSERR', 'BusFault: instruction prefetch'],
+    9: ['PRECISERR', 'BusFault: precise data access, the stacked PC is the culprit'],
+    10: ['IMPRECISERR', 'BusFault: imprecise data access, the stacked PC may be past the culprit'],
+    11: ['UNSTKERR', 'BusFault: fault while unstacking on exception return'],
+    12: ['STKERR', 'BusFault: fault while stacking, the stack pointer is probably bad'],
+    13: ['LSPERR', 'BusFault: fault during lazy FPU state preservation'],
+    15: ['BFARVALID', 'BFAR holds the faulting address'],
+    16: ['UNDEFINSTR', 'UsageFault: undefined instruction'],
+    17: ['INVSTATE', 'UsageFault: invalid execution state (often a call to an even address)'],
+    18: ['INVPC', 'UsageFault: invalid EXC_RETURN'],
+    19: ['NOCP', 'UsageFault: coprocessor (FPU) is disabled or absent'],
+    20: ['STKOF', 'UsageFault: stack overflow (ARMv8-M)'],
+    24: ['UNALIGNED', 'UsageFault: unaligned access'],
+    25: ['DIVBYZERO', 'UsageFault: divide by zero']
+  },
+  HFSR: {
+    1: ['VECTTBL', 'Vector table read failed'],
+    30: ['FORCED', 'A configurable fault escalated to HardFault (see CFSR)'],
+    31: ['DEBUGEVT', 'Debug event with halting disabled']
+  },
+  DFSR: {
+    0: ['HALTED', 'Halt request or single step'],
+    1: ['BKPT', 'Breakpoint (BKPT instruction or FPB)'],
+    2: ['DWTTRAP', 'DWT watchpoint'],
+    3: ['VCATCH', 'Vector catch'],
+    4: ['EXTERNAL', 'External debug request']
+  }
+};
+
+/** Name every set bit: { CFSR: [{ bit, name, text }], ... } for the registers present. */
+export function decodeFault(status) {
+  const out = {};
+  for (const [reg, bits] of Object.entries(FAULT_BITS)) {
+    if (status[reg] === undefined) continue;
+    out[reg] = Object.entries(bits).filter(([bit]) => (status[reg] >>> Number(bit)) & 1).map(([bit, [name, text]]) => ({ bit: Number(bit), name, text }));
+  }
+  return out;
+}
+
+/** ARMv6-M and ARMv8-M Baseline (M0, M0+, M1, M23) have no CFSR / HFSR / fault address registers. */
+export const hasFaultStatus = (cpuid) => ![0xc20, 0xc60, 0xc21, 0xd20].includes(((cpuid ?? 0) >>> 4) & 0xfff);
+
+export const FRAME_REGS = ['R0', 'R1', 'R2', 'R3', 'R12', 'LR', 'PC', 'xPSR'];
+
+/**
+ * Fault registers plus, when LR holds an EXC_RETURN (halted at the start of a
+ * handler), the exception frame the core stacked. `registers` is in the order
+ * of the debugger's register list (LR 14, MSP 17, PSP 18).
+ */
+export async function readFaultReport(target, { cpuid, registers = [] } = {}) {
+  const full = hasFaultStatus(cpuid);
+  const status = {};
+  for (const name of full ? Object.keys(SCB_FAULT) : ['DFSR']) status[name] = (await target.readWord(SCB_FAULT[name])) >>> 0;
+  let frame = null;
+  const lr = registers[14];
+  if (lr !== undefined && (lr >>> 0) >= 0xffffff00) {
+    const stack = lr & 4 ? 'PSP' : 'MSP';
+    const sp = registers[lr & 4 ? 18 : 17] >>> 0;
+    const words = await target.readWords(sp, 8);
+    frame = { stack, sp, regs: Object.fromEntries(FRAME_REGS.map((r, i) => [r, words[i] >>> 0])) };
+  }
+  return { full, status, flags: decodeFault(status), frame };
+}
