@@ -235,3 +235,26 @@ npm run build
 - **Dual-Use / Defensive Focus**: Design wireless, serial, and protocol tools for diagnostic, educational, monitoring, and defensive analysis purposes (e.g. signal capture, packet dissection, WIDS intrusion alerts, device cataloging).
 - **Client-Side Isolation**: Do not introduce remote server dependencies unless connecting to local services (e.g., `localhost:2501` for Kismet, or the optional `backend/` Docker services) over standard REST/WebSocket endpoints. The one hosted piece is the `/api/*` Shodan relay (`worker/index.js`). Never send user hardware keys or firmware dumps to external clouds.
 - **Third-Party Ports**: If you port someone else's code, keep its license and copyright note in the file header and add it to `docs/ACKNOWLEDGMENTS.md` (see `src/utils/usbrea/` for the pattern).
+
+---
+
+## Product kit and screenshots
+
+Build tool UI from `src/components/common/product/` (import from its `index.js`):
+
+- `ProductShell({ title, subtitle, icon, accent='cyan', surface='flat', brand, status, actions, toolbar, footer, children })`.
+  `status` is `{ state: 'idle'|'ready'|'busy'|'error'|'offline', label }`; `surface` is
+  `'flat'|'brushed'|'grid'|'scanline'|'paper'|'carbon'`; `brand` is a short uppercase model plate.
+- `Panel`, `Readout`, `Toolbar` / `ToolbarButton` / `ToolbarSeparator`, `SplitPane`, `EmptyState`,
+  `DataTable`, `StatusLamp`, `Chip`.
+- Accents: `cyan amber emerald rose violet sky orange teal indigo pink`. Parts inside a shell
+  take its accent unless given `accent`; `useAccent()` returns the class set
+  `{ text, border, bg, glow, solid }` for your own markup.
+
+Layout: the shell fills the window and its body scrolls. Give a `Panel` or `SplitPane` side
+`flex-1 min-h-0` to fill the remaining height. `SplitPane` stacks below `@md` (768px container).
+`DataTable`'s header sticks inside the table's own scroll box, so set `maxHeight` or place it in a
+height-limited `Panel`. Use themed hues only and never build class names from parts.
+
+Screenshots for wiki articles: see [`scripts/shots/README.md`](../scripts/shots/README.md). Embed
+one with `![caption](/wiki/shots/<tool-id>-<shot>.png)` on its own line.
