@@ -494,6 +494,12 @@ export default function WikiApp() {
             {renderInline(line.replace('# ', ''))}
           </h1>
         );
+      } else if (line.startsWith('## ')) {
+        elements.push(
+          <h2 key={`h2-${keyIdx++}`} className="text-lg sm:text-xl font-extrabold text-slate-100 tracking-tight mt-8 mb-3 pb-1.5 border-b border-[#222736]">
+            {renderInline(line.replace('## ', ''))}
+          </h2>
+        );
       } else if (line.startsWith('### ')) {
         elements.push(
           <h3 key={`h3-${keyIdx++}`} className="text-base sm:text-lg font-bold text-amber-300 mt-6 mb-2 flex items-center gap-2">

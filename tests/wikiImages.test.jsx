@@ -26,6 +26,12 @@ describe('wiki images', () => {
     expect(figures[0]).toMatch(/<figcaption[^>]*>The overview<\/figcaption>/);
   });
 
+  it('renders a second-level heading as a heading, not as literal hashes', () => {
+    expect(out).toMatch(/<h2[^>]*>First<\/h2>/);
+    expect(out).toMatch(/<h2[^>]*>Second<\/h2>/);
+    expect(out).not.toContain('## First');
+  });
+
   it('leaves image syntax inside code blocks alone', () => {
     expect(out).toContain('![in code](/wiki/shots/code.png)');
     expect(out).not.toContain('src="/wiki/shots/code.png"');
