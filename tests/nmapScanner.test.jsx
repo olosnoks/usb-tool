@@ -141,7 +141,9 @@ describe('records, reports and compare', () => {
   });
 });
 
-describe('nmap backend', () => {
+// The stand-in for nmap is a /bin/sh script found through a ':'-separated PATH, so this
+// block only runs on POSIX. On Windows it would find and run the real nmap instead.
+describe.skipIf(process.platform === 'win32')('nmap backend', () => {
   const require = createRequire(import.meta.url);
   let server, base, dir, oldPath;
   beforeAll(async () => {

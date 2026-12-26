@@ -73,7 +73,8 @@ def run(cmd, **kw):
 
 
 def out(cmd, **kw):
-    return subprocess.run([str(c) for c in cmd], check=True, capture_output=True, text=True, **kw).stdout.strip()
+    return subprocess.run([str(c) for c in cmd], check=True, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", **kw).stdout.strip()
 
 
 def tool(name):
@@ -159,8 +160,11 @@ def check_cloudflare(npx):
             die("CLOUDFLARE_API_TOKEN is set but CLOUDFLARE_ACCOUNT_ID is not (see .env.example)")
         print("using CLOUDFLARE_API_TOKEN from the environment / .env")
         return
-    who = wrangler(npx, "whoami", capture_output=True, text=True)
-    if who.returncode != 0 or "not authenticated" in (who.stdout + who.stderr).lower():
+    # wrangler prints UTF-8 (emoji, box drawing); a Windows console codepage such as
+    # cp1252 cannot decode that, which used to crash here or leave stdout as None.
+    who = wrangler(npx, "whoami", capture_output=True, text=True, encoding="utf-8", errors="replace")
+    said = ((who.stdout or "") + (who.stderr or "")).lower()
+    if who.returncode != 0 or "not authenticated" in said:
         die("no Cloudflare credentials: either `npx wrangler login` once (browser), or put "
             "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in .env (see .env.example)")
     print("using the wrangler login on this machine")
