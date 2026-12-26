@@ -716,7 +716,7 @@ In a narrow window the panel stacks into one column.
   {
     id: 'alfa-wifi',
     toolId: 'alfa-wifi',
-    category: 'hardware',
+    category: 'rf',
     title: 'Wi-Fi Monitor: passive 802.11 survey with Alfa and Panda adapters',
     summary: 'Survey Wi-Fi networks from the browser with an Alfa RTL8812AU or Panda PAU09 over WebUSB: network table, channel and signal charts, beacon decode, map and export.',
     tags: ['WebUSB', 'RTL8812AU', 'PAU09', 'RT5572', '802.11', 'Monitor Mode', 'Wardriving', 'PCAP'],

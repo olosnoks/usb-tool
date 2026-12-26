@@ -1,172 +1,178 @@
-import React, { useState } from 'react';
-import { Globe, FileUp, ClipboardPaste, Search, RefreshCw, ShieldCheck, ShieldAlert, Download } from 'lucide-react';
-import { parseCertificate, toDER, loadCertificateBundle, buildChain, matchHostname, spkiPin, fingerprintHex, pemFromDer, weaknessHints } from '../../utils/x509';
+import React, { useMemo, useRef, useState } from 'react';
+import { ClipboardPaste, Download, FileDown, FileUp, FlaskConical, FolderOpen, Globe, RefreshCw, Search, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { ProductShell, SplitPane, EmptyState, Toolbar, ToolbarButton, ToolbarSeparator } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
+import ProxyConfig from './common/ProxyConfig';
+import { parseCertificate, parseCsr, isCsrDer, toDER, loadCertificateBundle, buildChain, spkiPin, fingerprintHex, pemFromDer, verifyCertSignature } from '../../utils/x509';
+import { buildCertTree, certFindings, textReport, validityInfo, roleOf, shortName } from '../../utils/certInspectModel';
+import { md5Hex } from '../../utils/md5';
+import { downloadBlob } from '../../utils/httpSend';
 import { proxiedFetch, describeNetworkError, isProxyEnabled } from '../../utils/netClient';
 import { isBackendConfigured, tlsCert } from '../../utils/backendClient';
-import ProxyConfig from './common/ProxyConfig';
+import { SAMPLE_CHAIN_PEM, SAMPLE_WEAK_PEM, SAMPLE_HOSTNAME } from '../../data/samples/cert-inspectSample';
+import { ChainStrip, Summary, FieldTree, Findings, TextView, FIELD } from './CertInspectViews';
 
 /**
- * X.509 certificate inspector. Three sources:
- *  - URL: pull the host's certificate(s) from Certificate Transparency logs
- *    (crt.sh, via the proxy — no CORS), pick one, and parse it.
- *  - File: load a PEM/DER certificate.
- *  - Paste: paste PEM text (chains supported — each cert listed).
- * Parsing and fingerprints are fully client-side. CT logs show the most recent
- * *issued* certificate, which may differ from the one a server currently serves.
+ * X.509 certificate viewer. Input: pasted PEM / Base64 / hex, a file (PEM, DER,
+ * PKCS#7, PKCS#10 request), or a host looked up in Certificate Transparency logs
+ * (crt.sh, via the proxy) or on the optional TLS backend. Parsing, fingerprints
+ * and signature checks run in the browser. CT logs show what was *issued*,
+ * which may differ from what a server serves.
  */
 
-async function buildInfo(der) {
-  const parsed = parseCertificate(der);
-  const fps = {
-    sha256: await fingerprintHex(der, 'SHA-256'),
-    sha1: await fingerprintHex(der, 'SHA-1'),
-    sha512: await fingerprintHex(der, 'SHA-512'),
-    pin: await spkiPin(parsed),
-    size: der.length,
+const MAX_FILE = 5 * 1024 * 1024;
+const CSR_PEM = /-----BEGIN (?:NEW )?CERTIFICATE REQUEST-----[\s\S]*?-----END (?:NEW )?CERTIFICATE REQUEST-----/;
+const SOURCES = [['paste', 'Paste PEM', ClipboardPaste], ['file', 'From file', FileUp], ['url', 'From URL', Globe]];
+const TABS = [['details', 'Details'], ['findings', 'Findings'], ['report', 'Report'], ['pem', 'PEM']];
+
+const colonHex = (hex) => hex.toUpperCase().match(/../g).join(':');
+
+/** Input (string or bytes) -> { csr, ders }. */
+function splitInput(input) {
+  const asText = typeof input === 'string'
+    ? input
+    : new TextDecoder('latin1').decode(input.subarray(0, 64)).includes('-----BEGIN') ? new TextDecoder().decode(input) : null;
+  if (asText && !asText.includes('-----BEGIN CERTIFICATE-----')) {
+    const block = CSR_PEM.exec(asText);
+    if (block) return { csr: true, ders: [toDER(block[0])] };
+  }
+  const ders = loadCertificateBundle(input);
+  return { csr: ders.length === 1 && isCsrDer(ders[0]), ders };
+}
+
+async function buildItem(der, csr) {
+  const parsed = csr ? parseCsr(der) : parseCertificate(der);
+  // A request is signed with its own key, which proves the sender holds it.
+  if (csr) parsed.selfSignature = await verifyCertSignature(parsed, parsed);
+  return {
+    parsed,
+    der,
+    fps: {
+      sha256: await fingerprintHex(der, 'SHA-256'),
+      sha1: await fingerprintHex(der, 'SHA-1'),
+      sha512: await fingerprintHex(der, 'SHA-512'),
+      md5: colonHex(md5Hex(der)),
+      pin: await spkiPin(parsed),
+    },
   };
-  return { parsed, fps, der };
 }
 
-const clip = (h, n = 160) => (h.length > n ? `${h.slice(0, n)}… (${h.length / 2} bytes)` : h);
-
-function Row({ label, value, cls = '' }) {
-  if (value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) return null;
-  return <tr><td className="p-1 border border-slate-700 bg-slate-800 text-slate-200 align-top whitespace-nowrap">{label}</td><td className={`p-1 border border-slate-700 break-all ${cls}`}>{Array.isArray(value) ? value.join(', ') : value}</td></tr>;
+/**
+ * Parse and check an input (string or bytes):
+ * { items, chainInfo (null for a request), first, source, sample, notice }.
+ */
+export async function loadCertificates(input, { source, sample = false }) {
+  const { csr, ders } = splitInput(input);
+  if (!ders.length) throw new Error('No certificates found in the input.');
+  const items = [];
+  for (const [n, der] of ders.entries()) {
+    try { items.push(await buildItem(der, csr)); }
+    catch (e) { throw new Error(ders.length > 1 ? `Certificate ${n + 1} of ${ders.length}: ${e.message}` : e.message); }
+  }
+  const chainInfo = csr ? null : await buildChain(ders);
+  const notice = typeof input === 'string' && /PRIVATE KEY-----/.test(input)
+    ? 'A private key block was found in the input. It is not read or stored; clear the box and keep that key to yourself.'
+    : '';
+  return { items, chainInfo, first: chainInfo?.chain[0]?.index ?? 0, source, sample, notice };
 }
 
-function CertDetails({ parsed: i, fps, der }) {
-  const statusCls = i.expired || i.notYetValid ? 'text-red-400' : 'text-green-400';
-  const expCls = i.expired ? 'text-red-400' : i.daysUntilExpiry <= 30 ? 'text-amber-400' : 'text-green-400';
-  const pk = i.publicKey || {};
-  const pkStr = `${pk.algorithm}${pk.bits ? ` ${pk.bits}-bit` : ''}${pk.curve ? ` ${pk.curve}` : ''}${pk.exponent ? ` (e=${pk.exponent})` : ''}`;
-  const downloadPem = () => {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([pemFromDer(der)], { type: 'application/x-pem-file' })); a.download = 'certificate.pem'; a.click(); URL.revokeObjectURL(a.href);
-  };
-  const hints = weaknessHints(i);
-  const policies = (i.certificatePolicies || []).map((p) => `${p.name ? `${p.name} ` : ''}(${p.oid})${p.cps.length ? ` CPS: ${p.cps.join(', ')}` : ''}${p.notices.length ? ` notice: ${p.notices.join(' ')}` : ''}`);
-  const nc = i.nameConstraints;
-  return (
-    <table className="w-full border-collapse text-sm">
-      <tbody>
-        <Row label="Subject" value={i.subject} />
-        <Row label="Issuer" value={i.issuer} />
-        {i.selfSigned && <Row label="Self-signed" value="yes (subject = issuer)" cls="text-amber-400" />}
-        <Row label="Valid from" value={i.notBefore.toISOString()} />
-        <Row label="Valid to" value={i.notAfter.toISOString()} cls={statusCls} />
-        <Row label="Status" value={i.expired ? 'EXPIRED' : i.notYetValid ? 'NOT YET VALID' : `Valid · ${i.daysUntilExpiry} day(s) left`} cls={expCls} />
-        <Row label="Validity period" value={`${i.validityDays} day(s)`} />
-        <Row label="Version" value={`v${i.version}`} />
-        <Row label="Serial" value={i.serial} />
-        <Row label="Signature alg" value={i.signatureAlgorithm} />
-        <Row label="Public key" value={pkStr} />
-        <Row label="SAN" value={i.subjectAltNames} />
-        <Row label="Key usage" value={i.keyUsage} />
-        <Row label="Extended key usage" value={i.extKeyUsage} />
-        {i.basicConstraints && <Row label="Basic constraints" value={`CA: ${i.basicConstraints.ca}${i.basicConstraints.pathLen != null ? `, pathlen: ${i.basicConstraints.pathLen}` : ''}`} cls={i.isCA ? 'text-amber-400' : ''} />}
-        <Row label="Subject key id" value={i.subjectKeyIdentifier} />
-        <Row label="Authority key id" value={i.authorityKeyIdentifier} />
-        <Row label="CRL" value={i.crlDistributionPoints} />
-        <Row label="OCSP" value={i.ocsp} />
-        <Row label="CA Issuers" value={i.caIssuers} />
-        <Row label="Critical exts" value={i.criticalExtensions} />
-        <Row label="Policies" value={policies} />
-        {nc && <Row label="Name constraints" value={[nc.permitted.length ? `permitted: ${nc.permitted.join(', ')}` : '', nc.excluded.length ? `excluded: ${nc.excluded.join(', ')}` : ''].filter(Boolean).join(' | ') || '(empty)'} />}
-        {i.tlsFeatures && i.tlsFeatures.length > 0 && <Row label="TLS feature" value={`${i.tlsFeatures.join(', ')}${i.mustStaple ? ' (OCSP must-staple)' : ''}`} />}
-        {i.scts && <Row label="Embedded SCTs" value={i.scts.length ? i.scts.map((t) => `log ${t.logId.slice(0, 16)}… @ ${t.timestamp}`) : '(none decoded)'} />}
-        {(i.unknownExtensions || []).map((u) => <Row key={u.oid} label={`Ext ${u.name || u.oid}`} value={`${u.name ? `${u.oid} · ` : ''}${u.critical ? 'critical · ' : ''}${clip(u.hex)}`} />)}
-        {hints.length > 0 && <Row label="Weakness hints" value={<ul className="list-disc ml-4 font-sans">{hints.map((h) => <li key={h.text} className={h.level === 'bad' ? 'text-red-400' : 'text-amber-400'}>{h.text}</li>)}</ul>} />}
-        <Row label="SHA-256" value={fps.sha256} />
-        <Row label="SHA-1" value={fps.sha1} />
-        <Row label="SHA-512" value={fps.sha512} />
-        <Row label="SPKI pin (SHA-256, base64)" value={fps.pin} />
-        <Row label="DER size" value={<span>{fps.size} bytes <button onClick={downloadPem} className="ml-2 inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300 font-sans"><Download size={11} /> PEM</button></span>} />
-      </tbody>
-    </table>
-  );
+/** The status lamp for the current state. SAMPLE wins over everything but work and errors. */
+export function certLamp({ busy, error, loaded }) {
+  if (busy) return { state: 'busy', label: busy };
+  if (error) return { state: 'error', label: 'Error' };
+  if (!loaded) return { state: 'idle', label: 'No certificate' };
+  if (loaded.sample) return { state: 'idle', label: 'SAMPLE' };
+  const leaf = loaded.items[loaded.first].parsed;
+  if (leaf.isCsr) return { state: 'ready', label: 'Request' };
+  const v = validityInfo(leaf);
+  if (v.state === 'expired' || v.state === 'notyet') return { state: 'error', label: v.label };
+  if (v.state === 'soon') return { state: 'busy', label: `Expires in ${v.daysLeft} d` };
+  return { state: 'ready', label: 'In date' };
 }
 
-function ChainPanel({ bundle, selected, onSelect }) {
-  const { infos, chainInfo } = bundle;
-  const { chain, unused, problems, valid } = chainInfo;
-  const sigBadge = (e) => (e.sig == null ? '' : e.sig.ok === true ? 'signature OK' : e.sig.ok === false ? 'signature FAILED' : 'signature unchecked');
-  return (
-    <div className="mb-3 border border-slate-800 rounded bg-slate-950 p-2 text-xs">
-      <div className="mb-1 flex items-center gap-2 font-sans">
-        {valid
-          ? <span className="inline-flex items-center gap-1 text-green-400"><ShieldCheck size={14} /> Chain complete and every signature verifies ({chain.length} cert{chain.length === 1 ? '' : 's'}, leaf to root)</span>
-          : <span className="inline-flex items-center gap-1 text-red-400"><ShieldAlert size={14} /> Chain has problems</span>}
-      </div>
-      <p className="text-[10px] text-slate-500 mb-1">Signatures are checked with Web Crypto between the supplied certificates only; no trust store is consulted, so a self-signed root is reported but not trusted.</p>
-      <ol className="space-y-1">
-        {chain.map((e, n) => {
-          const info = infos[e.index];
-          return (
-            <li key={e.index}>
-              <button onClick={() => onSelect(info)} className={`w-full text-left px-2 py-1 rounded border font-mono ${selected === info.der ? 'border-cyan-700 bg-cyan-950/30' : 'border-slate-800 hover:bg-slate-800/60'}`}>
-                <span className="text-slate-500">{n === 0 ? 'leaf' : e.selfSigned ? 'root' : 'intermediate'} · cert {e.index}</span> <span className="text-slate-200 break-all">{e.parsed.subject}</span>
-                {sigBadge(e) && <span className={`ml-2 ${e.sig.ok === true ? 'text-green-400' : e.sig.ok === false ? 'text-red-400' : 'text-amber-400'}`}>{sigBadge(e)}</span>}
-                {e.notes.filter((x) => x.level !== 'info').map((x) => <span key={x.text} className={`ml-2 ${x.level === 'bad' ? 'text-red-400' : 'text-amber-400'}`}>[{x.text}]</span>)}
-                {e.selfSigned && <span className="ml-2 text-amber-400">[self-signed]</span>}
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-      {unused.length > 0 && (
-        <div className="mt-1 flex flex-wrap gap-1 items-center font-sans"><span className="text-slate-500">Not in the leaf's chain:</span>
-          {unused.map((i) => <button key={i} onClick={() => onSelect(infos[i])} className="px-2 py-0.5 text-[10px] bg-slate-800 border border-slate-700 rounded hover:bg-slate-700">cert {i}</button>)}
-        </div>
-      )}
-      {problems.length > 0 && <ul className="mt-1 list-disc ml-4 text-red-300 font-sans">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
-    </div>
-  );
-}
-
-export default function CertInspectWorkbench({ onLogMessage }) {
-  const [mode, setMode] = useState('url');
-  const [result, setResult] = useState(null); // { parsed, fps, der }
+/** initialLoaded (from loadCertificates), initialTab and initialHost exist for tests. */
+export default function CertInspectWorkbench({ onLogMessage, initialLoaded = null, initialTab = 'details', initialHost = '' }) {
+  const [mode, setMode] = useState('paste');
+  const [inputOpen, setInputOpen] = useState(!initialLoaded);
+  const [pasteText, setPasteText] = useState('');
+  const [loaded, setLoaded] = useState(initialLoaded); // see loadCertificates
+  const [selected, setSelected] = useState(initialLoaded?.first ?? 0);
+  const [tab, setTab] = useState(initialTab);
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const [host, setHost] = useState('');
+  const [certList, setCertList] = useState(null);
+  const [expectHost, setExpectHost] = useState(initialHost);
+  const fileRef = useRef(null);
+  const seq = useRef(0); // drops the result of a load that a newer one replaced
   const log = (m) => onLogMessage?.(m);
 
-  // URL / crt.sh
-  const [host, setHost] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [certList, setCertList] = useState(null);
-
-  // paste
-  const [pasteText, setPasteText] = useState('');
-
-  // bundle (file / paste): every cert, plus the verified chain
-  const [bundle, setBundle] = useState(null); // { infos: [info], chainInfo, selected }
-  const [expectHost, setExpectHost] = useState('');
-
-  const clearStale = () => { setCertList(null); setBundle(null); };
-
-  const show = async (der, note, { keepBundle = false } = {}) => {
-    try { setResult(await buildInfo(der)); setError(''); if (note) log(note); }
-    catch (e) { setError(e.message); setResult(null); clearStale(); log(`Cert parse error: ${e.message}`); }
-    if (!keepBundle) setBundle(null);
+  const fail = (message) => {
+    setError(message); setLoaded(null); setCertList(null); setBusy(''); setInputOpen(true);
   };
 
-  // Load every certificate of a PEM bundle / PKCS#7 / single DER, order and verify the chain.
-  const showBundle = async (ders, note) => {
+  const load = async (input, { source, note, sample = false, keepList = false }) => {
+    const mine = ++seq.current;
     try {
-      if (!ders.length) throw new Error('No certificates found in the input.');
-      const infos = [];
-      for (const d of ders) infos.push(await buildInfo(d));
-      const chainInfo = await buildChain(ders);
-      const first = chainInfo.chain[0]?.index ?? 0;
-      setBundle({ infos, chainInfo });
-      setResult(infos[first]); setError(''); setCertList(null);
-      log(`${note} (${infos.length} certificate${infos.length === 1 ? '' : 's'}; chain ${chainInfo.valid ? 'valid' : 'has problems'})`);
-    } catch (e) { setError(e.message); setResult(null); clearStale(); log(`Cert parse error: ${e.message}`); }
+      const next = await loadCertificates(input, { source, sample });
+      if (mine !== seq.current) return;
+      const { items, chainInfo, first } = next;
+      setLoaded(next);
+      setSelected(first); setError(''); setBusy(''); setInputOpen(false);
+      if (!keepList) setCertList(null);
+      log(!chainInfo
+        ? `${note} (certificate request)`
+        : `${note} (${items.length} certificate${items.length === 1 ? '' : 's'}; chain ${chainInfo.valid ? 'valid' : 'has problems'})`);
+    } catch (e) {
+      if (mine !== seq.current) return;
+      fail(e.message);
+      log(`Cert parse error: ${e.message}`);
+    }
   };
 
-  // --- URL mode ---
+  const clear = () => {
+    seq.current++;
+    setLoaded(null); setError(''); setBusy(''); setCertList(null); setPasteText(''); setExpectHost(''); setInputOpen(true);
+  };
+
+  const loadExample = (pem, hostname, label) => {
+    setMode('paste'); setPasteText(pem); setExpectHost(hostname); setTab('details');
+    load(pem, { source: 'Example (made up for this tool)', note: `Loaded ${label}`, sample: true });
+  };
+
+  const parsePaste = () => {
+    if (!pasteText.trim()) return;
+    const sample = pasteText === SAMPLE_CHAIN_PEM || pasteText === SAMPLE_WEAK_PEM;
+    load(pasteText, { source: sample ? 'Example (made up for this tool)' : 'Pasted text', note: 'Parsed pasted certificate(s)', sample });
+  };
+
+  const openFile = (file) => {
+    if (!file) return;
+    if (file.size > MAX_FILE) { seq.current++; fail(`${file.name} is ${(file.size / 1048576).toFixed(1)} MB; certificate files are read up to 5 MB.`); return; }
+    const reader = new FileReader();
+    reader.onerror = () => fail('Could not read the file.');
+    reader.onload = (ev) => load(new Uint8Array(ev.target.result), { source: `File ${file.name}`, note: `Parsed ${file.name}` });
+    reader.readAsArrayBuffer(file);
+  };
+
+  // --- URL source ---
+  const cleanHost = () => host.trim().replace(/^https?:\/\//, '').replace(/[/:].*$/, '');
+
+  const loadById = async (id, h) => {
+    setBusy('Fetching');
+    try {
+      const resp = await proxiedFetch(`https://crt.sh/?d=${id}`, { headers: { accept: 'application/x-pem-file' } });
+      const pem = await resp.text();
+      await load(pem, { source: `Certificate Transparency log (crt.sh #${id}): an issued certificate, not necessarily what ${h} serves now`, note: `Loaded crt.sh certificate #${id}`, keepList: true });
+      setInputOpen(true);
+    } catch (e) { setError(describeNetworkError(e)); setBusy(''); }
+  };
+
   const lookup = async () => {
-    const h = host.trim().replace(/^https?:\/\//, '').replace(/[/:].*$/, '');
+    const h = cleanHost();
     if (!h) return;
-    setBusy(true); setError(''); setCertList(null); setResult(null);
+    seq.current++;
+    setBusy('Fetching'); setError(''); setCertList(null); setLoaded(null);
     log(`crt.sh certificates for ${h}${isProxyEnabled() ? ' (via proxy)' : ''}…`);
     try {
       const resp = await proxiedFetch(`https://crt.sh/?q=${encodeURIComponent(h)}&output=json`, { headers: { accept: 'application/json' } });
@@ -178,140 +184,177 @@ export default function CertInspectWorkbench({ onLogMessage }) {
         .filter((r) => { if (seen.has(r.id)) return false; seen.add(r.id); return true; })
         .sort((a, b) => new Date(b.not_before) - new Date(a.not_before))
         .slice(0, 25);
-      setCertList(list);
+      setCertList({ host: h, list });
+      setExpectHost(h);
       log(`crt.sh: ${list.length} recent certificate(s)`);
-      if (list[0]) loadById(list[0].id);
-    } catch (e) { setError(describeNetworkError(e)); }
-    setBusy(false);
+      if (list[0]) await loadById(list[0].id, h);
+      else setBusy('');
+    } catch (e) { setError(describeNetworkError(e)); setBusy(''); }
   };
 
-  // Live certificate via the TLS backend — what the server serves right now.
+  // What the server serves right now, via the optional TLS backend.
   const liveLookup = async () => {
-    const h = host.trim().replace(/^https?:\/\//, '').replace(/[/:].*$/, '');
+    const h = cleanHost();
     if (!h) return;
-    setBusy(true); setError(''); setCertList(null); setResult(null);
+    seq.current++;
+    setBusy('Fetching'); setError(''); setCertList(null); setLoaded(null);
     log(`Live TLS certificate for ${h} (TLS backend)…`);
     try {
       const data = await tlsCert({ host: h, port: 443 });
       if (!data.pem) throw new Error('Backend returned no PEM (update the tls-inspector image).');
-      await show(toDER(data.pem), `Live certificate for ${h} (${data.protocol || 'TLS'})`);
-    } catch (e) { setError(e.message); }
-    setBusy(false);
+      setExpectHost(h);
+      await load(data.pem, { source: `Live from ${h}:443 through the TLS backend`, note: `Live certificate for ${h} (${data.protocol || 'TLS'})` });
+    } catch (e) { setError(e.message); setBusy(''); }
   };
 
-  const loadById = async (id) => {
-    setBusy(true);
-    try {
-      const resp = await proxiedFetch(`https://crt.sh/?d=${id}`, { headers: { accept: 'application/x-pem-file' } });
-      const pem = await resp.text();
-      await show(toDER(pem), `Loaded crt.sh certificate #${id}`);
-    } catch (e) { setError(describeNetworkError(e)); }
-    setBusy(false);
-  };
+  // --- Derived views of the selected certificate ---
+  const item = loaded?.items[selected] || loaded?.items[0];
+  const entry = loaded?.chainInfo?.chain.find((e) => e.index === selected) || null;
+  const role = item?.parsed.isCsr ? 'request' : loaded && roleOf(loaded.chainInfo, selected);
+  const tree = useMemo(() => (item ? buildCertTree(item.der, item.parsed) : []), [item]);
+  const findings = item
+    ? certFindings(item.parsed, {
+      hostname: role === 'leaf' || role === 'request' ? expectHost : '',
+      entry,
+      isLeaf: role === 'leaf' && !item.parsed.isCA,
+    })
+    : [];
+  const issues = findings.filter((f) => f.level === 'bad' || f.level === 'warn').length;
+  const report = () => textReport({ items: loaded.items, chainInfo: loaded.chainInfo, hostname: expectHost, source: loaded.source });
+  const pemLabel = item?.parsed.isCsr ? 'CERTIFICATE REQUEST' : 'CERTIFICATE';
+  const baseName = item ? shortName(item.parsed.subject).replace(/[^A-Za-z0-9.-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'certificate' : '';
+  const chainOrder = loaded?.chainInfo ? [...loaded.chainInfo.chain.map((e) => e.index), ...loaded.chainInfo.unused] : [];
 
-  // --- File mode ---
-  const handleFile = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onerror = () => { setError('Could not read the file.'); setResult(null); clearStale(); };
-    reader.onload = async (ev) => {
-      let ders;
-      try { ders = loadCertificateBundle(new Uint8Array(ev.target.result)); }
-      catch (err) { setError(err.message); setResult(null); clearStale(); log(`Cert parse error: ${err.message}`); return; }
-      await showBundle(ders, `Parsed ${file.name}`);
-    };
-    reader.readAsArrayBuffer(file);
-    e.target.value = '';
-  };
+  const exportPem = () => downloadBlob(pemFromDer(item.der, pemLabel), `${baseName}.pem`, 'application/x-pem-file');
+  const exportDer = () => downloadBlob(item.der, `${baseName}.${item.parsed.isCsr ? 'csr' : 'der'}`, 'application/pkix-cert');
+  const exportChain = () => downloadBlob(chainOrder.map((i) => pemFromDer(loaded.items[i].der)).join(''), `${baseName}-chain.pem`, 'application/x-pem-file');
+  const exportReport = () => downloadBlob(report(), `${baseName}-report.txt`, 'text/plain');
 
-  // --- Paste mode ---
-  const parsePaste = async () => {
-    if (!pasteText.trim()) return;
-    let ders;
-    try { ders = loadCertificateBundle(pasteText); }
-    catch (err) { setError(err.message); setResult(null); clearStale(); log(`Cert parse error: ${err.message}`); return; }
-    await showBundle(ders, 'Parsed pasted certificate(s)');
-  };
+  const showInput = inputOpen || !loaded;
 
-  const hostCheck = result && expectHost.trim() ? matchHostname(result.parsed, expectHost) : null;
+  const toolbar = (
+    <Toolbar>
+      {SOURCES.map(([id, label, Icon]) => (
+        <ToolbarButton key={id} icon={Icon} label={label} active={showInput && mode === id} onClick={() => { setMode(id); setInputOpen(true); setError(''); }} />
+      ))}
+      <ToolbarSeparator />
+      <ToolbarButton icon={FlaskConical} label="Load example" onClick={() => loadExample(SAMPLE_CHAIN_PEM, SAMPLE_HOSTNAME, 'the example chain')} />
+      <ToolbarButton icon={ShieldAlert} label="Weak example" onClick={() => loadExample(SAMPLE_WEAK_PEM, SAMPLE_HOSTNAME, 'the weak example')} />
+      {loaded && (
+        <>
+          <ToolbarSeparator />
+          <ToolbarButton icon={Download} label="PEM" title="Download the selected certificate as PEM" onClick={exportPem} />
+          <ToolbarButton icon={Download} label="DER" title="Download the selected certificate as DER" onClick={exportDer} />
+          {loaded.items.length > 1 && <ToolbarButton icon={Download} label="Chain PEM" title="Download every certificate, leaf first" onClick={exportChain} />}
+          <ToolbarButton icon={FileDown} label="Export report" title="Download a text report of every certificate" variant={showInput ? 'ghost' : 'primary'} onClick={exportReport} />
+          <ToolbarButton icon={Trash2} label="Clear" onClick={clear} />
+        </>
+      )}
+    </Toolbar>
+  );
 
-  const TABS = [{ id: 'url', label: 'From URL', icon: Globe }, { id: 'file', label: 'From file', icon: FileUp }, { id: 'paste', label: 'Paste PEM', icon: ClipboardPaste }];
+  const footer = (
+    <>
+      <span data-testid="cert-source" className="min-w-0 break-words">Source: {loaded ? loaded.source : 'none'}</span>
+      {loaded && <span>{loaded.items.length} {item.parsed.isCsr ? 'request' : `certificate${loaded.items.length === 1 ? '' : 's'}`}</span>}
+      <span className="text-slate-400">Parsed in this browser. No trust store or revocation check.</span>
+    </>
+  );
 
   return (
-    <div className="p-4 text-gray-200">
-      <div className="flex rounded overflow-hidden border border-slate-800 text-xs w-fit mb-3">
-        {TABS.map((t) => { const Icon = t.icon; return (
-          <button key={t.id} onClick={() => { setMode(t.id); setError(''); }} className={`px-3 py-1.5 inline-flex items-center gap-1.5 ${mode === t.id ? 'bg-cyan-900/50 text-cyan-200' : 'bg-slate-900 text-gray-400 hover:text-gray-200'}`}>
-            <Icon size={13} /> {t.label}
-          </button>
-        ); })}
-      </div>
+    <div className="h-full min-h-0" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); openFile(e.dataTransfer?.files?.[0]); }}>
+      <ProductShell
+        title="Certificate Inspector"
+        subtitle="X.509 viewer: chain, fields, findings and export"
+        brand="X509-VIEW"
+        icon={ShieldCheck}
+        accent="sky"
+        surface="paper"
+        status={certLamp({ busy, error, loaded })}
+        toolbar={toolbar}
+        footer={footer}
+      >
+        {loaded?.sample && <DemoBanner className="shrink-0">Example certificates, made up for this tool under example.com. Nothing here came from a real server.</DemoBanner>}
+        {loaded?.notice && <p role="note" className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-amber-200">{loaded.notice}</p>}
+        {error && <p role="alert" className="shrink-0 rounded-md border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 text-rose-200">Error: {error}</p>}
 
-      {mode === 'url' && (
-        <div className="mb-3">
-          <ProxyConfig onLogMessage={log} backend="tls-inspector" />
-          <div className="flex flex-wrap gap-2">
-            <input value={host} onChange={(e) => setHost(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !busy && lookup()} placeholder="example.com" className="flex-1 min-w-[12rem] bg-slate-900 border border-slate-800 rounded px-2 py-1.5 text-sm font-mono" />
-            <button onClick={lookup} disabled={busy} className="px-3 py-1.5 bg-cyan-900/50 border border-cyan-800 text-cyan-200 rounded text-sm hover:bg-cyan-900/70 disabled:opacity-50 inline-flex items-center gap-1">
-              {busy ? <RefreshCw size={14} className="animate-spin" /> : <Search size={14} />} Fetch certs
-            </button>
-            {isBackendConfigured('tls-inspector') && (
-              <button onClick={liveLookup} disabled={busy} title="Fetch the certificate the server serves right now, via the TLS backend" className="px-3 py-1.5 bg-emerald-900/40 border border-emerald-800 text-emerald-200 rounded text-sm hover:bg-emerald-900/60 disabled:opacity-50 inline-flex items-center gap-1">
-                <ShieldCheck size={14} /> Live cert
-              </button>
+        {showInput && (
+          <section aria-label="Certificate input" className="shrink-0 rounded-md border border-slate-800 bg-slate-900/60 p-2">
+            {mode === 'paste' && (
+              <div className="flex flex-col gap-2 @md:flex-row">
+                <textarea value={pasteText} onChange={(e) => setPasteText(e.target.value)} rows={loaded ? 3 : 6} spellCheck={false} aria-label="Certificate text" placeholder={'-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n\nPaste one certificate or a whole chain. Bare Base64 or hex DER also works.'} className={`${FIELD} resize-y`} />
+                <ToolbarButton icon={Search} label="Parse" variant="primary" disabled={!pasteText.trim()} onClick={parsePaste} />
+              </div>
             )}
-          </div>
-          <p className="text-[10px] text-slate-500 mt-1">Certificates come from Certificate Transparency logs (crt.sh) and are the most recent <em>issued</em> for the host — this may differ from what the server serves right now. Requires the proxy (crt.sh sends no CORS headers).</p>
-          {certList && certList.length > 0 && (
-            <div className="mt-2 border border-slate-800 rounded bg-slate-950 max-h-40 overflow-auto text-[11px] font-mono">
-              {certList.map((c) => (
-                <button key={c.id} onClick={() => loadById(c.id)} className="w-full text-left px-2 py-1 border-b border-slate-900 last:border-0 hover:bg-slate-800/60">
-                  <span className="text-cyan-400">#{c.id}</span> <span className="text-slate-400">{(c.name_value || '').split('\n')[0]}</span> <span className="text-slate-600">· {String(c.not_before).slice(0, 10)} → {String(c.not_after).slice(0, 10)}</span>
-                </button>
-              ))}
-            </div>
-          )}
-          {certList && certList.length === 0 && <div className="text-xs text-slate-500 mt-2">No certificates found for that host in CT logs.</div>}
-        </div>
-      )}
-
-      {mode === 'file' && (
-        <div className="mb-3">
-          <p className="text-[10px] text-slate-500 mb-1">Every certificate in a PEM bundle or PKCS#7 (.p7b) file is loaded and the chain is verified.</p>
-          <input type="file" accept=".pem,.crt,.cer,.der,.p7b,.p7c,.pb7" onChange={handleFile} className="bg-slate-900 border border-slate-800 rounded p-1 text-gray-200 text-xs" />
-        </div>
-      )}
-
-      {mode === 'paste' && (
-        <div className="mb-3">
-          <textarea value={pasteText} onChange={(e) => setPasteText(e.target.value)} rows={6} spellCheck={false} placeholder="-----BEGIN CERTIFICATE-----&#10;…&#10;-----END CERTIFICATE-----" className="w-full bg-slate-900 border border-slate-800 rounded p-2 text-[11px] font-mono resize-y" />
-          <button onClick={parsePaste} className="mt-1 px-3 py-1.5 bg-cyan-900/50 border border-cyan-800 text-cyan-200 rounded text-sm hover:bg-cyan-900/70 inline-flex items-center gap-1"><ClipboardPaste size={14} /> Parse</button>
-        </div>
-      )}
-
-      {bundle && <ChainPanel bundle={bundle} selected={result?.der} onSelect={(info) => { setResult(info); setError(''); }} />}
-
-      {error && <p className="text-red-400 text-xs font-mono mb-2">Error: {error}</p>}
-
-      {result && (
-        <div className="font-mono text-xs">
-          <div className="mb-2 flex items-center gap-2 font-sans">
-            {result.parsed.expired || result.parsed.notYetValid
-              ? <span className="inline-flex items-center gap-1 text-red-400"><ShieldAlert size={15} /> {result.parsed.expired ? 'Expired' : 'Not yet valid'}</span>
-              : <span className="inline-flex items-center gap-1 text-green-400"><ShieldCheck size={15} /> Valid{result.parsed.daysUntilExpiry <= 30 ? ` — expires in ${result.parsed.daysUntilExpiry} day(s)` : ''}</span>}
-          </div>
-          <div className="mb-2 font-sans flex flex-wrap items-center gap-2">
-            <input value={expectHost} onChange={(e) => setExpectHost(e.target.value)} placeholder="check hostname or IP against this certificate" className="flex-1 min-w-[14rem] max-w-md bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs font-mono" />
-            {hostCheck && (
-              <span className={`text-xs ${hostCheck.match ? 'text-green-400' : 'text-red-400'}`}>
-                {hostCheck.match ? `Match: ${hostCheck.matchedName} (${hostCheck.via})` : `No match: ${hostCheck.reason}`}
-              </span>
+            {mode === 'file' && (
+              <div className="flex flex-wrap items-center gap-3 rounded-md border border-dashed border-slate-700 p-3">
+                <ToolbarButton icon={FolderOpen} label="Open file" variant="primary" onClick={() => fileRef.current?.click()} />
+                <span className="text-slate-300">or drop it anywhere on this tool. PEM bundle, DER, PKCS#7 (.p7b) or certificate request (.csr), up to 5 MB.</span>
+                <input ref={fileRef} type="file" accept=".pem,.crt,.cer,.der,.p7b,.p7c,.pb7,.csr,.req" aria-label="Certificate file" className="sr-only" onChange={(e) => { openFile(e.target.files?.[0]); e.target.value = ''; }} />
+              </div>
             )}
+            {mode === 'url' && (
+              <div>
+                <ProxyConfig onLogMessage={log} backend="tls-inspector" />
+                <div className="flex flex-wrap gap-2">
+                  <input value={host} onChange={(e) => setHost(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !busy && lookup()} aria-label="Host name" placeholder="example.com" className={`${FIELD} flex-1 basis-48`} />
+                  <ToolbarButton icon={busy ? RefreshCw : Search} label="Fetch certs" variant="primary" disabled={!!busy || !host.trim()} onClick={lookup} />
+                  {isBackendConfigured('tls-inspector') && <ToolbarButton icon={ShieldCheck} label="Live cert" title="Fetch the certificate the server serves right now, via the TLS backend" disabled={!!busy || !host.trim()} onClick={liveLookup} />}
+                </div>
+                <p className="mt-1 text-slate-300">Certificates come from Certificate Transparency logs (crt.sh) and are the most recent <em>issued</em> for the host, which may differ from what the server serves now. Needs the proxy: crt.sh sends no CORS headers.</p>
+                {certList && (certList.list.length ? (
+                  <div className="mt-2 max-h-36 overflow-auto rounded-md border border-slate-800 bg-slate-950">
+                    {certList.list.map((c) => (
+                      <button key={c.id} type="button" onClick={() => loadById(c.id, certList.host)} className="flex w-full flex-wrap gap-x-3 border-b border-slate-800/70 px-2 py-1 text-left hover:bg-slate-800/60">
+                        <span className="text-sky-300">#{c.id}</span>
+                        <span className="min-w-0 break-all text-slate-100">{(c.name_value || '').split('\n')[0]}</span>
+                        <span className="text-slate-300">{String(c.not_before).slice(0, 10)} to {String(c.not_after).slice(0, 10)}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : <p className="mt-2 text-slate-300">No certificates found for that host in CT logs.</p>)}
+              </div>
+            )}
+          </section>
+        )}
+
+        {!loaded && (
+          <EmptyState
+            icon={ShieldCheck}
+            title="No certificate loaded"
+            body="Paste PEM text, open a .pem, .der, .p7b or .csr file, or look a host up in the Certificate Transparency logs. Load a whole chain to have each signature checked."
+            action={<ToolbarButton icon={FlaskConical} label="Load example" onClick={() => loadExample(SAMPLE_CHAIN_PEM, SAMPLE_HOSTNAME, 'the example chain')} />}
+          />
+        )}
+
+        {loaded?.chainInfo && <ChainStrip items={loaded.items} chainInfo={loaded.chainInfo} selected={selected} onSelect={setSelected} />}
+
+        {loaded && (
+          <div className="flex shrink-0 flex-col @md:min-h-[26rem] @md:flex-1">
+            <SplitPane
+              initial={0.4}
+              min={260}
+              left={<Summary item={item} hostname={expectHost} onHostname={setExpectHost} checkName={role === 'leaf' || role === 'request'} />}
+              right={(
+                <div className="flex min-h-[22rem] flex-1 flex-col overflow-hidden rounded-md border border-slate-800 bg-slate-950/70 @md:min-h-0">
+                  <div role="tablist" aria-label="Certificate views" className="flex shrink-0 flex-wrap border-b border-slate-800 bg-slate-900">
+                    {TABS.map(([id, label]) => (
+                      <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`border-b-2 px-3 py-1.5 font-bold uppercase tracking-wide ${tab === id ? 'border-sky-400 text-sky-300' : 'border-transparent text-slate-300 hover:text-slate-50'}`}>
+                        {label}
+                        {id === 'findings' && <span className={`ml-1.5 rounded-full border px-1.5 text-[11px] ${issues ? 'border-rose-500/50 text-rose-300' : 'border-emerald-500/50 text-emerald-300'}`}>{issues}</span>}
+                      </button>
+                    ))}
+                  </div>
+                  {tab === 'details' && <FieldTree key={item.fps.sha256} tree={tree} der={item.der} />}
+                  {tab === 'findings' && <Findings findings={findings} />}
+                  {tab === 'report' && <TextView text={report()} label="report" />}
+                  {tab === 'pem' && <TextView text={pemFromDer(item.der, pemLabel)} label="PEM" />}
+                </div>
+              )}
+            />
           </div>
-          <CertDetails {...result} />
-        </div>
-      )}
+        )}
+      </ProductShell>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { md4Hex } from './md4.js';
+import { estimateStrength, STRENGTH_LABELS } from './pwnedStrength.js';
 // Pure helpers for the breach-exposure checker (email + catalog tabs).
 // These services only report WHICH breaches an address appears in, never the data.
 
@@ -164,21 +165,39 @@ export function parseRangeBody(txt) {
   return map;
 }
 
+export const rangeUrl = (prefix, mode) => `https://api.pwnedpasswords.com/range/${prefix}${mode === 'ntlm' ? '?mode=ntlm' : ''}`;
+
+/** A real range response is nothing but "SUFFIX:COUNT" lines. Anything else (a proxy's HTML page, say) must not read as "not found". */
+export const isRangeBody = (txt, mode) => new RegExp(`^\\s*[0-9A-F]{${mode === 'ntlm' ? 27 : 35}}:\\d+`, 'i').test(String(txt));
+
+/** Stop a run after this many range requests in a row have failed. */
+export const MAX_FAILURES_IN_A_ROW = 3;
+
 /** Builds fetchRange(prefix, mode, signal) -> text on top of a fetch-like function. Always sends Add-Padding. */
 export function makeRangeFetcher(fetchImpl) {
   return async (prefix, mode, signal) => {
-    const url = `https://api.pwnedpasswords.com/range/${prefix}${mode === 'ntlm' ? '?mode=ntlm' : ''}`;
-    const resp = await fetchImpl(url, { headers: { 'Add-Padding': 'true' }, signal });
+    let resp;
+    try {
+      resp = await fetchImpl(rangeUrl(prefix, mode), { headers: { 'Add-Padding': 'true' }, signal });
+    } catch (e) {
+      if (e?.name !== 'TypeError') throw e;
+      throw new Error('Could not reach Pwned Passwords (offline, blocked by the browser, or the proxy is down).');
+    }
     if (!resp.ok) throw new Error(statusMessage('Pwned Passwords', resp.status));
-    return resp.text();
+    const body = await resp.text();
+    if (!isRangeBody(body, mode)) throw new Error('Pwned Passwords sent an unexpected response (not a hash range). Check the proxy setting.');
+    return body;
   };
 }
 
 /**
  * Check entries against the range API. entry = { site?, username?, password? | hash? }.
  * One request per distinct 5-char prefix (per-run cache), sequential, abortable.
- * Results never contain the plaintext: { index, site, username, masked, count, error?, reuse }.
- * `reuse` is how many entries in this run share the same password/hash.
+ * Results never contain the plaintext:
+ * { index, site, username, masked, prefix, returned, decoys, strength, count, error?, reuse }.
+ * `reuse` is how many entries in this run share the same password/hash; `returned` / `decoys` are
+ * the suffix and padding-row totals of that prefix's response. `sent` lists every prefix requested.
+ * After MAX_FAILURES_IN_A_ROW failed requests the run ends and `stopped` holds the last error.
  */
 export async function checkEntries(entries, { mode = 'sha1', fetchRange, signal, onProgress, cache = new Map() } = {}) {
   const hashes = [];
@@ -191,8 +210,11 @@ export async function checkEntries(entries, { mode = 'sha1', fetchRange, signal,
 
   const failed = new Map(); // prefix -> error message, so one outage is not retried per row
   const results = [];
+  const sent = [];
   let requests = 0;
   let cancelled = false;
+  let stopped = '';
+  let failures = 0;
   for (let i = 0; i < entries.length; i++) {
     if (signal?.aborted) { cancelled = true; break; }
     const e = entries[i];
@@ -206,27 +228,37 @@ export async function checkEntries(entries, { mode = 'sha1', fetchRange, signal,
       masked: e.hash ? `${hash.slice(0, 5)}…` : maskPassword(e.password ?? ''),
       count: 0,
       reuse: reuseCount.get(hash) || 1,
+      prefix,
+      returned: 0,
+      decoys: 0,
+      strength: e.hash ? null : estimateStrength(e.password ?? '').score,
     };
     try {
       if (failed.has(prefix)) throw new Error(failed.get(prefix));
       let table = cache.get(prefix);
       if (!table) {
+        sent.push(prefix);
         table = parseRangeBody(await fetchRange(prefix, mode, signal));
         requests++;
+        failures = 0;
         cache.set(prefix, table);
       }
       row.count = table.get(suffix) || 0;
+      row.returned = table.size;
+      for (const n of table.values()) if (n === 0) row.decoys++;
     } catch (err) {
       if (signal?.aborted || err?.name === 'AbortError') { cancelled = true; break; }
       const msg = err?.message || String(err);
+      if (!failed.has(prefix)) failures++;
       failed.set(prefix, msg);
       row.count = -1;
       row.error = msg;
     }
     results.push(row);
     onProgress?.({ done: results.length, total: entries.length, requests, row });
+    if (failures >= MAX_FAILURES_IN_A_ROW) { stopped = row.error; break; }
   }
-  return { results, requests, cancelled };
+  return { results, requests, cancelled, sent, stopped };
 }
 
 // ---- password-manager CSV import ----
@@ -304,12 +336,13 @@ const csvCell = (v) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-/** CSV of masked results: never the password. */
+/** CSV of results. No password, hash, prefix or masked form: rows are named by position, site and username. */
 export function resultsToCsv(results) {
-  const lines = [['site', 'username', 'password_masked', 'breach_count', 'status', 'reused_in_entries'].join(',')];
-  for (const r of results) {
+  const lines = [['entry', 'site', 'username', 'breach_count', 'status', 'reused_in_entries', 'strength'].join(',')];
+  for (const [i, r] of results.entries()) {
     const status = r.count < 0 ? 'error' : r.count > 0 ? 'compromised' : 'not found';
-    lines.push([r.site, r.username, r.masked, r.count < 0 ? '' : r.count, status, r.reuse > 1 ? r.reuse : ''].map(csvCell).join(','));
+    const strength = r.strength == null ? '' : STRENGTH_LABELS[r.strength];
+    lines.push([(r.index ?? i) + 1, r.site, r.username, r.count < 0 ? '' : r.count, status, r.reuse > 1 ? r.reuse : '', strength].map(csvCell).join(','));
   }
   return `${lines.join('\n')}\n`;
 }

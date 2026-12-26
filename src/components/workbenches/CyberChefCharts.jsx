@@ -90,10 +90,10 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
 
   if (!bytes || bytes.length === 0) {
     return (
-      <div className="py-16 text-center text-slate-500 bg-[#12141a] rounded-xl border border-[#282d3a] p-6 space-y-2">
-        <Activity className="w-8 h-8 mx-auto text-slate-600 animate-pulse" />
+      <div className="py-16 text-center text-slate-400 bg-slate-950 rounded-xl border border-slate-800 p-6 space-y-2">
+        <Activity className="w-8 h-8 mx-auto text-slate-400 animate-pulse" />
         <p className="text-xs font-mono">No output bytes available to analyze.</p>
-        <p className="text-[11px] text-slate-600">Bake a recipe or stream hardware telemetry to inspect entropy and frequency charts.</p>
+        <p className="text-xs text-slate-400">Bake a recipe or stream hardware telemetry to inspect entropy and frequency charts.</p>
       </div>
     );
   }
@@ -102,17 +102,17 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
     <div className="space-y-4">
       {/* Analytics Summary Header Cards */}
       <div className="grid grid-cols-2 @sm:grid-cols-4 gap-2 text-xs">
-        <div className="bg-[#12141a] border border-[#282d3a] rounded-xl p-2.5">
-          <span className="text-[10px] text-slate-500 uppercase block font-mono">Mean Shannon Entropy</span>
+        <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+          <span className="text-xs text-slate-400 uppercase block font-mono">Mean Shannon Entropy</span>
           <div className="flex items-center gap-2 mt-0.5">
             <span className={`text-base font-bold font-mono ${
               summary.meanEntropy > 7.2 ? 'text-purple-400' : summary.meanEntropy > 5.0 ? 'text-amber-400' : 'text-emerald-400'
             }`}>
               {summary.meanEntropy.toFixed(2)}
             </span>
-            <span className="text-[10px] text-slate-500 font-mono">/ 8.0</span>
+            <span className="text-xs text-slate-400 font-mono">/ 8.0</span>
           </div>
-          <span className="text-[10px] text-slate-400 block mt-0.5 truncate">
+          <span className="text-xs text-slate-400 block mt-0.5 truncate">
             {summary.meanEntropy > 7.2
               ? 'Encrypted / Compressed'
               : summary.meanEntropy > 5.0
@@ -121,48 +121,48 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
           </span>
         </div>
 
-        <div className="bg-[#12141a] border border-[#282d3a] rounded-xl p-2.5">
-          <span className="text-[10px] text-slate-500 uppercase block font-mono">Payload Size</span>
+        <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+          <span className="text-xs text-slate-400 uppercase block font-mono">Payload Size</span>
           <span className="text-base font-bold font-mono text-cyan-300 block mt-0.5">
             {summary.totalBytes.toLocaleString()} <span className="text-xs font-normal text-slate-400">bytes</span>
           </span>
-          <span className="text-[10px] text-slate-500 font-mono block mt-0.5">
+          <span className="text-xs text-slate-400 font-mono block mt-0.5">
             {rollingEntropy.length} block{rollingEntropy.length !== 1 ? 's' : ''} ({blockSize}B)
           </span>
         </div>
 
-        <div className="bg-[#12141a] border border-[#282d3a] rounded-xl p-2.5">
-          <span className="text-[10px] text-slate-500 uppercase block font-mono">Printable ASCII</span>
+        <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+          <span className="text-xs text-slate-400 uppercase block font-mono">Printable ASCII</span>
           <span className="text-base font-bold font-mono text-emerald-400 block mt-0.5">
             {(summary.printableRatio * 100).toFixed(1)}%
           </span>
-          <span className="text-[10px] text-slate-500 font-mono block mt-0.5">
+          <span className="text-xs text-slate-400 font-mono block mt-0.5">
             Nulls: {(summary.nullRatio * 100).toFixed(1)}%
           </span>
         </div>
 
-        <div className="bg-[#12141a] border border-[#282d3a] rounded-xl p-2.5">
-          <span className="text-[10px] text-slate-500 uppercase block font-mono">Min / Max Entropy</span>
+        <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+          <span className="text-xs text-slate-400 uppercase block font-mono">Min / Max Entropy</span>
           <div className="flex items-center gap-2 mt-0.5 font-mono text-xs text-slate-200">
             <span className="text-cyan-400">{summary.minEntropy.toFixed(2)}</span>
-            <span className="text-slate-500">→</span>
+            <span className="text-slate-400">→</span>
             <span className="text-purple-400">{summary.maxEntropy.toFixed(2)}</span>
           </div>
-          <span className="text-[10px] text-slate-500 font-mono block mt-0.5 truncate">
+          <span className="text-xs text-slate-400 font-mono block mt-0.5 truncate">
             Range: {(summary.maxEntropy - summary.minEntropy).toFixed(2)} bits
           </span>
         </div>
       </div>
 
       {/* Navigation Pills */}
-      <div className="flex items-center justify-between border-b border-[#232733] pb-2 text-xs">
+      <div className="flex items-center justify-between border-b border-slate-800 pb-2 text-xs">
         <div className="flex items-center gap-1.5">
           <button
             onClick={() => setActiveTab('entropy')}
             className={`px-2.5 py-1 rounded-lg text-xs font-mono transition flex items-center gap-1.5 ${
               activeTab === 'entropy'
                 ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold'
-                : 'text-slate-400 hover:text-slate-200 bg-[#12141a]'
+                : 'text-slate-400 hover:text-slate-200 bg-slate-950'
             }`}
             type="button"
           >
@@ -175,7 +175,7 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
             className={`px-2.5 py-1 rounded-lg text-xs font-mono transition flex items-center gap-1.5 ${
               activeTab === 'frequency'
                 ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40 font-bold'
-                : 'text-slate-400 hover:text-slate-200 bg-[#12141a]'
+                : 'text-slate-400 hover:text-slate-200 bg-slate-950'
             }`}
             type="button"
           >
@@ -188,7 +188,7 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
             className={`px-2.5 py-1 rounded-lg text-xs font-mono transition ${
               activeTab === 'both'
                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold'
-                : 'text-slate-400 hover:text-slate-200 bg-[#12141a]'
+                : 'text-slate-400 hover:text-slate-200 bg-slate-950'
             }`}
             type="button"
           >
@@ -197,8 +197,8 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
         </div>
 
         {activeTab !== 'entropy' && (
-          <div className="flex items-center gap-1 text-[10px] font-mono">
-            <span className="text-slate-500 mr-1">Filter:</span>
+          <div className="flex items-center gap-1 text-xs font-mono">
+            <span className="text-slate-400 mr-1">Filter:</span>
             {[
               { id: 'all', label: 'All' },
               { id: 'printable', label: 'ASCII' },
@@ -211,7 +211,7 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
                 className={`px-1.5 py-0.5 rounded transition ${
                   freqFilter === f.id
                     ? 'bg-slate-700 text-slate-100 font-bold'
-                    : 'text-slate-500 hover:text-slate-300'
+                    : 'text-slate-400 hover:text-slate-300'
                 }`}
                 type="button"
               >
@@ -224,20 +224,20 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
 
       {/* Chart 1: Rolling Shannon Entropy Line Chart */}
       {(activeTab === 'entropy' || activeTab === 'both') && (
-        <div className="bg-[#12141a] border border-[#282d3a] rounded-xl p-4 space-y-2">
+        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
           <div className="flex items-center justify-between text-xs">
             <div className="flex items-center gap-2">
-              <span className="font-bold text-slate-200 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+              <span className="font-bold text-slate-200 uppercase tracking-wider text-xs flex items-center gap-1.5">
                 <TrendingUp className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Rolling Shannon Entropy Profile</span>
               </span>
-              <span className="text-[10px] text-slate-500 font-mono">
+              <span className="text-xs text-slate-400 font-mono">
                 (Window: {blockSize} bytes)
               </span>
             </div>
 
             {hoveredBlock && (
-              <div className="text-[11px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
+              <div className="text-xs font-mono px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
                 Offset 0x{hoveredBlock.offset.toString(16).toUpperCase()} (Block {hoveredBlock.index + 1}/{rollingEntropy.length}):{' '}
                 <span className="font-bold">{hoveredBlock.entropy.toFixed(3)}</span> bits/byte
               </div>
@@ -383,20 +383,20 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
 
       {/* Chart 2: 256-Bin Byte Frequency Histogram */}
       {(activeTab === 'frequency' || activeTab === 'both') && (
-        <div className="bg-[#12141a] border border-[#282d3a] rounded-xl p-4 space-y-3">
+        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between text-xs">
             <div className="flex items-center gap-2">
-              <span className="font-bold text-slate-200 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+              <span className="font-bold text-slate-200 uppercase tracking-wider text-xs flex items-center gap-1.5">
                 <BarChart2 className="w-3.5 h-3.5 text-purple-400" />
                 <span>Byte Frequency Distribution (0x00 - 0xFF)</span>
               </span>
-              <span className="text-[10px] text-slate-500 font-mono">
+              <span className="text-xs text-slate-400 font-mono">
                 {filteredFrequencies.length} bins shown
               </span>
             </div>
 
             {hoveredByte && (
-              <div className="text-[11px] font-mono px-2 py-0.5 rounded bg-purple-500/10 border border-purple-500/30 text-purple-300">
+              <div className="text-xs font-mono px-2 py-0.5 rounded bg-purple-500/10 border border-purple-500/30 text-purple-300">
                 Byte 0x{hoveredByte.hex} ({hoveredByte.byte}, '{hoveredByte.char}'):{' '}
                 <span className="font-bold">{hoveredByte.count.toLocaleString()}</span> ({hoveredByte.percent}%)
               </div>
@@ -404,7 +404,7 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
           </div>
 
           {/* Bar Chart Container */}
-          <div className="h-44 flex items-end gap-[1px] bg-[#0c0e13] p-2 rounded-lg border border-[#1e222d] overflow-x-auto scrollbar-none relative">
+          <div className="h-44 flex items-end gap-[1px] bg-slate-950 p-2 rounded-lg border border-slate-800 overflow-x-auto scrollbar-none relative">
             {filteredFrequencies.map((f) => {
               const heightPercent = maxFreq > 0 ? (f.count / maxFreq) * 100 : 0;
               let barColor = 'bg-slate-600';
@@ -430,7 +430,7 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
           </div>
 
           {/* Legend and Axis markers */}
-          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 flex-wrap gap-2 pt-1 border-t border-[#1e222d]">
+          <div className="flex items-center justify-between text-xs font-mono text-slate-400 flex-wrap gap-2 pt-1 border-t border-slate-800">
             <div className="flex items-center gap-3">
               <span className="flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-blue-500" />
@@ -450,7 +450,7 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
               </span>
             </div>
 
-            <div className="text-slate-500">
+            <div className="text-slate-400">
               Max Frequency: {maxFreq.toLocaleString()} hits
             </div>
           </div>
@@ -459,18 +459,18 @@ export default function CyberChefCharts({ data, blockSize = 256 }) {
 
       {/* Top Occurrences Chips */}
       {summary.topBytes.length > 0 && (
-        <div className="flex items-center gap-2 flex-wrap text-xs bg-[#12141a] p-2.5 rounded-xl border border-[#282d3a]">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider font-mono mr-1">
+        <div className="flex items-center gap-2 flex-wrap text-xs bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+          <span className="text-xs font-bold text-slate-400 uppercase tracking-wider font-mono mr-1">
             Top Bytes:
           </span>
           {summary.topBytes.map((b) => (
             <span
               key={b.byte}
-              className="px-2 py-0.5 rounded-lg bg-[#1a1e27] border border-[#2d3342] text-[11px] font-mono text-slate-300 flex items-center gap-1.5"
+              className="px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono text-slate-300 flex items-center gap-1.5"
             >
               <span className="font-bold text-cyan-400">0x{b.hex}</span>
               <span className="text-slate-400">('{b.char}')</span>
-              <span className="text-slate-500 text-[10px]">{b.count}x ({b.percent}%)</span>
+              <span className="text-slate-400 text-xs">{b.count}x ({b.percent}%)</span>
             </span>
           ))}
         </div>

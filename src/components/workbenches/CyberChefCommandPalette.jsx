@@ -250,12 +250,12 @@ export default function CyberChefCommandPalette({
           {query && (
             <button
               onClick={() => setQuery('')}
-              className="p-1 text-slate-500 hover:text-slate-300 rounded"
+              className="p-1 text-slate-400 hover:text-slate-300 rounded"
             >
               <X className="w-4 h-4" />
             </button>
           )}
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+          <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
             ESC to close
           </span>
         </div>
@@ -263,7 +263,7 @@ export default function CyberChefCommandPalette({
         {/* Results List */}
         <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-1 divide-y divide-slate-800/40">
           {filteredItems.length === 0 ? (
-            <div className="text-center py-12 text-slate-500 text-sm">
+            <div className="text-center py-12 text-slate-400 text-sm">
               No matching commands or operations found for "{query}".
             </div>
           ) : (
@@ -290,12 +290,12 @@ export default function CyberChefCommandPalette({
                         <span className="font-medium text-xs @sm:text-sm truncate text-slate-100">
                           {item.name}
                         </span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-400 border border-slate-700/60 shrink-0">
+                        <span className="text-xs font-mono px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-400 border border-slate-700/60 shrink-0">
                           {item.category}
                         </span>
                       </div>
                       {item.description && (
-                        <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                        <p className="text-xs text-slate-400 truncate mt-0.5">
                           {item.description}
                         </p>
                       )}
@@ -304,12 +304,12 @@ export default function CyberChefCommandPalette({
 
                   <div className="flex items-center gap-2 shrink-0">
                     {item.shortcut && (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-cyan-800/50">
+                      <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-cyan-800/50">
                         {item.shortcut}
                       </span>
                     )}
                     {isSelected && (
-                      <span className="text-[10px] font-mono text-cyan-400 hidden @sm:inline">
+                      <span className="text-xs font-mono text-cyan-400 hidden @sm:inline">
                         ↵ Run
                       </span>
                     )}
@@ -321,7 +321,7 @@ export default function CyberChefCommandPalette({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between text-[11px] text-slate-500 font-mono">
+        <div className="px-4 py-2 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between text-xs text-slate-400 font-mono">
           <div className="flex items-center gap-3">
             <span><strong className="text-slate-400">↑↓</strong> Navigate</span>
             <span><strong className="text-slate-400">↵</strong> Select</span>

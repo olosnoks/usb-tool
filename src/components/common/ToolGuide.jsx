@@ -405,17 +405,19 @@ export const TOOL_GUIDES = {
     shortcuts: 'Silicon hardware introspection'
   },
   setup: {
-    title: 'Linux Permissions & Bridge Drivers Setup',
-    shortDesc: 'Troubleshooting guide for Linux dialout groups, udev rules, and USB-to-UART bridge drivers.',
+    title: 'Linux Setup & Drivers',
+    shortDesc: 'Symptom-first troubleshooter, udev rule builder, driver matrix, adapter identification and browser check.',
     steps: [
-      'If you encounter "Permission Denied" on Linux, copy the `sudo usermod -a -G dialout $USER` command.',
-      'Alternatively, apply the universal `udev` rule to grant read/write access without logging out.',
-      'On Windows, download the matching driver for your bridge chip (CH340, CP2102, FTDI, PL2303).',
-      'Review the troubleshooting checklist for capacitor issues and port locks.'
+      'Pick your system at the top (Linux, Windows, macOS, ChromeOS); on Linux pick the distribution family too.',
+      'Under "Troubleshoot", choose the symptom and work down the checklist, copying commands as you go.',
+      'Under "udev rules", choose adapters or type a VID:PID, then "Download rules file" and run the reload command.',
+      'Under "Driver matrix", check whether your chip needs a driver on your system.',
+      'Under "Identify", paste lsusb output or a Windows Hardware Id (or "Load example"); "Browser check" shows which device APIs work.'
     ],
     tips: [
-      'Only one application can open a COM port at a time. Close Arduino IDE or Cura if the port is busy.',
-      'Use Chrome, Edge, or Opera for native Web Serial API support.'
+      'Only one program can open a serial port at a time.',
+      'Keep the udev file name starting with 70-: a later file cannot grant uaccess.',
+      'The serial group is usually dialout, or uucp on Arch.'
     ],
     shortcuts: 'Use Alt+6 for Setup workspace'
   },

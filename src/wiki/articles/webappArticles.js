@@ -967,82 +967,241 @@ The tool searches existing scans only. It never submits a new one.
     id: 'certificate-inspector',
     toolId: 'cert-inspect',
     category: 'webapp',
-    title: 'Certificate Inspector — X.509 viewer with chain, hostname and pin checks',
-    summary: 'Inspect X.509 certificates from a URL (crt.sh), a file or pasted PEM: extensions, weakness hints, chain verification, hostname matching and SPKI pin, with client-side parsing.',
-    tags: ['Certificate', 'X.509', 'TLS', 'SSL', 'PEM', 'DER', 'PKCS7', 'Chain', 'SPKI pin', 'Fingerprint'],
-    readTime: '3 min read',
+    title: 'Certificate Inspector: X.509 chain viewer with findings and export',
+    summary: 'Draw a certificate chain from leaf to root with every signature checked, read each field and extension, check a host name, find weaknesses and export PEM, DER or a text report.',
+    tags: ['Certificate', 'X.509', 'TLS', 'SSL', 'PEM', 'DER', 'PKCS7', 'CSR', 'Chain', 'SPKI pin', 'Fingerprint', 'openssl'],
+    readTime: '5 min read',
     content: `
 # Certificate Inspector
 
-Parse and display X.509 certificates. Parsing, fingerprints and signature checks run in the browser. The tool has three sources, chosen with the buttons **From URL**, **From file** and **Paste PEM**.
+A certificate viewer in the browser: what the certificate dialog of an operating system or browser shows, plus what you would otherwise get from \`openssl x509 -text\`. It draws the chain from leaf to root, checks each signature, decodes every field and extension, and lists what is wrong. Parsing, fingerprints and signature checks all run on your computer.
 
----
+## What you need
+- A current browser. No hardware, driver or install.
+- A certificate: PEM text, a \`.pem\`, \`.crt\`, \`.cer\`, \`.der\`, \`.p7b\` / \`.p7c\` or \`.csr\` file, or just a host name.
+- For **From URL** only: the proxy (see the proxy bar), because crt.sh sends no CORS headers.
 
-### From URL
-Enter a host and press **Fetch certs**. The list comes from Certificate Transparency logs (crt.sh) through the proxy bar: the 25 most recently issued certificates for the host, newest first, and the newest is loaded. This is what was *issued*, which can differ from what the server serves right now. If you run the TLS inspector Docker backend, a **Live cert** button also appears and fetches the certificate the server presents at this moment.
+![The empty tool: input bar on top, one Load example button below](/wiki/shots/cert-inspect-start.png)
 
-### From file and Paste PEM
-Choose a \`.pem\`, \`.crt\`, \`.cer\`, \`.der\`, \`.p7b\`, \`.p7c\` or \`.pb7\` file, or paste PEM text and press **Parse**. A PEM bundle or PKCS#7 file loads **every** certificate it contains.
+## Try it with the example
+1. Press **Load example**. Three made-up certificates under example.com are loaded, the lamp reads **SAMPLE** and a "Simulated data" banner stays visible.
 
-### Chain verification
-For a bundle the tool orders the certificates leaf to root and shows a panel marked "Chain complete and every signature verifies" or "Chain has problems", with each certificate tagged leaf, intermediate or root and \`signature OK\` / \`signature FAILED\` / \`signature unchecked\`, plus per-certificate notes. Certificates that are not part of the leaf's chain are listed separately. Click an entry to inspect it.
+![The example chain: leaf, intermediate and root with a signature check on each link](/wiki/shots/cert-inspect-example.png)
 
-> Signatures are checked with Web Crypto between the certificates you supplied only. No trust store is consulted, so a self-signed root is reported but not trusted, and nothing here says a browser would accept the chain.
+**Weak example** loads one deliberately bad certificate (expired, SHA-1, 1024-bit RSA, no SAN) so you can see the findings.
 
-### Hostname check
-The box "check hostname or IP against this certificate" matches the name against the SANs (wildcards and IP SANs included) and prints \`Match: <name> (<how>)\` or \`No match: <reason>\`.
+![The weak example with the Findings tab listing each problem](/wiki/shots/cert-inspect-weak.png)
 
-### Details shown
-Subject and issuer, self-signed flag, validity dates with an expired / not-yet-valid / days-left status, validity period, version, serial, signature algorithm, public key (type, size or curve), SAN, key usage, extended key usage, basic constraints, key identifiers, CRL / OCSP / CA Issuers URLs, critical extensions, policies, name constraints, TLS feature (must-staple), embedded SCTs, unknown extensions, **weakness hints** (for example short keys or weak signature algorithms), SHA-256 / SHA-1 / SHA-512 fingerprints, the **SPKI pin** (SHA-256, base64) and the DER size. A **PEM** link downloads the selected certificate.
+## Paste a certificate or a chain
+1. Choose **Paste PEM** and paste one or more \`-----BEGIN CERTIFICATE-----\` blocks. Order does not matter. Bare Base64 or hex DER also works.
 
-The parser is a dependency-free DER/ASN.1 reader. It does not check revocation (OCSP/CRL URLs are shown, not queried).
+![PEM text in the input box](/wiki/shots/cert-inspect-paste.png)
+
+2. Press **Parse**. The chain strip and both panes fill in.
+
+To get the chain a server sends, run \`openssl s_client -connect example.com:443 -servername example.com -showcerts\` and paste the output as it is.
+
+## Open a file
+1. Choose **From file**, then **Open file**, or drop the file anywhere on the tool.
+
+![The file source with its Open file button](/wiki/shots/cert-inspect-file.png)
+
+2. Every certificate in a PEM bundle or PKCS#7 file is loaded. If an issuer is missing, the chain shows a dashed **issuer not supplied** box with its name, and certificates that do not belong to the leaf's chain are listed under it.
+
+![A two-certificate file with the intermediate missing](/wiki/shots/cert-inspect-missing.png)
+
+## Read the fields
+1. Click a certificate in the chain to inspect it.
+
+![The intermediate selected in the chain](/wiki/shots/cert-inspect-intermediate.png)
+
+2. In **Details**, open branches with the arrows (or **Expand all**), and filter by name, value or OID. Click a field to see its OID, byte offset, length and raw DER bytes.
+
+![The subjectAltName extension selected, with its OID and bytes below](/wiki/shots/cert-inspect-field.png)
+
+## Check a host name
+1. Type a host name or IP address in the box under the validity bar (the leaf or a request must be selected).
+2. Read the verdict under the box, and the **Findings** tab for the names the certificate does offer. SAN entries decide; the CN is used only when there is no SAN, and a wildcard covers exactly one label.
+
+![A name that the certificate does not cover, reported as a mismatch](/wiki/shots/cert-inspect-hostname.png)
+
+## Check a signing request
+1. Open or paste a \`CERTIFICATE REQUEST\` (PKCS#10) before sending it to a CA.
+2. Check the subject, key and requested names. **Findings** says whether the request's own signature verifies.
+
+![A certificate request with its requested names](/wiki/shots/cert-inspect-csr.png)
+
+## Export
+1. Open the **Report** tab to read the text report: chain verdict, findings, every field, fingerprints and PEM.
+
+![The text report](/wiki/shots/cert-inspect-report.png)
+
+2. Press **Export report** to download it. **PEM** and **DER** save the selected certificate; **Chain PEM** saves all of them, leaf first. Each fingerprint has its own **Copy** button.
+
+## Look a host up (Certificate Transparency)
+1. Choose **From URL**, set the proxy if it is empty, and enter a host.
+
+![The URL source with the proxy bar and host box](/wiki/shots/cert-inspect-url.png)
+
+2. Press **Fetch certs**. The 25 most recently issued certificates are listed and the newest is loaded; click another to switch.
+
+This is what was **issued**, which can differ from what the server serves now. With the TLS inspector Docker backend configured, **Live cert** fetches the certificate the server presents at this moment.
+
+## Panels and controls
+| Where | What it shows |
+|---|---|
+| Status lamp | No certificate, Fetching, In date, Expires in N d, Expired, Not yet valid, Request, SAMPLE or Error (for the leaf) |
+| Chain strip | Leaf, intermediate(s), root; per link: signature OK, FAILED, unchecked or no issuer |
+| Summary | Days left and validity bar, names, key type and size, signature algorithm, serial, SHA-256, SHA-1, SHA-512, MD5 fingerprints and the SPKI pin |
+| Details | The DER structure as a tree with decoded extensions |
+| Findings | Expired or expiring within 30 days, SHA-1 or MD5 signature, RSA under 2048 bits, no SAN, validity over 398 days, name mismatch, missing issuer, bad signature, issuer that is not a CA |
+
+## Limits
+- No trust store is consulted. A complete, correctly signed chain does **not** mean a browser would accept it.
+- Revocation is not checked: OCSP and CRL addresses are shown but never contacted.
+- A browser cannot open a raw TLS connection, so the live certificate needs the backend.
+- PKCS#12 (\`.p12\`, \`.pfx\`) and private keys are not read. PKCS#7 files with BER indefinite lengths must be converted first.
+- Signatures using MD5 or SHA-224, or curves Web Crypto lacks (such as secp256k1), show as unchecked.
+- Files up to 5 MB.
+
+## Troubleshooting
+| Message | Meaning and fix |
+|---|---|
+| Invalid Base64: ... line, column | A character was lost or added while copying. Copy the block again. |
+| Truncated DER / Malformed DER at byte offset N | The file is cut short or is not DER. Download it again. |
+
+![A truncated file reported with the byte position](/wiki/shots/cert-inspect-error.png)
+
+| Message | Meaning and fix |
+|---|---|
+| No certificate found in the PEM | The text holds only other block types, such as a key. |
+| Chain has problems, issuer not supplied | Add the intermediate certificate to the input. |
+| crt.sh did not return JSON | Rate limit or proxy problem. Wait and retry. |
+| Network error on Fetch certs | Set the proxy, or press **Use localhost** and start the bundled proxy. |
 `,
   },
   {
     id: 'pwned-passwords',
     toolId: 'pwned-passwords',
     category: 'webapp',
-    title: 'Pwned Passwords — breach checks for passwords, emails and the breach catalog',
-    summary: 'Check passwords (typed, password-manager CSV or hashes) with k-anonymity, check emails against breach sources, and browse the HIBP breach catalog. Passwords never leave the browser.',
-    tags: ['Pwned', 'HIBP', 'Breach', 'Password', 'k-anonymity', 'NTLM', 'XposedOrNot', 'CSV'],
-    readTime: '3 min read',
+    title: 'Pwned Passwords — check whether your passwords have appeared in breaches',
+    summary: 'A password safety checker: check one password or your own list with k-anonymity, see exactly what is sent, get a strength estimate, check your email addresses and browse known breaches.',
+    tags: ['Pwned', 'HIBP', 'Breach', 'Password', 'k-anonymity', 'NTLM', 'XposedOrNot', 'CSV', 'Strength'],
+    readTime: '7 min read',
     content: `
 # Pwned Passwords
 
-The tool has three tabs: **Passwords**, **Email** and **Breach catalog**.
+This tool stands in for the password checker built into a password manager: it tells you whether a password of yours is in the Have I Been Pwned "Pwned Passwords" breach data, how strong it looks, and what to do about it. It has four tabs: **Check password**, **My password list**, **Email** and **Breach catalog**.
+
+Use it for your own passwords and addresses.
 
 ---
 
-## Passwords tab
+## What you need
+- A current browser. No hardware or driver.
+- Network access to \`api.pwnedpasswords.com\` (passwords), \`api.xposedornot.com\` (email) and \`haveibeenpwned.com\` (catalog). A proxy set in the app's proxy bar is used for these requests when there is one.
+- Optional: your own Have I Been Pwned API key, and the deployed site or dev server, to add that source on the **Email** tab.
 
-### Privacy model
-Each password is hashed **in the browser** (SHA-1, or NTLM in NTLM mode). Only the first 5 hex characters of the hash are sent to the HaveIBeenPwned range API, which returns every suffix with that prefix; the match is made locally. The password and full hash never leave the page. The \`Add-Padding\` header hides how many matches a prefix had. Requests go through the proxy bar when one is set, otherwise directly. Passwords are never logged: logs and tables show a masked form such as \`p•••(12)\` (first character and length).
+## What is sent
+The password is turned into a SHA-1 hash in the page. Only the **first 5 hex characters** of that hash are sent. The service answers with every hash ending that shares them (several hundred), and the match is made on your machine. The request also asks for padding (\`Add-Padding: true\`): decoy rows with a count of 0 that hide how many real matches a prefix has.
 
-### Sources
-Choose the source with the buttons **Type or paste**, **Password manager CSV** and **Hashes**.
-
-- **Type or paste:** one password per line, with an optional **Trim whitespace** box. Results can be revealed per row with **show** / **hide**.
-- **Password manager CSV:** **Choose password export (.csv)** reads a Bitwarden, 1Password, Chrome or Firefox export (up to 5,000 entries). The report shows site and username, never the password, and flags entries that share a password (\`reused ×N\`). The file stays in this tab, passwords are hashed locally and dropped from memory when the run ends. Delete the export file afterwards.
-- **Hashes:** one 40-digit SHA-1 (or 32-digit NTLM) hash per line; invalid lines are skipped.
-
-### Hash type and NTLM
-The **Hash** selector offers **SHA-1 (standard)** and **NTLM (HIBP NTLM range)**. NTLM mode uses the same k-anonymity range API with \`?mode=ntlm\`; it only reports how often a hash appears in breaches and cannot recover a password.
-
-### Running
-**Check Passwords** (or **Check Hashes**) sends one request per distinct 5-character prefix (a per-run cache avoids repeats), sequentially. Progress shows entries checked and requests made; **Cancel** stops the run and keeps the rows already checked. The summary reports checked / compromised counts and reuse. A red count means the password appears in known breaches and should not be used. **Export masked report (CSV)** saves site, username, masked password, count and status (never the password).
+The password is not written to the Session Log, browser storage or any export. The log records outcomes only, such as "single check: not found" or "Entry 3: 12 breaches".
 
 ---
 
-## Email tab
-Up to 20 addresses (one per line, validated). **XposedOrNot** is queried by default with no key. Tick **Also query Have I Been Pwned** and save your own HIBP key to add HIBP; the box is disabled with an explanation when the site's \`/api/hibp\` relay is not reachable (it needs the deployed site or the dev server). The key is stored only in this browser and forwarded through the relay in the \`hibp-api-key\` header; the email address is not logged. Results list breach name, domain, date, data classes and verified status, or "No known breaches". Logs show masked addresses (\`j•••@example.com\`). Rate limits are reported, and HIBP calls are paced.
+## Check one password
 
-## Breach catalog tab
-**Load catalog** fetches the public HIBP breach list (no key). Search by name or domain; results are newest first, 50 at a time with **Show more**.
+1. Open the tool. The field is empty and masked, and the lamp reads **Ready**.
+
+![The empty checker](/wiki/shots/pwned-passwords-start.png)
+
+2. Type or paste a password. The **Strength** panel updates as you type, using local rules only.
+
+![Strength estimate while typing](/wiki/shots/pwned-passwords-typed.png)
+
+3. To check your typing, press the eye button to show the password, and again to hide it.
+
+![Password shown](/wiki/shots/pwned-passwords-revealed.png)
+
+4. Press **Check** (or Enter). Read the verdict: green **Not found**, amber when it was seen fewer than 100 times, red when it was seen 100 times or more. **What was sent** shows the 5-character prefix, the number of suffixes returned and whether padding rows came back. The screenshot shows **Load example**, a made-up password and a made-up response marked SAMPLE, so nothing was sent.
+
+![Verdict and what was sent, example data](/wiki/shots/pwned-passwords-result.png)
+
+5. Press **Suggest a password** for a random 20-character replacement made in your browser, then **Copy**. Save it in your password manager: the tool does not keep it.
+
+![A suggested password](/wiki/shots/pwned-passwords-suggest.png)
 
 ---
 
-### Scope
-Only breach **membership** is reported, never leaked records. Names, phone numbers, street addresses and usernames are not supported because no reputable breach-notification API accepts them.
+## Audit your own list
+
+1. Open **My password list**. Pick **Type or paste**, **Password manager CSV** or **Hashes**.
+
+![The list tab](/wiki/shots/pwned-passwords-list-start.png)
+
+2. For a typed list, enter one password per line. **Trim whitespace** removes stray spaces, for example after pasting from a spreadsheet. The text box is not masked.
+
+![A typed list](/wiki/shots/pwned-passwords-list-typed.png)
+
+3. For an export, press **Choose password export (.csv)** and select a Bitwarden, 1Password, Chrome or Firefox file (up to 5,000 entries). The line under the box says how many entries were read.
+
+![A CSV export loaded](/wiki/shots/pwned-passwords-list-csv.png)
+
+4. Press **Check Passwords**. One request is made per distinct prefix; **Cancel** stops the run and keeps the rows already checked. The report shows site, username, breach count, strength, reuse and the prefix used. **Load example** (shown here) fills it with invented accounts.
+
+![The report, example data](/wiki/shots/pwned-passwords-list-report.png)
+
+5. Press **Exposed**, **Reused**, **Weak** or **Errors** to filter, and tick **Worst first** to put the most-seen passwords on top. Change those on the listed sites, then **Export report (CSV)** if you want a checklist. The export holds row number, site, username, count, status, reuse and strength, and no part of any password.
+
+![Exposed entries, worst first](/wiki/shots/pwned-passwords-list-exposed.png)
+
+**Hashes** takes one 40-digit SHA-1 (or 32-digit NTLM) hash per line. **NTLM (HIBP NTLM range)** in the **Hash** selector queries the NTLM range for Windows account passwords. It reports counts only.
+
+---
+
+## Check your email addresses
+
+1. Open **Email** and enter up to 20 of your addresses, one per line.
+
+![The email tab](/wiki/shots/pwned-passwords-email-start.png)
+
+2. Press **Check Emails**. Unlike passwords, addresses are sent as typed to XposedOrNot, and to Have I Been Pwned too if you tick that box and save your key (stored in this browser). The screenshot shows **Load example** data.
+
+![Breaches per address, example data](/wiki/shots/pwned-passwords-email-result.png)
+
+## Browse known breaches
+
+1. Open **Breach catalog**.
+
+![The catalog before loading](/wiki/shots/pwned-passwords-catalog-start.png)
+
+2. Press **Load catalog**, search by name or domain, and click a row to read which data was exposed. Newest breaches come first, 50 at a time with **Show more**. The screenshot shows invented example entries.
+
+![Catalog with a breach selected, example data](/wiki/shots/pwned-passwords-catalog.png)
+
+---
+
+## Panels and controls
+- **Verdict**: the result of the last single check. Editing the field clears it.
+- **What was sent**: prefix, what stays on your machine, suffixes returned, padding, and the request address.
+- **Strength**: a rough estimate from length, character mix, common words, repeats, keyboard runs and years.
+- **Status lamp**: Ready, Checking, Not found, Found in breaches, Check failed, or SAMPLE.
+
+## Limits
+- **Not found** means not in this breach data. It does not mean the password is strong or secret.
+- The strength figure is a rule of thumb, not a measure of how long guessing would take.
+- The browser cannot protect what you type from extensions, malware or someone watching the screen.
+- A proxy, if you set one, sees the prefix (or, on the Email tab, the address).
+- Only breach membership is reported, never leaked records. Names, phone numbers and usernames cannot be looked up.
+- Switching tabs clears that tab's input and results.
+
+## Troubleshooting
+- **Could not reach Pwned Passwords**: check your connection, content blockers and the proxy bar.
+- **Unexpected response (not a hash range)**: something in between answered instead of the service, often a proxy or a sign-in page. It is reported as a failed check, never as "not found".
+- **Run stopped after repeated failures**: three requests in a row failed. Fix the connection and run again.
+- **Rate limit (HTTP 429)**: wait a minute and retry with fewer entries.
+- **No password column found**: export again in CSV format from your password manager.
+- **Have I Been Pwned box greyed out**: the \`/api/hibp\` relay is only available on the deployed site or the dev server.
 `,
   },
   {

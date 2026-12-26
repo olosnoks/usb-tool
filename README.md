@@ -87,7 +87,7 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Wi-Fi Monitor (Alfa / Panda PAU09) | Passive Wi-Fi survey (Alfa RTL8812AU / Panda PAU09): network table, channel and signal charts, beacon decode, CSV/JSON/WiGLE export |
 | WPA PMKID Cracker | Offline WPA/WPA2 PMKID dictionary attack |
 | GPS & Wardrive Suite | GNSS receiver console and wardrive logger: fix, sky plot, map, NMEA/UBX, WiGLE, GPX and KML |
-| Warhog CYD & Piglet Suite | Warhog CYD (ESP32-2432S028R) and Piglet ESP32-C5/S3 wardriver deck |
+| Warhog CYD & Piglet Suite | Companion app for Warhog CYD (Freenove ESP32-S3) and Piglet boards: flash, configure, browse the SD card, map and merge WiGLE logs |
 | Demo Wardrive Generator | Synthetic wardrive datasets and map art (SVG, CSV, KML, GeoJSON), clearly labelled as generated |
 | PortaPack Mayhem SDR | HackRF SDR receiver and scanner with FREQMAN, IQ capture, ADS-B, PortaPack mirror and flasher |
 | Proxmark3 / PM5 Suite | 13.56 MHz and 125 kHz RFID cloner, raw NG framing, WebFlash |
@@ -113,23 +113,23 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 
 | Tool | Description |
 |---|---|
-| Hash & HMAC Calculator | MD5 / SHA-1 / SHA-256/384/512 and HMAC for text and files via Web Crypto, offline |
+| Hash & HMAC Calculator | File checksum verifier: MD5, SHA-1/2/3, CRC-32 and more, HMAC, SHA256SUMS check and export (fully offline) |
 | Hash Cracker | Dictionary, rule-based and mask attacks; MD5/SHA/NTLM/MySQL/salted modes; multi-hash potfile; optional WebGPU for MD5 masks |
 | Pwned Passwords | Check passwords (k-anonymity) and emails for known breaches; search the breach catalog |
-| JWT Inspector | Decode JWT header and claims; verify HS/RS/ES/PS signatures with Web Crypto, offline |
-| Certificate Inspector | Inspect X.509 certificates from a URL (crt.sh), file or pasted PEM |
-| CyberChef Workbench | 200+ crypto, encoding, compression and parsing operations |
+| JWT Inspector | Decode JWTs, check claims and risky settings, verify HS/RS/PS/ES/EdDSA signatures with your own key (offline) |
+| Certificate Inspector | X.509 viewer: chain from PEM/DER/P7B/CSR or crt.sh, signature and hostname checks, findings, PEM/DER/report export |
+| CyberChef Workbench | Recipe-based data transformer: 160+ encoding, crypto, compression and parsing operations |
 | Regex Tester | Live match highlighting, capture groups and replace preview, offline |
-| DB Browser (SQLite) | SQLite studio (browse, edit, query, import/export, combine) plus DB/REST endpoints (PostgREST, CouchDB, Elasticsearch, Datasette) |
+| DB Browser (SQLite) | SQLite studio: browse, edit, query, import/export, combine, replay -wal files and find deleted rows, plus DB/REST endpoints |
 
 ### Reference & Setup
 
 | Tool | Description |
 |---|---|
-| Linux Setup & Drivers | udev rules and USB-UART drivers |
-| Pinouts Reference | ESP32 and USB wiring diagrams |
+| Linux Setup & Drivers | Troubleshooter, udev rule builder, driver matrix and browser check |
+| Pinouts Reference | Pin diagrams, connectors and wiring recipes |
 | Knowledge Base Wiki | Standalone documentation and firmware manual |
-| Session Log & Report | Devices, actions and errors from the current session; export as Markdown or JSON |
+| Session Log & Report | Timeline of devices, actions and errors, with notes and a Markdown / HTML / JSON report |
 
 ## Browser requirements
 

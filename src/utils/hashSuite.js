@@ -94,8 +94,34 @@ function keccakF(hi, lo) {
   }
 }
 
-export function sha3Bytes(msg, bits) {
-  const data = asBytes(msg);
+/** Collect input into fixed blocks and hand each full one to `block(buf, off)`. */
+function blockBuffer(size, block) {
+  const buf = new Uint8Array(size);
+  let used = 0;
+  let total = 0;
+  return {
+    update(chunk) {
+      const d = asBytes(chunk);
+      total += d.length;
+      let off = 0;
+      if (used) {
+        off = Math.min(size - used, d.length);
+        buf.set(d.subarray(0, off), used);
+        used += off;
+        if (used < size) return;
+        block(buf, 0);
+        used = 0;
+      }
+      for (; off + size <= d.length; off += size) block(d, off);
+      buf.set(d.subarray(off));
+      used = d.length - off;
+    },
+    rest: () => buf.subarray(0, used),
+    total: () => total,
+  };
+}
+
+function sha3Hasher(bits) {
   const rate = 200 - 2 * (bits / 8);
   const hi = new Uint32Array(25);
   const lo = new Uint32Array(25);
@@ -107,20 +133,31 @@ export function sha3Bytes(msg, bits) {
     }
     keccakF(hi, lo);
   };
-  const full = data.length - (data.length % rate);
-  for (let off = 0; off < full; off += rate) absorb(data, off);
-  const last = new Uint8Array(rate);
-  last.set(data.subarray(full));
-  last[data.length - full] ^= 0x06;
-  last[rate - 1] ^= 0x80;
-  absorb(last, 0);
-  const out = new Uint8Array(bits / 8);
-  for (let i = 0; i < out.length; i++) {
-    const lane = i >> 3;
-    const w = (i & 7) < 4 ? lo[lane] : hi[lane];
-    out[i] = (w >>> (8 * (i & 3))) & 0xff;
-  }
-  return out;
+  const b = blockBuffer(rate, absorb);
+  return {
+    update: b.update,
+    finish() {
+      const rest = b.rest();
+      const last = new Uint8Array(rate);
+      last.set(rest);
+      last[rest.length] ^= 0x06;
+      last[rate - 1] ^= 0x80;
+      absorb(last, 0);
+      const out = new Uint8Array(bits / 8);
+      for (let i = 0; i < out.length; i++) {
+        const lane = i >> 3;
+        const w = (i & 7) < 4 ? lo[lane] : hi[lane];
+        out[i] = (w >>> (8 * (i & 3))) & 0xff;
+      }
+      return out;
+    },
+  };
+}
+
+export function sha3Bytes(msg, bits) {
+  const h = sha3Hasher(bits);
+  h.update(msg);
+  return h.finish();
 }
 
 // -------------------------------------------------------------- SHA-512 ----
@@ -145,8 +182,7 @@ const M64 = (1n << 64n) - 1n;
 const SHA512_K = PRIMES.map((p) => iroot(BigInt(p) << 192n, 3) & M64);
 const SHA512_IV = PRIMES.slice(0, 8).map((p) => iroot(BigInt(p) << 128n, 2) & M64);
 
-function sha512Raw(msg, iv) {
-  const data = asBytes(msg);
+function sha512Hasher(iv) {
   const H = new Uint32Array(16);
   iv.forEach((v, i) => { H[2 * i] = Number(v >> 32n); H[2 * i + 1] = Number(v & 0xffffffffn); });
   const KH = SHA512_K.map((v) => Number(v >> 32n));
@@ -212,25 +248,35 @@ function sha512Raw(msg, iv) {
     add(0, ah, al); add(2, bh, bl); add(4, ch, cl); add(6, dh, dl);
     add(8, eh, el); add(10, fh, fl); add(12, gh, gl); add(14, hh, hl);
   };
-  const full = data.length - (data.length % 128);
-  for (let off = 0; off < full; off += 128) block(data, off);
-  const rem = data.length - full;
-  const tailLen = rem < 112 ? 128 : 256;
-  const tail = new Uint8Array(tailLen);
-  tail.set(data.subarray(full));
-  tail[rem] = 0x80;
-  const bits = data.length * 8;
-  const bh = Math.floor(bits / 4294967296);
-  const bl = bits >>> 0;
-  for (let i = 0; i < 4; i++) { tail[tailLen - 8 + i] = (bh >>> (24 - 8 * i)) & 0xff; tail[tailLen - 4 + i] = (bl >>> (24 - 8 * i)) & 0xff; }
-  for (let off = 0; off < tailLen; off += 128) block(tail, off);
-  const out = new Uint8Array(64);
-  for (let i = 0; i < 16; i++) for (let j = 0; j < 4; j++) out[i * 4 + j] = (H[i] >>> (24 - 8 * j)) & 0xff;
-  return out;
+  const b = blockBuffer(128, block);
+  return {
+    update: b.update,
+    finish() {
+      const rest = b.rest();
+      const tailLen = rest.length < 112 ? 128 : 256;
+      const tail = new Uint8Array(tailLen);
+      tail.set(rest);
+      tail[rest.length] = 0x80;
+      const bits = b.total() * 8;
+      const bh = Math.floor(bits / 4294967296);
+      const bl = bits >>> 0;
+      for (let i = 0; i < 4; i++) { tail[tailLen - 8 + i] = (bh >>> (24 - 8 * i)) & 0xff; tail[tailLen - 4 + i] = (bl >>> (24 - 8 * i)) & 0xff; }
+      for (let off = 0; off < tailLen; off += 128) block(tail, off);
+      const out = new Uint8Array(64);
+      for (let i = 0; i < 16; i++) for (let j = 0; j < 4; j++) out[i * 4 + j] = (H[i] >>> (24 - 8 * j)) & 0xff;
+      return out;
+    },
+  };
+}
+
+function sha512Raw(msg, iv) {
+  const h = sha512Hasher(iv);
+  h.update(msg);
+  return h.finish();
 }
 
 let iv256;
-export function sha512_256Bytes(msg) {
+function sha512_256Iv() {
   if (!iv256) {
     const modified = SHA512_IV.map((v) => v ^ 0xa5a5a5a5a5a5a5a5n);
     const d = sha512Raw(enc.encode('SHA-512/256'), modified);
@@ -241,7 +287,11 @@ export function sha512_256Bytes(msg) {
       iv256.push(v);
     }
   }
-  return sha512Raw(msg, iv256).subarray(0, 32);
+  return iv256;
+}
+
+export function sha512_256Bytes(msg) {
+  return sha512Raw(msg, sha512_256Iv()).subarray(0, 32);
 }
 
 // ------------------------------------------------------------ checksums ----
@@ -255,22 +305,30 @@ const CRC_TABLE = (() => {
   return t;
 })();
 
-export function crc32(bytes) {
-  const d = asBytes(bytes);
-  let c = 0xffffffff;
+function crc32Update(c, d) {
   for (let i = 0; i < d.length; i++) c = CRC_TABLE[(c ^ d[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
+  return c >>> 0;
+}
+
+export function crc32(bytes) {
+  return (crc32Update(0xffffffff, asBytes(bytes)) ^ 0xffffffff) >>> 0;
+}
+
+function adler32Update(state, d) {
+  let a = state & 0xffff;
+  let b = state >>> 16;
+  // 5552 is the longest run that cannot overflow before the modulo.
+  for (let off = 0; off < d.length; off += 5552) {
+    const end = Math.min(d.length, off + 5552);
+    for (let i = off; i < end; i++) { a += d[i]; b += a; }
+    a %= 65521;
+    b %= 65521;
+  }
+  return ((b << 16) | a) >>> 0;
 }
 
 export function adler32(bytes) {
-  const d = asBytes(bytes);
-  let a = 1;
-  let b = 0;
-  for (let i = 0; i < d.length; i++) {
-    a = (a + d[i]) % 65521;
-    b = (b + a) % 65521;
-  }
-  return ((b << 16) | a) >>> 0;
+  return adler32Update(1, asBytes(bytes));
 }
 
 const hex32 = (n) => (n >>> 0).toString(16).padStart(8, '0');
@@ -310,6 +368,49 @@ export const HMAC_ALGORITHMS = ALGORITHMS.filter((a) => a.hmac).map((a) => a.id)
 
 const wa = (bytes) => CryptoJS.lib.WordArray.create(asBytes(bytes));
 const WEBCRYPTO = new Set(['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512']);
+
+const CJS = { MD5: 'MD5', 'SHA-1': 'SHA1', 'SHA-224': 'SHA224', 'SHA-256': 'SHA256', 'SHA-384': 'SHA384', 'SHA-512': 'SHA512', 'RIPEMD-160': 'RIPEMD160' };
+/** MD4 has no incremental form here, so its input is buffered up to this size. */
+export const MD4_STREAM_LIMIT = 64 * 1024 * 1024;
+
+/** Incremental hasher: { update(bytes), finish() -> Uint8Array }. */
+export function createHasher(id) {
+  if (CJS[id]) {
+    const h = CryptoJS.algo[CJS[id]].create();
+    return { update: (c) => { h.update(wa(c)); }, finish: () => hexToBytes(h.finalize().toString()) };
+  }
+  if (id.startsWith('SHA3-')) return sha3Hasher(Number(id.slice(5)));
+  if (id === 'SHA-512/256') {
+    const h = sha512Hasher(sha512_256Iv());
+    return { update: h.update, finish: () => h.finish().subarray(0, 32) };
+  }
+  if (id === 'CRC-32') {
+    let c = 0xffffffff;
+    return { update: (d) => { c = crc32Update(c, asBytes(d)); }, finish: () => hexToBytes(hex32(c ^ 0xffffffff)) };
+  }
+  if (id === 'Adler-32') {
+    let s = 1;
+    return { update: (d) => { s = adler32Update(s, asBytes(d)); }, finish: () => hexToBytes(hex32(s)) };
+  }
+  if (id === 'MD4') {
+    const parts = [];
+    let total = 0;
+    return {
+      update(c) {
+        total += c.length;
+        if (total > MD4_STREAM_LIMIT) throw new Error('MD4 is limited to 64 MiB files.');
+        parts.push(asBytes(c).slice());
+      },
+      finish() {
+        const all = new Uint8Array(total);
+        let off = 0;
+        for (const p of parts) { all.set(p, off); off += p.length; }
+        return hexToBytes(md4Hex(all));
+      },
+    };
+  }
+  throw new Error(`Unknown algorithm: ${id}`);
+}
 
 /** Raw digest bytes for an algorithm id. */
 export async function digestBytes(id, msg) {

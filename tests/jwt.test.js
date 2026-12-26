@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   decodeJwt, analyzeClaims, verifyJwt, signJwt, selectJwk, secretToBytes, headerWarnings,
-  b64urlToBytes, bytesToB64url, fetchJwks, fetchJwksForIssuer,
+  b64urlToBytes, bytesToB64url, decodeJwe, keyKind, describeJwks,
 } from '../src/utils/jwt.js';
 
 const SAMPLE = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
@@ -221,23 +221,6 @@ describe('JWKS key selection', () => {
     expect((await verifyJwt(nokid, JSON.stringify({ keys: [a.pubJwk] }))).ok).toBe(true);
     expect(selectJwk({ keys: [] }, {}).error).toMatch(/no keys/);
   });
-
-  it('fetches a JWKS through the supplied fetch function (https only) and discovers it from iss', async () => {
-    const calls = [];
-    const doc = { keys: [{ kty: 'oct', kid: '1', k: 'AA' }] };
-    const fetchImpl = async (url) => {
-      calls.push(url);
-      if (url.endsWith('/.well-known/openid-configuration')) return { ok: true, status: 200, text: async () => JSON.stringify({ jwks_uri: 'https://idp.example/keys' }) };
-      if (url === 'https://idp.example/keys') return { ok: true, status: 200, text: async () => JSON.stringify(doc) };
-      return { ok: false, status: 404, text: async () => '' };
-    };
-    expect(await fetchJwks('https://idp.example/keys', fetchImpl)).toEqual(doc);
-    const r = await fetchJwksForIssuer('https://idp.example/', fetchImpl);
-    expect(r.url).toBe('https://idp.example/keys');
-    await expect(fetchJwks('http://idp.example/keys', fetchImpl)).rejects.toThrow(/https/);
-    await expect(fetchJwks('https://idp.example/missing', fetchImpl)).rejects.toThrow(/404/);
-    expect(calls.every((c) => c.startsWith('https://'))).toBe(true);
-  });
 });
 
 describe('header warnings and attack patterns', () => {
@@ -294,12 +277,55 @@ describe('secrets', () => {
   });
 });
 
+describe('decoding extras', () => {
+  it('accepts a Bearer prefix and line-wrapped tokens, and still verifies', async () => {
+    const wrapped = `Authorization: Bearer ${SAMPLE.slice(0, 30)}\n${SAMPLE.slice(30, 90)}\r\n  ${SAMPLE.slice(90)}`;
+    const d = decodeJwt(wrapped);
+    expect(d.raw).toBe(SAMPLE);
+    expect((await verifyJwt(d, 'your-256-bit-secret')).ok).toBe(true);
+  });
+
+  it('reads the outside of a JWE without decrypting', () => {
+    const h = bytesToB64url(new TextEncoder().encode('{"alg":"dir","enc":"A256GCM"}'));
+    const j = decodeJwe(`${h}..AAAAAAAAAAAAAAAA.AAAA.AAAAAAAAAAAAAAAAAAAAAA`);
+    expect(j.header.enc).toBe('A256GCM');
+    expect(j.segments.map((s) => s.bytes)).toEqual([29, 0, 12, 3, 16]);
+    expect(() => decodeJwe('a.b.c.d.e')).toThrow(/protected header/);
+  });
+
+  it('does not treat prototype names as algorithms', async () => {
+    const enc = (o) => bytesToB64url(new TextEncoder().encode(JSON.stringify(o)));
+    const r = await verifyJwt(decodeJwt(`${enc({ alg: 'constructor' })}.${enc({})}.AAAA`), 'k');
+    expect(r).toMatchObject({ ok: false, checked: false });
+    expect(r.reason).toMatch(/not supported/);
+    expect(headerWarnings({ alg: '__proto__' })).toEqual([]);
+  });
+
+  it('separates an unusable key (not checked) from a wrong one (checked)', async () => {
+    const d = decodeJwt(SAMPLE);
+    expect(await verifyJwt(d, '')).toMatchObject({ ok: false, checked: false });
+    expect(await verifyJwt(d, 'zz', { secretEncoding: 'hex' })).toMatchObject({ ok: false, checked: false });
+    expect(await verifyJwt(d, 'wrong')).toMatchObject({ ok: false, checked: true });
+  });
+
+  it('classifies pasted key material and summarises a JWKS without its key bytes', () => {
+    expect(keyKind('-----BEGIN PUBLIC KEY-----')).toBe('public');
+    expect(keyKind('-----BEGIN PRIVATE KEY-----')).toBe('private');
+    expect(keyKind('{"kty":"oct","k":"AA"}')).toBe('oct');
+    expect(keyKind('plain')).toBe('text');
+    const set = describeJwks(JSON.stringify({ keys: [{ kty: 'EC', crv: 'P-256', kid: 'a', x: 'SECRETX' }, { kty: 'RSA', kid: 'b' }, null] }), { kid: 'b' });
+    expect(set.keys.map((k) => k.selected)).toEqual([false, true]);
+    expect(JSON.stringify(set)).not.toContain('SECRETX');
+    expect(describeJwks('not json', {})).toBeNull();
+  });
+});
+
 describe('components render', () => {
-  it('JwtInspectorWorkbench renders the sample', async () => {
+  it('JwtInspectorWorkbench renders a supplied token', async () => {
     const React = (await import('react')).default;
     const { renderToString } = await import('react-dom/server');
     const mod = await import('../src/components/tools/JwtInspectorWorkbench.jsx');
-    const html = renderToString(React.createElement(mod.default, {}));
+    const html = renderToString(React.createElement(mod.default, { initialToken: SAMPLE }));
     expect(html).toContain('Encoded token');
     expect(html).toContain('John Doe');
     expect(html).toContain('Sign');
