@@ -1,110 +1,102 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { ShieldAlert, Volume2, VolumeX, Copy, Check, Pause, Bell, BellOff } from 'lucide-react';
+import {
+  Bell, BellOff, CheckCheck, Download, FileCode2, FileText, FlaskConical, Lightbulb, Pause, RotateCcw,
+  Siren, Trash2, Volume2, VolumeX
+} from 'lucide-react';
 import { alertSynth } from '../utils/audioAlert';
 import { useSerial } from '../context/SerialContext';
+import { EmptyState, ProductShell, SplitPane, Toolbar, ToolbarButton, ToolbarSeparator } from './common/product';
+import { DemoBanner } from './common/DemoNotice';
+import {
+  CUSTOM_ID, LOOP_COUNT, LOOP_WINDOW_MS, compilePattern, compileRules, createCrashMonitor, defaultRules,
+  incidentText, isRebootLoop, restoreRules, scanText
+} from '../utils/alertsEngine';
+import { decodeCrash } from '../utils/alertsDecode';
+import { makeSymbolLookup, parseElfSymbols } from '../utils/alertsElf';
+import { SAMPLE_CHUNKS, SAMPLE_SYMBOLS } from '../data/samples/alertsSample';
+import { AlarmTile, ContextView, DecodeView, IncidentList, RulesView, TILES, formatTime, sigLabel } from './CrashAlertViews';
 
-const DEFAULT_PATTERNS = [
-  'Guru Meditation Error',
-  'Kernel panic',
-  'wdt reset',
-  'Watchdog Reset',
-  'assert failed',
-  'HardFault',
-  'abort() was called',
-  'CORRUPT HEAP'
-];
+export { TAIL_LIMIT, compilePattern, scanChunk } from '../utils/alertsEngine';
 
-export const TAIL_LIMIT = 4096;
-const PATTERNS_KEY = 'usb-tool.alerts.patterns';
+const RULES_KEY = 'usb-tool.alerts.rules';
+const LEGACY_KEY = 'usb-tool.alerts.patterns';
+const SETTINGS_KEY = 'usb-tool.alerts.settings';
+const MAX_INCIDENTS = 50;
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
-function loadPatterns() {
+function readStored(key) {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(PATTERNS_KEY) : null;
-    const parsed = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(parsed) && parsed.every((p) => typeof p === 'string')) return parsed;
-  } catch { /* ignore */ }
-  return DEFAULT_PATTERNS;
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+const store = (key, value) => {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ }
+};
+
+/** The lamp always tells the state. `monitoring` needs an open serial port. */
+export function lampFor({ sample, unacked, connected }) {
+  if (sample) return { state: 'idle', label: 'SAMPLE' };
+  if (unacked > 0) return { state: 'error', label: `${unacked} unacknowledged` };
+  if (connected) return { state: 'ready', label: 'Monitoring' };
+  return { state: 'offline', label: 'No serial port' };
 }
 
-/**
- * Patterns written as /body/flags are regular expressions; anything else is a
- * case-insensitive substring. An invalid regex falls back to text (invalid: true).
- */
-export function compilePattern(pattern) {
-  const m = /^\/(.+)\/([a-z]*)$/.exec(pattern);
-  if (m) {
-    try {
-      const flags = m[2].replace(/[gy]/g, '');
-      return { pattern, kind: 'regex', re: new RegExp(m[1], flags), invalid: false };
-    } catch {
-      return { pattern, kind: 'text', text: pattern.toLowerCase(), invalid: true };
+/** Replay the made-up log through the real engine. Never sounds, pauses or notifies. */
+export function buildSample(rules) {
+  const monitor = createCrashMonitor({ source: 'sample' });
+  const compiled = compileRules(rules);
+  const incidents = new Map();
+  const boots = [];
+  for (const { atMs, text } of SAMPLE_CHUNKS) {
+    for (const ev of monitor.feed(text, { t: atMs, compiled, before: 4, after: 20 })) {
+      if (ev.type === 'boot') boots.push(atMs);
+      else incidents.set(ev.incident.id, ev.incident);
     }
   }
-  return { pattern, kind: 'text', text: pattern.toLowerCase(), invalid: false };
+  return { incidents: [...incidents.values()].reverse(), boots };
 }
 
-/**
- * Scan `chunk` appended to the rolling `tail`. A match only counts if it ends inside
- * the new chunk (matches wholly inside the old tail were already reported), so one
- * panic fires once even though it stays in the buffer, and dumps split across chunks
- * are still found. Returns { tail, hit: { pattern, snippet } | null }.
- */
-export function scanChunk(tail, chunk, compiled) {
-  const oldLen = tail.length;
-  const combined = (tail + chunk).slice(-TAIL_LIMIT * 2);
-  const offset = (tail + chunk).length - combined.length; // chars dropped from the front
-  const newFrom = Math.max(0, oldLen - offset);
-  let hit = null;
-  for (const c of compiled) {
-    let start = -1; let end = -1;
-    if (c.kind === 'regex') {
-      const re = new RegExp(c.re.source, c.re.flags + 'g');
-      let m;
-      while ((m = re.exec(combined))) {
-        if (m[0].length === 0) { re.lastIndex++; continue; }
-        if (m.index + m[0].length > newFrom) { start = m.index; end = m.index + m[0].length; break; }
-      }
-    } else {
-      const lower = combined.toLowerCase();
-      let from = Math.max(0, newFrom - c.text.length + 1);
-      const idx = c.text ? lower.indexOf(c.text, from) : -1;
-      if (idx >= 0 && idx + c.text.length > newFrom) { start = idx; end = idx + c.text.length; }
-    }
-    if (start >= 0 && end > newFrom) {
-      hit = { pattern: c.pattern, snippet: combined.slice(Math.max(0, start - 200)).trim() };
-      break;
-    }
-  }
-  return { tail: combined.slice(-TAIL_LIMIT), hit };
+function download(name, text, type = 'text/plain') {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export default function CrashAlertDeck({
-  onPauseTerminal,
-  onLogMessage
-}) {
-  const { subscribeRx } = useSerial();
-  const [audioEnabled, setAudioEnabled] = useState(true);
-  const [autoPauseEnabled, setAutoPauseEnabled] = useState(true);
-  const [notifyEnabled, setNotifyEnabled] = useState(false);
-  const [contextLines, setContextLines] = useState(5);
-  const [customPattern, setCustomPattern] = useState('');
-  const [activePatterns, setActivePatterns] = useState(loadPatterns);
-  const [crashHistory, setCrashHistory] = useState([]);
-  const [counters, setCounters] = useState({});
-  const [copiedId, setCopiedId] = useState(null);
+const TABS = [['context', 'Context'], ['decode', 'Decoded'], ['rules', 'Signature rules']];
 
-  const [patternWarning, setPatternWarning] = useState('');
-  const tailRef = useRef('');
-  const pendingContextRef = useRef(null); // { id, remaining } while capturing lines after a hit
-  const compiled = useMemo(() => activePatterns.map(compilePattern), [activePatterns]);
+/** initialSample / initialTab exist for tests and deep links. */
+export default function CrashAlertDeck({ onPauseTerminal, onLogMessage, initialSample = false, initialTab = 'context' }) {
+  const { subscribeRx, isConnected } = useSerial();
+  const [rules, setRules] = useState(() => restoreRules(readStored(RULES_KEY), readStored(LEGACY_KEY)));
+  const [settings, setSettings] = useState(() => ({ sound: true, pause: true, notify: false, before: 4, after: 20, ...readStored(SETTINGS_KEY), ...(typeof Notification === 'undefined' || Notification.permission !== 'granted' ? { notify: false } : {}) }));
+  const [live, setLive] = useState([]);
+  const [boots, setBoots] = useState([]);
+  const [sample, setSample] = useState(() => (initialSample ? buildSample(defaultRules()) : null));
+  const [selectedId, setSelectedId] = useState(null);
+  const [filter, setFilter] = useState(null);
+  const [tab, setTab] = useState(initialTab);
+  const [symbols, setSymbols] = useState(null); // { name, list } from a user ELF
+  const [message, setMessage] = useState('');
+  const [ruleWarning, setRuleWarning] = useState('');
+  const [copied, setCopied] = useState('');
+  const [lampTest, setLampTest] = useState(false);
+  const logInput = useRef(null);
+  const elfInput = useRef(null);
+
+  const compiled = useMemo(() => compileRules(rules), [rules]);
+  const monitorRef = useRef(null);
+  if (!monitorRef.current) monitorRef.current = createCrashMonitor({ source: 'live' });
 
   // The receive callback outlives renders, so it reads the latest settings through a ref.
   const liveRef = useRef({});
-  liveRef.current = { compiled, audioEnabled, autoPauseEnabled, notifyEnabled, contextLines, onPauseTerminal, onLogMessage };
+  liveRef.current = { compiled, rules, settings, onPauseTerminal, onLogMessage };
 
-  useEffect(() => {
-    try { localStorage.setItem(PATTERNS_KEY, JSON.stringify(activePatterns)); } catch { /* storage unavailable */ }
-  }, [activePatterns]);
+  useEffect(() => { store(RULES_KEY, rules); }, [rules]);
+  useEffect(() => { store(SETTINGS_KEY, settings); }, [settings]);
 
   // Title flash while the tab is hidden and an alert is unread.
   useEffect(() => {
@@ -135,222 +127,300 @@ export default function CrashAlertDeck({
     return subscribeRx((bytes) => {
       const text = decoder.decode(bytes, { stream: true });
       if (!text) return;
-      const live = liveRef.current;
-
-      // Capture "N lines after" a previous hit into that incident.
-      const pend = pendingContextRef.current;
-      if (pend && pend.remaining > 0) {
-        let taken = '';
-        for (const ch of text) {
-          if (pend.remaining <= 0) break;
-          taken += ch;
-          if (ch === '\n') pend.remaining -= 1;
+      const now = Date.now();
+      const { compiled: active, rules: current, settings: opts, onPauseTerminal: pauseTerminal, onLogMessage: log } = liveRef.current;
+      for (const ev of monitorRef.current.feed(text, { t: now, compiled: active, before: opts.before, after: opts.after })) {
+        if (ev.type === 'boot') {
+          setBoots((prev) => [...prev.filter((t) => now - t <= LOOP_WINDOW_MS), now]);
+        } else if (ev.type === 'update') {
+          setLive((prev) => prev.map((c) => (c.id === ev.incident.id ? { ...ev.incident, acked: c.acked } : c)));
+        } else {
+          const hit = ev.incident;
+          setLive((prev) => [hit, ...prev].slice(0, MAX_INCIDENTS));
+          const actions = hit.sigId === CUSTOM_ID
+            ? current.custom.find((c) => c.pattern === hit.signature)
+            : current.signatures[hit.sigId];
+          if (opts.sound && actions?.sound !== false) alertSynth.playCrashAlarm();
+          if (opts.pause && actions?.pause !== false) pauseTerminal?.(true);
+          const time = formatTime(hit);
+          log?.(`[CRASH ALERT] Matched signature "${hit.signature}" @ ${time}!`, 'sys');
+          if (typeof document !== 'undefined' && document.hidden) {
+            if (opts.notify && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              try { new Notification('Crash alert', { body: `Matched "${hit.signature}"` }); } catch { /* unsupported context */ }
+            }
+            try { window.dispatchEvent(new Event('usb-tool-crash-alert')); } catch { /* no window */ }
+          }
         }
-        if (taken) setCrashHistory((prev) => prev.map((c) => (c.id === pend.id ? { ...c, snippet: c.snippet + taken } : c)));
-        if (pend.remaining <= 0) pendingContextRef.current = null;
-      }
-
-      const { tail, hit } = scanChunk(tailRef.current, text, live.compiled);
-      tailRef.current = tail;
-      if (!hit) return;
-
-      const now = new Date();
-      const time = now.toTimeString().split(' ')[0] + '.' + String(now.getMilliseconds()).padStart(3, '0');
-      const id = Math.random().toString(36).substring(2, 9);
-      const crash = { id, time, signature: hit.pattern, snippet: hit.snippet };
-      setCrashHistory(prev => [crash, ...prev.slice(0, 49)]);
-      setCounters(prev => ({ ...prev, [hit.pattern]: (prev[hit.pattern] || 0) + 1 }));
-      pendingContextRef.current = live.contextLines > 0 ? { id, remaining: live.contextLines } : null;
-
-      if (live.audioEnabled) alertSynth.playCrashAlarm();
-      if (live.autoPauseEnabled && live.onPauseTerminal) live.onPauseTerminal(true);
-      live.onLogMessage?.(`[CRASH ALERT] Matched signature "${hit.pattern}" @ ${time}!`, 'sys');
-
-      if (typeof document !== 'undefined' && document.hidden) {
-        if (live.notifyEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          try { new Notification('Crash alert', { body: `Matched "${hit.pattern}"` }); } catch { /* unsupported context */ }
-        }
-        try { window.dispatchEvent(new Event('usb-tool-crash-alert')); } catch { /* no window */ }
       }
     });
   }, [subscribeRx]);
 
+  const incidents = sample ? sample.incidents : live;
+  const setIncidents = (fn) => (sample ? setSample((s) => ({ ...s, incidents: fn(s.incidents) })) : setLive(fn));
+  const lookup = useMemo(() => {
+    if (symbols) return makeSymbolLookup(symbols.list);
+    return sample ? makeSymbolLookup(SAMPLE_SYMBOLS) : null;
+  }, [symbols, sample]);
+  const decoded = useMemo(() => new Map(incidents.map((i) => [i.id, decodeCrash(i, lookup)])), [incidents, lookup]);
+
+  const rows = filter && filter !== 'loop' ? incidents.filter((i) => i.sigId === filter) : incidents;
+  const selected = rows.find((i) => i.id === selectedId) || rows[0] || null;
+  const unacked = incidents.filter((i) => !i.acked).length;
+  const bootTimes = sample ? sample.boots : boots;
+  const lastBoot = bootTimes[bootTimes.length - 1];
+  // Sample time is relative to the replay, so judge it against its own last boot.
+  const looping = bootTimes.length > 0 && isRebootLoop(bootTimes, sample ? lastBoot : Date.now());
+
+  const setting = (patch) => setSettings((s) => ({ ...s, ...patch }));
+  const ack = (id) => setIncidents((list) => list.map((i) => (i.id === id ? { ...i, acked: true } : i)));
+  const ackAll = () => setIncidents((list) => list.map((i) => ({ ...i, acked: true })));
+  const clearAcked = () => setIncidents((list) => list.filter((i) => !i.acked));
+  const clearAll = () => {
+    setIncidents(() => []);
+    if (!sample) setBoots([]);
+    setFilter(null);
+    setMessage('');
+  };
+
+  const toggleSample = () => {
+    setSample(sample ? null : buildSample(rules));
+    setSelectedId(null);
+    setFilter(null);
+    setMessage('');
+  };
+
+  const runLampTest = () => {
+    setLampTest(true);
+    if (settings.sound) alertSynth.playCrashAlarm();
+    setTimeout(() => setLampTest(false), 2500);
+  };
+
   const toggleNotifications = async () => {
-    if (notifyEnabled) { setNotifyEnabled(false); return; }
-    if (typeof Notification === 'undefined') {
-      setPatternWarning('Desktop notifications are not supported in this browser.');
-      return;
-    }
+    if (settings.notify) { setting({ notify: false }); return; }
+    if (typeof Notification === 'undefined') { setMessage('Desktop notifications are not supported in this browser.'); return; }
     const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
-    if (permission === 'granted') { setNotifyEnabled(true); setPatternWarning(''); }
-    else setPatternWarning('Notification permission was not granted.');
+    if (permission === 'granted') { setting({ notify: true }); setMessage(''); }
+    else setMessage('Notification permission was not granted.');
   };
 
-  const addCustomPattern = (e) => {
-    e.preventDefault();
-    if (!customPattern.trim() || activePatterns.includes(customPattern.trim())) return;
-    const c = compilePattern(customPattern.trim());
-    setPatternWarning(c.invalid ? `Invalid regex "${customPattern.trim()}" - matching it as plain text instead.` : '');
-    setActivePatterns(prev => [...prev, customPattern.trim()]);
-    setCustomPattern('');
+  const openLog = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const cut = file.size > MAX_FILE_BYTES;
+      const text = await (cut ? file.slice(file.size - MAX_FILE_BYTES) : file).text();
+      const result = scanText(text, { compiled, before: settings.before, after: settings.after });
+      setSample(null);
+      setLive((prev) => [...result.incidents.reverse(), ...prev].slice(0, MAX_INCIDENTS));
+      setSelectedId(null);
+      setFilter(null);
+      setMessage(`${file.name}: ${result.incidents.length} incident(s), ${result.boots} boot banner(s)${cut ? '; only the last 4 MB was scanned' : ''}.`);
+    } catch (e) {
+      setMessage(`Could not read ${file.name}: ${e.message}`);
+    }
   };
 
-  const removePattern = (pat) => {
-    setActivePatterns(prev => prev.filter(p => p !== pat));
+  const openElf = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const list = parseElfSymbols(await file.arrayBuffer());
+      setSymbols({ name: file.name, list });
+      setTab('decode');
+      setMessage(`${file.name}: ${list.length} function symbols loaded. The file stays in this tab.`);
+    } catch (e) {
+      setMessage(`${file.name}: ${e.message}`);
+    }
   };
 
-  const copyCrashSnippet = (crash) => {
-    navigator.clipboard.writeText(crash.snippet);
-    setCopiedId(crash.id);
-    setTimeout(() => setCopiedId(null), 2000);
+  const copy = (text) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(text);
+      setTimeout(() => setCopied(''), 2000);
+    }).catch(() => setMessage('The browser refused clipboard access.'));
   };
+
+  const saveDump = (inc) => download(`crash-${inc.sigId}-${inc.line}.txt`, `${incidentText(inc)}\n`);
+  const exportReport = () => download('crash-report.json', JSON.stringify({
+    sample: !!sample,
+    incidents: [...incidents].reverse().map((i) => ({ time: formatTime(i), alarm: sigLabel(i.sigId), matched: i.signature, source: i.source, acknowledged: i.acked, decoded: decoded.get(i.id), lines: incidentText(i).split('\n') }))
+  }, null, 2), 'application/json');
+
+  const addRule = (pattern) => {
+    if (!pattern) return false;
+    if (rules.custom.some((c) => c.pattern === pattern)) { setRuleWarning(`"${pattern}" is already a rule.`); return false; }
+    setRuleWarning(compilePattern(pattern).invalid ? `Invalid regex "${pattern}" - matching it as plain text instead.` : '');
+    setRules((r) => ({ ...r, custom: [...r.custom, { pattern, sound: true, pause: true }] }));
+    return true;
+  };
+
+  const tileState = (tile) => {
+    if (lampTest) return 'alarm';
+    const own = incidents.filter((i) => i.sigId === tile);
+    if (own.some((i) => !i.acked)) return 'alarm';
+    if (own.length) return 'latched';
+    const armed = tile === CUSTOM_ID ? rules.custom.length > 0 : rules.signatures[tile].armed;
+    return armed ? 'clear' : 'off';
+  };
+
+  // Exactly one primary action per state.
+  let primary;
+  if (unacked > 0) primary = { icon: CheckCheck, label: 'Acknowledge all', onClick: ackAll };
+  else if (incidents.length) primary = { icon: Download, label: 'Export report', onClick: exportReport };
+  else if (isConnected && !sample) primary = { icon: Lightbulb, label: 'Lamp test', onClick: runLampTest };
+  else primary = { icon: FlaskConical, label: 'Replay sample crash log', onClick: toggleSample };
+  const primaryIsSample = primary.onClick === toggleSample;
 
   return (
-    <div className="bg-cyber-darkest border border-cyber-border rounded-xl shadow-xl p-4 flex flex-col gap-3 font-mono text-xs">
-      {/* Title Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-cyber-border">
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="w-4 h-4 text-rose-500 animate-pulse" />
-          <h2 className="font-bold text-slate-100 tracking-wider">HARDWARE CRASH TRIGGER & AUDIO ALERT WATCHER</h2>
-        </div>
-
-        {/* Audio & Auto-Freeze Toggles */}
-        <div className="flex items-center gap-2 text-xs">
-          <button
-            onClick={() => setAudioEnabled(!audioEnabled)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-all ${
-              audioEnabled ? 'bg-amber-500/20 text-cyber-amber border-amber-500/40' : 'bg-slate-900 text-slate-500 border-slate-800'
-            }`}
-          >
-            {audioEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-            <span>Audio Chime</span>
-          </button>
-
-          <button
-            onClick={toggleNotifications}
-            title="Desktop notification when an alert fires while this tab is hidden"
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-all ${
-              notifyEnabled ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' : 'bg-slate-900 text-slate-500 border-slate-800'
-            }`}
-          >
-            {notifyEnabled ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
-            <span>Notify</span>
-          </button>
-
-          <label className="flex items-center gap-1 text-[11px] text-slate-400" title="Lines captured after a match">
-            <span>+</span>
-            <input
-              type="number"
-              min={0}
-              max={50}
-              value={contextLines}
-              onChange={(e) => setContextLines(Math.max(0, Math.min(50, Number(e.target.value) || 0)))}
-              aria-label="Lines of context after a match"
-              className="w-12 bg-slate-950 border border-slate-800 rounded px-1 py-0.5 text-slate-300"
-            />
-            <span>lines</span>
-          </label>
-
-          <button
-            onClick={() => setAutoPauseEnabled(!autoPauseEnabled)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-all ${
-              autoPauseEnabled ? 'bg-cyan-500/20 text-cyber-cyan border-cyan-500/40' : 'bg-slate-900 text-slate-500 border-slate-800'
-            }`}
-          >
-            <Pause className="w-3.5 h-3.5" />
-            <span>Auto-Pause Terminal</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Active Trigger Signatures */}
-      <div className="space-y-1.5">
-        <span className="text-[10px] text-slate-500 uppercase font-bold block">
-          Active Watchdog Patterns:
-        </span>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {activePatterns.map((pat) => (
-            <span
-              key={pat}
-              className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[11px] text-rose-400"
-            >
-              <span>{pat}</span>
-              {counters[pat] > 0 && (
-                <span className="px-1 rounded bg-rose-950 text-rose-300 text-[10px]" title="Times matched">{counters[pat]}</span>
-              )}
-              <button
-                onClick={() => removePattern(pat)}
-                className="text-slate-600 hover:text-slate-300 ml-1"
-              >
-                ✕
-              </button>
-            </span>
+    <ProductShell
+      title="Crash & Panic Alerts"
+      subtitle="Serial alarm annunciator and crash decoder"
+      icon={Siren}
+      accent="rose"
+      surface="carbon"
+      brand="PANIC-WATCH"
+      status={lampFor({ sample: !!sample, unacked, connected: isConnected })}
+      actions={(
+        <>
+          {!primaryIsSample && (
+            <ToolbarButton icon={sample ? RotateCcw : FlaskConical} label={sample ? 'Exit sample' : 'Replay sample crash log'} onClick={toggleSample} />
+          )}
+          <ToolbarButton variant="primary" {...primary} />
+        </>
+      )}
+      toolbar={(
+        <Toolbar>
+          <ToolbarButton icon={settings.sound ? Volume2 : VolumeX} label="Sound" active={settings.sound} onClick={() => setting({ sound: !settings.sound })} title="Alarm chime on a match" />
+          <ToolbarButton icon={settings.notify ? Bell : BellOff} label="Notify" active={settings.notify} onClick={toggleNotifications} title="Desktop notification when an alarm fires while this tab is hidden" />
+          <ToolbarButton icon={Pause} label="Auto-pause" active={settings.pause} onClick={() => setting({ pause: !settings.pause })} title="Freeze the terminal on a match" />
+          {[['before', 'Before'], ['after', 'After']].map(([key, label]) => (
+            <label key={key} className="flex items-center gap-1 text-xs text-slate-300" title={`Lines kept ${key} a match`}>
+              {label}
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={settings[key]}
+                onChange={(e) => setting({ [key]: Math.max(0, Math.min(50, Number(e.target.value) || 0)) })}
+                aria-label={`Lines of context ${key} a match`}
+                className="w-12 rounded border border-slate-700 bg-slate-950 px-1 py-0.5 text-slate-100"
+              />
+            </label>
           ))}
+          <ToolbarSeparator />
+          <ToolbarButton icon={FileText} label="Open log" onClick={() => logInput.current?.click()} disabled={!!sample} title={sample ? 'Exit the sample first' : 'Scan a saved console capture'} />
+          <ToolbarButton icon={FileCode2} label="Load ELF" onClick={() => elfInput.current?.click()} title="Name backtrace addresses from your build" />
+          {!(primary.label === 'Lamp test') && <ToolbarButton icon={Lightbulb} label="Lamp test" onClick={runLampTest} />}
+          {primary.label !== 'Export report' && <ToolbarButton icon={Download} label="Export" onClick={exportReport} disabled={!incidents.length} />}
+          <ToolbarSeparator />
+          <ToolbarButton icon={CheckCheck} label="Clear acked" onClick={clearAcked} disabled={!incidents.some((i) => i.acked)} />
+          <ToolbarButton icon={Trash2} label="Clear" onClick={clearAll} disabled={!incidents.length && !bootTimes.length} />
+          <input ref={logInput} type="file" accept=".log,.txt,text/plain" onChange={openLog} className="hidden" data-testid="alerts-log-file" />
+          <input ref={elfInput} type="file" accept=".elf,.axf,.out" onChange={openElf} className="hidden" data-testid="alerts-elf-file" />
+        </Toolbar>
+      )}
+      footer={(
+        <>
+          <span>{incidents.length} incident(s), {unacked} unacknowledged</span>
+          <span>{bootTimes.length} {sample ? 'sample' : 'live'} boot banner(s)</span>
+          {message && <span role="status" className="text-amber-200">{message}</span>}
+          {sample && live.some((i) => !i.acked) && <span className="text-rose-300">Live alarms are waiting: exit the sample.</span>}
+        </>
+      )}
+    >
+      {sample && <DemoBanner>Made-up crash log stitched from several targets. No sound, pause or notification; serial monitoring carries on in the background.</DemoBanner>}
 
-          <form onSubmit={addCustomPattern} className="flex items-center">
-            <input
-              type="text"
-              value={customPattern}
-              onChange={(e) => setCustomPattern(e.target.value)}
-              placeholder="+ text or /regex/i"
-              className="bg-slate-950 border border-slate-800 rounded px-2 py-0.5 text-xs text-slate-200 outline-none focus:border-rose-500 w-36"
+      <div className="grid shrink-0 grid-cols-2 gap-1.5 @sm:grid-cols-5" aria-label="Alarm annunciator">
+        {TILES.map((tile) => {
+          const own = incidents.filter((i) => i.sigId === tile.id);
+          return (
+            <AlarmTile
+              key={tile.id}
+              testId={`alerts-tile-${tile.id}`}
+              label={tile.label}
+              hint={tile.hint}
+              state={tileState(tile.id)}
+              count={own.length}
+              last={own.length ? formatTime(own[0]) : ''}
+              selected={filter === tile.id}
+              onClick={() => { setFilter(filter === tile.id ? null : tile.id); setSelectedId(null); }}
             />
-          </form>
-        </div>
-        {patternWarning && <div className="text-[10px] text-amber-400">{patternWarning}</div>}
+          );
+        })}
+        <AlarmTile
+          testId="alerts-tile-loop"
+          label="Reboot loop"
+          hint={`${LOOP_COUNT} boots in ${LOOP_WINDOW_MS / 1000} s`}
+          state={lampTest || looping ? 'alarm' : 'clear'}
+          count={bootTimes.length}
+          selected={false}
+        />
       </div>
 
-      {/* Crash Incident Log Feed */}
-      <div className="space-y-1.5 pt-1">
-        <div className="flex items-center justify-between text-[10px] text-slate-500 uppercase font-bold">
-          <span>Detected Crash Incidents ({crashHistory.length})</span>
-          {crashHistory.length > 0 && (
-            <button
-              onClick={() => setCrashHistory([])}
-              className="text-slate-500 hover:text-rose-400"
-            >
-              Clear Log
-            </button>
-          )}
-        </div>
-
-        <div className="h-52 overflow-y-auto bg-[#030712] border border-slate-800 rounded-xl p-2.5 flex flex-col gap-2">
-          {crashHistory.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-slate-600 gap-1 select-none">
-              <ShieldAlert className="w-6 h-6 text-slate-800" />
-              <span>No crashes detected. Monitoring active UART stream...</span>
-            </div>
+      <div className="flex min-h-[22rem] flex-1 flex-col @md:min-h-[16rem]">
+        <SplitPane
+          initial={0.42}
+          min={240}
+          left={incidents.length === 0 ? (
+            <EmptyState
+              icon={Siren}
+              title="No crashes detected"
+              body={isConnected
+                ? 'Watching the serial stream. When a line matches an armed signature, its tile flashes and the dump is captured here.'
+                : 'Connect a serial port with the CONNECT button in the header, open a saved log file, or replay the sample to see how an alarm looks.'}
+              action={!sample && <ToolbarButton icon={FileText} label="Scan a saved log" onClick={() => logInput.current?.click()} />}
+            />
           ) : (
-            crashHistory.map((crash) => (
-              <div
-                key={crash.id}
-                className="bg-rose-950/20 border border-rose-500/40 rounded-lg p-2.5 flex flex-col gap-1 text-[11px]"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="text-slate-500 text-[10px]">{crash.time}</span>
-                    <span className="font-bold text-rose-400 uppercase bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-500/30">
-                      {crash.signature}
-                    </span>
-                  </div>
-
-                  <button
-                    onClick={() => copyCrashSnippet(crash)}
-                    className="flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200"
-                  >
-                    {copiedId === crash.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedId === crash.id ? 'COPIED' : 'COPY DUMP'}</span>
-                  </button>
-                </div>
-
-                <pre className="text-slate-300 font-mono text-[10px] whitespace-pre-wrap break-all bg-slate-950/70 p-1.5 rounded border border-slate-900">
-                  {crash.snippet}
-                </pre>
-              </div>
-            ))
+            <div className="min-h-0 overflow-auto rounded-lg border border-slate-800 bg-slate-950/80">
+              <IncidentList rows={rows} decoded={decoded} selectedId={selected?.id} onSelect={setSelectedId} onAck={ack} />
+            </div>
           )}
-        </div>
+          right={(
+            <div className="flex min-h-0 flex-1 flex-col rounded-lg border border-slate-800 bg-slate-950/80">
+              <div role="tablist" className="flex shrink-0 flex-wrap border-b border-slate-800 bg-slate-900/70">
+                {TABS.map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === id}
+                    onClick={() => setTab(id)}
+                    className={`border-b-2 px-3 py-1.5 text-xs font-bold uppercase tracking-wide ${tab === id ? 'border-rose-400 text-rose-200' : 'border-transparent text-slate-300 hover:text-slate-50'}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div role="tabpanel" className="min-h-0 flex-1 overflow-auto">
+                {tab === 'rules' && (
+                  <RulesView
+                    rules={rules}
+                    warning={ruleWarning}
+                    onAdd={addRule}
+                    onSignature={(id, patch) => setRules((r) => ({ ...r, signatures: { ...r.signatures, [id]: { ...r.signatures[id], ...patch } } }))}
+                    onCustom={(pattern, patch) => setRules((r) => ({ ...r, custom: r.custom.map((c) => (c.pattern === pattern ? { ...c, ...patch } : c)) }))}
+                    onRemove={(pattern) => setRules((r) => ({ ...r, custom: r.custom.filter((c) => c.pattern !== pattern) }))}
+                    onReset={() => { setRules(defaultRules()); setRuleWarning(''); }}
+                  />
+                )}
+                {tab !== 'rules' && !selected && <p className="px-3 py-4 text-slate-300">Select an incident to see its captured lines and decode.</p>}
+                {tab === 'context' && selected && <ContextView incident={selected} copied={copied === incidentText(selected)} onCopy={copy} onSave={saveDump} />}
+                {tab === 'decode' && selected && (
+                  <DecodeView
+                    decode={decoded.get(selected.id)}
+                    symbolSource={symbols ? symbols.name : sample ? 'sample symbol table' : ''}
+                    onLoadElf={() => elfInput.current?.click()}
+                    onCopy={copy}
+                    copied={copied === decoded.get(selected.id).command}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+        />
       </div>
-    </div>
+    </ProductShell>
   );
 }
