@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   createPlotterEngine, createTrigger, detectEdge, decimateMinMax, channelStats, visibleRange,
   spectrum, dominantBin, estimateSampleRate, buildPlotCsv, parseColumns, applyChannelScale,
-  serializePlotConfig, parsePlotConfig
+  serializePlotConfig, parsePlotConfig, movingAverage, measure, niceStep, verticalAxis, autosetPlan,
+  captureFrom, parsePlotCsv
 } from '../src/utils/plotterCore.js';
 
 const enc = (s) => new TextEncoder().encode(s);
@@ -186,5 +187,85 @@ describe('export and config', () => {
     expect(parseColumns('0, 2;3')).toEqual([0, 2, 3]);
     expect(parseColumns('')).toBeNull();
     expect(parseColumns('a')).toBeNull();
+  });
+});
+
+describe('filter, measurements, vertical axis', () => {
+  it('averages a trailing window and keeps gaps', () => {
+    expect(movingAverage([2, 4, undefined, 8], 2)).toEqual([2, 3, undefined, 6]);
+    expect(movingAverage([1, 2], 0)).toEqual([1, 2]);
+  });
+
+  it('measures peak-to-peak, frequency and period of a sine', () => {
+    const x = Array.from({ length: 1000 }, (_, i) => 2 + Math.sin((2 * Math.PI * 25 * i) / 1000));
+    const m = measure(x, 1000);
+    expect(m.vpp).toBeCloseTo(2, 2);
+    expect(m.freq).toBeCloseTo(25, 1);
+    expect(m.period).toBeCloseTo(0.04, 3);
+  });
+
+  it('gives no frequency for a flat signal or an unknown rate', () => {
+    expect(measure([5, 5, 5, 5], 100).freq).toBeNull();
+    expect(measure([0, 1, 0, 1, 0, 1], 0).freq).toBeNull();
+    expect(measure([], 100)).toBeNull();
+  });
+
+  it('chooses 1-2-5 divisions that contain the data', () => {
+    expect([0.3, 1, 3, 70].map(niceStep)).toEqual([0.5, 1, 5, 100]);
+    const a = verticalAxis([[0, 3.3]]);
+    expect(a.center - 4 * a.perDiv).toBeLessThanOrEqual(0);
+    expect(a.center + 4 * a.perDiv).toBeGreaterThanOrEqual(3.3);
+    expect(verticalAxis([], { auto: false, min: -40, max: 40 })).toEqual({ perDiv: 10, center: 0 });
+  });
+
+  it('averages the sample rate over bursts and ignores pauses', () => {
+    const burst = Array.from({ length: 100 }, (_, i) => ({ t: Math.floor(i / 5) * 50, values: [0] }));
+    expect(estimateSampleRate(burst)).toBeGreaterThan(95);
+    expect(estimateSampleRate(burst)).toBeLessThan(110);
+    const paused = [0, 10, 20, 30, 40, 60000, 60010].map((t) => ({ t, values: [0] }));
+    expect(estimateSampleRate(paused)).toBeCloseTo(100);
+  });
+});
+
+describe('autoset and recorded trigger', () => {
+  const points = Array.from({ length: 1000 }, (_, i) => ({ t: i, values: [1, i % 100 < 50 ? 0 : 4] }));
+
+  it('picks the periodic channel, its mid level and a window of three periods', () => {
+    expect(autosetPlan(points, 2)).toEqual({ channel: 1, level: 2, windowSize: 300 });
+    expect(autosetPlan(points, 1)).toBeNull();
+  });
+
+  it('captures the last edge in normal mode and the first in single mode', () => {
+    const cfg = { channel: 1, level: 2, edge: 'rising', pre: 10, post: 10 };
+    expect(captureFrom(points, { ...cfg, single: true }).points[10].t).toBe(50);
+    expect(captureFrom(points, { ...cfg, single: false }).points[10].t).toBe(950);
+    expect(captureFrom(points, { ...cfg, level: 99 })).toBeNull();
+  });
+});
+
+describe('CSV import and channel setup', () => {
+  it('reads back its own export', () => {
+    const src = [{ t: 0, values: [1, undefined] }, { t: 1500, values: [2, 3] }];
+    const back = parsePlotCsv(buildPlotCsv(src, ['a', 'b,c']));
+    expect(back.names).toEqual(['a', 'b,c']);
+    expect(back.points).toEqual(src);
+  });
+
+  it('reads a headerless CSV with no time column', () => {
+    const d = parsePlotCsv('1,2\r\n3,4\r\n');
+    expect(d.names).toEqual([undefined, undefined]);
+    expect(d.points.map((p) => p.values)).toEqual([[1, 2], [3, 4]]);
+    expect(estimateSampleRate(d.points)).toBeNull();
+  });
+
+  it('names the line and column of a bad cell', () => {
+    expect(() => parsePlotCsv('a,b\n1,2\n3,oops\n')).toThrow('Line 3, column 2: "oops" is not a number');
+    expect(() => parsePlotCsv('')).toThrow('empty');
+    expect(() => parsePlotCsv('a,b\n')).toThrow('No numeric rows');
+  });
+
+  it('keeps channel name, colour, division, position and filter in a saved setup', () => {
+    const cfg = { name: 'Vin', color: 3, vdiv: 2, pos: -3, avg: 8, scale: 1, offset: 0, unit: 'V' };
+    expect(parsePlotConfig(serializePlotConfig({ channelCfg: { 0: cfg } })).channelCfg[0]).toEqual(cfg);
   });
 });
