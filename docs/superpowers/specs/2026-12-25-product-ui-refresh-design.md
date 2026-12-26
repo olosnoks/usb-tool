@@ -96,6 +96,17 @@ article (what it does, how-to, limits, screenshots) and the README row.
 - **Wiki:** step-by-step how-tos for each main job with a screenshot at every step,
   plus limits and troubleshooting.
 
+- **No device:** every hardware tool gets a clearly labelled sample-device mode
+  (`DemoNotice` visible the whole time it is on) so people can explore it without
+  hardware; wiki screenshots use it for populated states.
+- **Density:** pro-dense, like a packet analyser or logic analyser.
+- **Pain points to remove:** tiny grey text, everything-is-a-card layouts, no clear main
+  action, no personality. Content text is at least 12 px and high contrast; labels are
+  never the dimmest grey on the dark background.
+- **Rollout:** all six groups run now, one PR per group, stacked in order (USB Devices,
+  Serial and Console, Flash and Buses, Radio and Wireless, Network and Web, Crypto, Data
+  and Reference) because they share the wiki and guide files.
+
 ## Left to the builder
 
 Exact component props, per-tool accent choice, which screenshot states best explain each
