@@ -16,8 +16,8 @@ import { fromHex, hex } from './bytes.js';
  * @param {object|string|null} markers  actions JSON (object or text); ignored when `labels` is given
  * @param {number|null} device  USB device address; default = the one with the most OUT data
  * @param {string[]|null} labels  action labels in order, for captures without markers (split on gaps)
- * @param {{onProgress?: function(string, number), markerOffset?: number}} [opts]  progress callback (stage, 0..1) and a
- *   seconds offset added to every marker time
+ * @param {{onProgress?: function(string, number), markerOffset?: number, onActions?: function(Action[])}} [opts]
+ *   progress callback (stage, 0..1), a seconds offset added to every marker time, and the assigned actions
  */
 export function analyze(capture, markers = null, device = null, labels = null, opts = {}) {
   const progress = (stage, f) => { if (opts && opts.onProgress) opts.onProgress(stage, f); };
@@ -64,6 +64,7 @@ export function analyze(capture, markers = null, device = null, labels = null, o
     ts = ts.filter((t) => !drop.has(t));
   }
   const acts = assign(ts, marks);
+  if (opts && opts.onActions) opts.onActions(acts);
   progress('Inferring commands', 0.55);
   const proto = infer(acts, vid, pid);
   proto.switches = find_switches(acts, proto.commands);

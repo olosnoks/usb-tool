@@ -15,11 +15,26 @@ export function protocol_json(proto) {
   );
 }
 
+/** Frame-level view of the result, for the packet list and the Commands view (plain, cloneable data). */
+export function annotations(proto, acts = []) {
+  const field = (f) => ({ offset: f.offset, width: f.width, kind: f.kind, text: f.describe() });
+  const commands = proto.commands.flatMap((c) => [c, ...(c.steps || [])]).map((c) => ({
+    name: c.name, endpoint: c.endpoint, xfer_type: c.xfer_type, length: c.length, confidence: c.confidence,
+    frames: c.frames, samples: c.samples, notes: c.notes, fields: c.fields.map(field),
+  }));
+  const replies = (proto.responses || []).map((r) => ({
+    query: r.query, frames: r.samples.map((s) => s[3]), fields: r.fields.map(field),
+  }));
+  return { commands, replies, actions: acts.map((a) => ({ label: a.label, frames: a.transfers.map((t) => t.frame) })) };
+}
+
 export async function run_job(msg, post) {
   const { id, bytes, name, markers = null, labels = null, device = null, markerOffset = 0 } = msg;
   try {
+    let acts = [];
     const proto = analyze(bytes, markers, device, labels, {
       markerOffset,
+      onActions: (a) => { acts = a; },
       onProgress: (stage, fraction) => post({ type: 'progress', id, stage, fraction }),
     });
     post({ type: 'progress', id, stage: 'Rendering outputs', fraction: 0.9 });
@@ -35,6 +50,7 @@ export async function run_job(msg, post) {
         scaffold: generateScaffold(proto),
         dissector: generateDissector(proto, base),
         json: protocol_json(proto),
+        annotations: annotations(proto, acts),
       },
     });
   } catch (err) {
