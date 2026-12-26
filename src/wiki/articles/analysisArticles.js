@@ -8,247 +8,165 @@ export const ANALYSIS_ARTICLES = [
     id: 'packet-analyzer',
     toolId: 'packet-analyzer',
     category: 'analysis',
-    title: 'Packet & Protocol Lab — 802.11 Dissector, PCAP & Packet Framer',
-    summary: 'Master raw 802.11 Wi-Fi promiscuous frame capture, EAPOL 4-way handshakes, PCAP export for Wireshark, hex stream slicing, and custom serial protocol framing.',
-    tags: ['Wi-Fi', '802.11', 'PCAP', 'Packet Framer', 'Hex Stream', 'Dissector', 'EAPOL', 'Handshake', 'Wireshark'],
-    readTime: '24 min read',
+    title: 'Packet & Protocol Lab: Dissector, Hex Stream, Framer and Kismet',
+    summary: 'Paste hex, open a pcap or pcapng, or follow a serial port: layered protocol tree with byte highlighting, checksum and CRC verifier, struct templates, display filter, framer and a Kismet client. Includes a sample capture.',
+    tags: ['Wi-Fi', '802.11', 'PCAP', 'pcapng', 'Packet Framer', 'Hex Stream', 'Dissector', 'EAPOL', 'CRC', 'Checksum', 'SLIP', 'COBS', 'Modbus', 'NMEA', 'Kismet', 'Wireshark'],
+    readTime: '9 min read',
     content: `
-# Packet & Protocol Lab — 802.11 Dissector & PCAP Studio
+# Packet & Protocol Lab (PKT-LAB)
 
-The **Packet & Protocol Lab** groups four packet-inspection views: a capture viewer that opens radiotap \`.pcap\` files (or follows a serial stream) and exports CSV / \`.pcap\`, a Kismet Studio client for Alfa-style Wi-Fi monitor setups, a live hex stream viewer and a custom serial packet framer (start/end bytes, fixed length or SLIP).
+A protocol dissection bench in the browser: give it bytes, and it shows the layers, the fields and where each one sits in the hex. It stands in for the file-viewing side of a desktop protocol analyser such as Wireshark, plus a serial hex monitor and a framer.
 
----
+Everything in the frame list comes from bytes you supplied (pasted, opened from a file, or received on the serial port) or from the built-in sample, which is labelled SAMPLE the whole time it is loaded.
 
-### 1. What Is This Tool & Why Do You Need It?
+## What you need
 
-Normally, network cards filter out Wi-Fi frames that aren't addressed to your specific computer. In cybersecurity auditing and wireless protocol development, you need to see **everything** in the air: beacon frames announcing access points, probe requests from smartphones searching for known home Wi-Fi networks, deauthentication packets, and cryptographic key exchanges.
+- A current desktop browser. Following a serial port needs Web Serial (Chrome or Edge).
+- Nothing else for pasted bytes and capture files.
+- For the live views: a serial device connected with **CONNECT** in the header.
+- For the Kismet view: a running Kismet server, which does the radio work itself.
 
-The **Packet & Protocol Lab** has four sub-tabs: a **Wi-Fi & PCAP Analyzer** that opens captures, a live **Kismet Studio** client for a real Kismet server, a **Hex Stream Viewer** for the shared serial stream, and a **Packet Framer** that slices that stream into packets. The analyzer starts empty: it does not capture raw 802.11 itself. You capture with a sniffer (Kismet, Wireshark, an ESP32 sniffer that writes a pcap) and **Open capture** the radiotap \`.pcap\` / \`.cap\` file, or tick **Follow serial stream** to turn serial lines into rows. The 802.11 background below explains the formats you will meet when using sniffers and Kismet.
+![The empty lab](/wiki/shots/packet-analyzer-start.png)
 
----
+## Dissect pasted bytes
 
-### 2. How 802.11 Promiscuous Sniffing Works Under the Hood
+1. Copy bytes from a log, a debugger or Wireshark and paste them under **Paste bytes**. Plain hex, hex dumps with offsets (Wireshark, xxd, hexdump -C, tcpdump -x), Base64 and C arrays are recognised. A blank line starts another frame.
 
-When an ESP32 Wi-Fi radio enters promiscuous mode (\`esp_wifi_set_promiscuous(true)\`), the baseband MAC filter is bypassed. Every valid RF packet on the tuned 2.4GHz channel is captured and delivered to the software callback with an \`esp_wifi_promiscuous_pkt_t\` header containing:
-- **RSSI (Received Signal Strength Indicator)**: Received power in dBm (e.g. \`-45 dBm\` is strong, \`-88 dBm\` is faint).
-- **Secondary Channel / Channel Frequency**: Which 20MHz/40MHz channel the frame arrived on.
-- **Timestamp & Noise Floor**: Internal microsecond hardware clock.
+![A hex dump pasted into the input rail](/wiki/shots/packet-analyzer-paste.png)
 
-#### The IEEE 802.11 MAC Frame Structure
-Every raw Wi-Fi frame conforms to this binary format:
-\`\`\`
-+--------------------+--------------+--------------+--------------+--------------+-------------+---------------+----------+
-| Frame Control (2B) | Duration(2B) | Address 1(6B)| Address 2(6B)| Address 3(6B)| Seq Ctrl(2B)| Payload (N B) | FCS (4B) |
-+--------------------+--------------+--------------+--------------+--------------+-------------+---------------+----------+
-\`\`\`
+2. Leave **Paste as** on Auto detect, or pick the link type, and press **Decode bytes**. The note above the list says how the text was read.
 
-<details>
-<summary>Deep Dive: 802.11 Frame Control Bitmask & EAPOL 4-Way Handshake Cryptographic Math</summary>
+![The pasted frame decoded down to DNS](/wiki/shots/packet-analyzer-decoded.png)
 
-#### 16-Bit Frame Control Field Bitmask
-The first 2 bytes of every 802.11 packet dictate how the rest of the MAC header must be parsed:
+3. If the guess is wrong, change **Decode as** above the layer tree. The same bytes are decoded again.
 
-| Bit Range | Field Name | Meaning & Common Values |
-| :--- | :--- | :--- |
-| **B0 - B1** | Protocol Version | Always \`00\` in modern 802.11 networks. |
-| **B2 - B3** | Type | \`00\` = Management, \`01\` = Control, \`10\` = Data, \`11\` = Reserved. |
-| **B4 - B7** | Subtype | Detailed frame action (e.g. \`1000\` = Beacon, \`0100\` = Probe Req, \`1100\` = Deauth). |
-| **B8** | To DS | \`1\` if destination is the Distribution System (wired AP backbone). |
-| **B9** | From DS | \`1\` if frame originated from the Distribution System. |
-| **B10** | More Fragments | \`1\` if higher-layer packet was fragmented into multiple frames. |
-| **B11** | Retry | \`1\` if frame is a retransmission due to missing 802.11 ACK. |
-| **B12** | Power Mgmt | \`1\` if transmitter station is entering 802.11 Power Save mode. |
-| **B13** | More Data | \`1\` if AP has buffered frames ready for power-saving station. |
-| **B14** | Protected Frame | \`1\` if payload is encrypted (WEP, TKIP, CCMP AES, GCMP). |
-| **B15** | Order | \`1\` if StrictlyOrdered transmission service is requested. |
+## Open a capture file
 
-#### EAPOL 4-Way Handshake Mathematical Key Derivation
-To authenticate and generate the session encryption keys without transmitting passwords over the air, WPA/WPA2 utilizes the 4-way handshake:
+1. Press **Open capture** and choose a .pcap or .pcapng file, a text file of hex, or a .bin (read as one frame).
+2. Every packet becomes a row. Files above 64 MiB are refused and only the first 20,000 packets are loaded; the note says when that happens.
 
-1. **PMK (Pairwise Master Key)**: Derived from the WPA passphrase and SSID using PBKDF2:
-   \`\`\`text
-   PMK = PBKDF2(HMAC-SHA1, Passphrase, SSID, 4096 iterations, 256 bits)
-   \`\`\`
-2. **Message 1 (AP -> Station)**: The AP generates a 256-bit random number called the **ANonce** and transmits it with a Key Replay Counter.
-3. **Message 2 (Station -> AP)**: The station generates its own 256-bit random number called the **SNonce**. The station now has all 5 inputs to derive the **PTK (Pairwise Transient Key)**:
-   \`\`\`text
-   PTK = PRF-512(PMK, "Pairwise key expansion", Min(AA,SPA) || Max(AA,SPA) || Min(ANonce,SNonce) || Max(ANonce,SNonce))
-   \`\`\`
-   - \`AA\`: Access Point MAC Address (6 bytes).
-   - \`SPA\`: Station Supplicant MAC Address (6 bytes).
-   - The station calculates a **MIC (Message Integrity Code)** using the KCK (Key Confirmation Key, bits 0-127 of PTK) and attaches it to Message 2.
-4. **Message 3 (AP -> Station)**: The AP verifies the MIC, increments the replay counter, and transmits the **GTK (Group Temporal Key)** encrypted with the KEK (Key Encryption Key).
-5. **Message 4 (Station -> AP)**: Final confirmation MIC from the station. Both sides now activate AES-CCMP encryption.
+![A radiotap capture opened from disk](/wiki/shots/packet-analyzer-open.png)
 
-</details>
+## Read a frame
 
-<details>
-<summary>Custom Protocol Framer: SLIP & Byte Stuffing Background</summary>
+1. No capture at hand? Press **Load sample capture**: Wi-Fi frames, Ethernet and IP traffic, Modbus and NMEA, built with correct checksums.
 
-The **Packet Framer** supports three framing modes: **Start / End Byte** (custom hex delimiters, default \`0xAA\` / \`0x55\`), **Fixed Length** (default 16 bytes) and **SLIP (0xC0)**. COBS is background only: it appears in the tab's name but the framer has no COBS mode.
+![The sample capture, lamp reading SAMPLE](/wiki/shots/packet-analyzer-sample.png)
 
-#### SLIP (Serial Line Internet Protocol — RFC 1055)
-- **Frame End**: \`0xC0\` (Octal \`0300\`).
-- **Frame Escape**: \`0xDB\` (Octal \`0333\`).
-- If data byte is \`0xC0\`, the sender replaces it with \`0xDB 0xDC\`.
-- If data byte is \`0xDB\`, the sender replaces it with \`0xDB 0xDD\`.
-- The tool's SLIP mode cuts the stream at \`0xC0\` boundaries. It does not un-escape the payload.
+2. Click a field in the layer tree. Its bytes light up in the hex pane, and **Values & bits** shows them as integers, floats, time, addresses and text in both byte orders. Clicking a byte selects the field that holds it; shift-click extends the selection.
 
-#### COBS (Consistent Overhead Byte Stuffing) — background
-- Encodes a packet of *N* bytes with at most $\lfloor N/254 \rfloor + 1$ bytes of overhead.
-- Removes all zero (\`0x00\`) bytes from the payload so \`0x00\` can serve as the packet delimiter.
+![The SSID field selected, its bytes highlighted](/wiki/shots/packet-analyzer-field.png)
 
-</details>
+## Verify checksums and CRCs
 
----
+1. Select a frame and open **Checksum / CRC**. Checksums carried by the frame (IPv4, TCP, UDP, ICMP, 802.11 FCS, Modbus CRC, NMEA) are recomputed and marked PASS or FAIL.
+2. Below, nine algorithms run over the selected bytes (or the whole frame). **Follows** tells you the bytes right after the range hold that value, which is how you find the checksum of an unknown protocol: select everything up to the suspected field.
 
-### 3. Complete UI Control Mapping
+![Stored and computed checksums of an ICMP frame](/wiki/shots/packet-analyzer-checksum.png)
 
-**Lab sub-tabs**
+## Lay your own structure over the bytes
 
-| UI Element | Type | Purpose & Behavior |
-| :--- | :--- | :--- |
-| **Wi-Fi & PCAP Analyzer** | Tab | Sample-frame viewer (802.11, EAPOL, NMEA, Modbus examples). |
-| **Kismet Studio (Alfa / 802.11)** | Tab | Live client for a Kismet server. |
-| **Hex Stream Viewer** | Tab | Live hex/ASCII view of the shared serial byte stream. |
-| **Packet Framer (SLIP / COBS)** | Tab | Frames the byte stream by start/end bytes, fixed length or SLIP. |
+1. Select the byte where the structure starts and open **Struct template**.
+2. Type fields such as \`u8 unit; u16be address; char[4] tag; u16le crc\`. Types are u8, i8, u16, i16, u32, i32, u64, i64, f32, f64 (with be or le), char[n], bytes[n], mac and ipv4. Click a row to highlight its bytes.
 
-**Wi-Fi & PCAP Analyzer**
+![A template applied to a Modbus response](/wiki/shots/packet-analyzer-template.png)
 
-| UI Element | Type | Purpose & Behavior |
-| :--- | :--- | :--- |
-| **Open capture** | File button | Opens a radiotap \`.pcap\` / \`.cap\` file and dissects every packet (802.11 type/subtype, addresses, SSID, channel, RSSI). An unreadable file shows "Could not open ...". |
-| **Clear** | Button | Empties the packet table. |
-| **Load demo frames** | Button | Loads five built-in example frames (beacon, probe request, EAPOL message 1, NMEA sentence, Modbus response). They are not captured from anything: a **DEMO DATA** badge is shown while they are in the table. |
-| **Export CSV** | Button | Downloads the table as \`skons_packet_capture.csv\`. |
-| **Export .pcap** | Button | Writes the frames that came from an opened capture as a real radiotap \`skons_packet_capture.pcap\` for Wireshark. Disabled when no pcap-origin frames are loaded (serial and demo rows are not packets). |
-| **Filter by MAC, SSID, protocol...** | Text Input | Live filter on protocol, source, destination or SSID. |
-| **ALL / Management / Data / Serial** | Buttons | Filter by frame type. |
-| **Follow serial stream** | Checkbox | Turns newly received serial lines (split at LF, or every 512 bytes) into "Serial" rows; NMEA sentences are labelled as such. It ignores data received before you ticked it, and removes demo frames. **Status** shows LIVE while data arrived in the last 5 seconds, otherwise IDLE. |
-| **Frames** | Counter | Number of rows matching the filter. Only the first 1,000 are listed; narrow the filter to see the rest. |
-| **Packet Capture Stream** | Table | Time, Protocol, Source, Destination / SSID and RSSI per frame. |
-| **Frame Details & Hex Inspector** | Panel | Frame type, channel, addresses (Addr1-3 for 802.11), BSSID, payload length and raw hex of the selected row. |
+## Filter the list
 
-**Hex Stream Viewer**
+1. Type in **Display filter**. Protocol names (\`eapol\`, \`dns\`), comparisons (\`wlan.ssid == "Example-Lab"\`, \`tcp.port == 80\`, \`frame.len > 100\`, \`tls.sni contains example\`), \`&&\`, \`||\`, \`!\` and parentheses work. Any other word is a text search.
+2. A mistake is reported with its position, and the list stays unfiltered.
 
-| UI Element | Type | Purpose & Behavior |
-| :--- | :--- | :--- |
-| **8-Byte / 16-Byte** | Toggle | Bytes per row. |
-| **Search hex (e.g. 55 AA)...** | Text Input | Highlights matching byte sequences. |
-| **Auto-scroll** | Icon button | Follows incoming bytes. |
-| **HEX / C[]** | Buttons | Copy the visible bytes as a hex string or a C array. |
-| **Clear Hex Stream Buffer** | Icon button | Clears the hex stream buffer. |
+![The list filtered to EAPOL](/wiki/shots/packet-analyzer-filter.png)
 
-**Packet Framer**
+Fields: \`wlan.addr/sa/da/bssid/ssid/type/subtype\`, \`eapol.msg\`, \`radiotap.rssi\`, \`eth.src/dst/addr/type\`, \`vlan.id\`, \`ip.src/dst/addr/ttl/proto\`, \`ipv6.addr\`, \`tcp.port/srcport/dstport/flags.syn\`, \`udp.port\`, \`arp.ip\`, \`dns.qry.name\`, \`dhcp.hostname\`, \`http.host\`, \`tls.sni\`, \`modbus.slave/func\`, \`frame.len/number\`.
 
-| UI Element | Type | Purpose & Behavior |
-| :--- | :--- | :--- |
-| **Start / End Byte, Fixed Length, SLIP (0xC0)** | Buttons | Framing mode. |
-| **START / END / LENGTH** | Inputs | Frame delimiter bytes (hex) or fixed frame length. |
-| **Pause / Resume** | Button | Pauses frame extraction. |
-| **Search hex bytes or ASCII payload...** | Text Input | Filters the framed packets. |
-| **Export JSON** | Button | Downloads the framed packets. |
-| **Clear Packets** | Button | Empties the packet list. |
+## Review your own Wi-Fi network
 
----
+1. Open a capture of your network and press **Networks**.
+2. Each network shows channel, security (from its beacons), stations seen and which of the four EAPOL messages are present. Probing stations are listed with the names they asked for. It reports only what is in the loaded frames; it does not test or recover any key.
 
-#### Walkthrough A: Framing a Binary Serial Stream
-1. Connect your device from the header so bytes flow into the shared stream.
-2. Open the **Packet Framer (SLIP / COBS)** sub-tab.
-3. Pick **Start / End Byte** and enter the **START** / **END** bytes (e.g. \`0xAA\` and \`0x55\`), or choose **Fixed Length** (set **LENGTH**) or **SLIP (0xC0)**.
-4. Each complete frame appears in the table with Time, Bytes, Opcode (the second byte), Hex Payload and ASCII. Use the search box to filter by hex or ASCII.
-5. Click a row to open the **Packet Inspector**, which also shows its CRC-16/Modbus.
-6. Click **Export JSON** to save the framed packets. Use the pause button to freeze capture.
+![Networks seen in the sample](/wiki/shots/packet-analyzer-networks.png)
 
-#### Walkthrough C: Inspecting a Capture File
-1. Open the **Wi-Fi & PCAP Analyzer** sub-tab. It starts empty.
-2. Click **Open capture** and pick a radiotap \`.pcap\` / \`.cap\` file (for example one saved by Kismet or Wireshark).
-3. Filter with the search box or the **ALL / Management / Data / Serial** buttons.
-4. Click a row to see its addresses, BSSID, SSID, channel, length and raw hex in the details pane.
-5. **Export CSV** saves the table; **Export .pcap** writes the opened packets back out as a radiotap \`.pcap\`.
-6. No capture handy? **Load demo frames** shows five labelled example rows (a **DEMO DATA** badge is displayed) so you can try the filters.
+**Protocols** counts frames and bytes per protocol.
 
-<details>
-<summary>Deep Dive: Alfa Network Wi-Fi Adapters & Kismet REST / WebSocket Architecture</summary>
+## Export
 
-#### 1. Alfa Wi-Fi Adapter Chipset Matrix
-Alfa Network USB adapters are the global gold standard for 802.11 monitor mode, raw frame capture, and penetration auditing:
+- **CSV** writes the listed rows (after the filter), with each frame's hex.
+- **.pcap** writes the listed packets that have a capture link type. A pcap file holds one link type, so the most common one is written and the note says how many rows were left out. Serial protocols and raw bytes are not packets: use CSV for them.
+- **Clear** empties the list.
 
-| Model | Silicon Chipset | Frequency Bands | Max Radiated Power | Linux Kernel Driver | Special Characteristics |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **AWUS036ACH** | Realtek RTL8812AU | 2.4 GHz & 5 GHz (802.11ac) | Up to 1000 mW (30 dBm) | \`rtl8812au-dkms\` | 2x2 MIMO dual-dipole. The most widely deployed dual-band 802.11ac audit card. |
-| **AWUS1900** | Realtek RTL8814AU | 2.4 GHz & 5 GHz (802.11ac) | High Power (Quad Amp) | \`rtl8814au-dkms\` | 4T4R quad-antenna array for high-density enterprise 5GHz spectrum audits. |
-| **AWUS036NHA** | Qualcomm Atheros AR9271 | 2.4 GHz (802.11b/g/n) | 28 dBm | \`ath9k_htc\` (In-Tree) | 100% open-source firmware. Legendary frame injection and low-level MAC stability. |
-| **AWUS036AXM** | MediaTek MT7921AUN | 2.4, 5 & 6 GHz (Wi-Fi 6E) | Standard High Efficiency | \`mt7921u\` (Linux 5.18+) | Next-gen Wi-Fi 6E (802.11ax) capture supporting pristine 6GHz UNII-5 to UNII-8 channels. |
-| **AWUS036NH** | Ralink RT3070 | 2.4 GHz (802.11b/g/n) | 2000 mW (Ultra-High) | \`rt2800usb\` (In-Tree) | Exceptional receiver sensitivity for long-range rural or perimeter auditing. |
-| **Panda PAU09** | Ralink RT5572 | 2.4 GHz & 5 GHz (802.11a/b/g/n N600) | High Gain Dual-Band | \`rt2800usb\` (In-Tree) | Dual-band 2x2:2 MIMO (300Mbps + 300Mbps) with out-of-the-box monitor mode & frame injection. |
+## Follow the serial port
 
-#### 2. Kismet Daemon REST & WebSocket API Specification
-Kismet functions as a headless multi-threaded C++ RF capture engine serving real-time JSON and WebSockets on port \`2501\`:
-- \`GET /system/status.json\`: Server health, memory, thread pool, and total packets per second.
-- \`GET /devices/views/all/devices.json\`: Master device catalog containing BSSID, SSID, channel frequency, signal RSSI (min/max/current), cryptography types, associated clients, and OUI vendors.
-- \`GET /alerts/all_alerts.json\`: Wireless Intrusion Detection System (WIDS) alerts (Deauth floods, Rogue APs, Channel hop violations).
-- \`GET /channels/channels.json\`: Channel utilization and RF congestion across 2.4GHz and 5GHz bands.
-- \`GET /pcap/all.pcapng\`: Real-time streaming PCAP-NG capture file directly from monitor interfaces.
-- \`ws://localhost:2501/devices/views/all/devices.ws\`: High-throughput binary WebSocket stream pushing delta device updates without polling overhead.
+1. Connect the device with **CONNECT** in the header.
+2. Under **Live serial**, choose how to split the stream (line feed, SLIP END or COBS zero) and tick **Follow serial stream**. Only bytes received from then on are used; bytes you send are ignored.
+3. The lamp reads LIVE while bytes arrive, IDLE after 5 seconds of silence, and Serial offline if the port goes away.
 
-#### 3. WIDS Alerts
-The **WIDS Intrusion Alerts** tab lists the alerts Kismet itself raises (the tool polls the server's alert list and colors them by severity). Typical Kismet alerts cover deauthentication floods, suspected rogue / evil-twin access points and malformed probe responses. The detection thresholds belong to Kismet, not to this tool.
+## Watch the byte stream
 
-</details>
+1. Open **Byte stream** to see every byte on the shared port as hex and ASCII, RX in white and TX in amber. Search, copy as HEX, C array or ASCII, or press **Load sample bytes** to try it.
+2. **Dissect RX** sends the received bytes to the dissector as one frame.
 
-#### Walkthrough B: Dual-Band Auditing with Alfa AWUS036ACH & Kismet Studio
-1. Plug your Alfa AWUS036ACH or AWUS1900 adapter into your workstation USB 3.0 port.
-2. Open a terminal and put the Alfa adapter into monitor mode:
-   \`\`\`bash
-   sudo airmon-ng check kill && sudo airmon-ng start wlan1
-   kismet -c wlan1mon
-   \`\`\`
-3. In Skon's USB Tool, switch to the **Kismet Studio (Alfa / 802.11)** tab.
-4. Set the server URL (default \`http://localhost:2501\`) and, if Kismet needs a login, its API key or \`user:password\`, then click **Connect Kismet**.
-5. If this page is served over https (or Kismet doesn't send CORS headers), the browser will block the direct call. Click **Docker backend** in the proxy bar, bring up the \`cors-proxy\` service, set it as the proxy, and connect again — requests then route through \`localhost:47101\` to Kismet. Kismet still does all the radio capture itself.
-6. The device catalog populates with dual-band 2.4 GHz and 5 GHz Access Points and client stations from the live server.
-7. Switch to **Channels & Congestion** to identify clear 5 GHz DFS channels or examine 2.4 GHz channel overlap on 1, 6, and 11.
-8. Check the **WIDS Intrusion Alerts** tab to monitor for deauth floods, rogue APs, or beacon injection attacks in real time!
-9. Click **WiGLE CSV** to export geolocated access points for wireless mapping submission.
+![The byte stream view with sample bytes](/wiki/shots/packet-analyzer-stream.png)
 
----
+## Cut a stream into frames
 
-### 5. Complete Troubleshooting & Diagnostic Matrix
+1. Open **Framer** and pick the boundary: start and end byte, fixed length, SLIP, COBS or lines.
+2. It reads the received serial bytes, or paste bytes and press **Frame these bytes** (or **Load sample stream**).
+3. Click a row for its hex, CRC-16/Modbus and, for SLIP and COBS, the un-stuffed payload. **Open in dissector** decodes it; **Export JSON** saves the list.
 
-| Error Message / Symptom | Root Cause | Engineering Solution |
-| :--- | :--- | :--- |
-| **Packets table is empty** | The Wi-Fi & PCAP Analyzer starts empty and after **Clear**. | Click **Open capture** to load a \`.pcap\`, tick **Follow serial stream**, or click **Load demo frames** for labelled examples. |
-| **"Could not open ..." after Open capture** | The file is not a classic pcap in the radiotap (802.11) link type. | Re-save the capture as pcap with the IEEE 802.11 radiotap link type (pcapng files must be converted). |
-| **Export .pcap is greyed out** | Only frames from an opened capture can be written back as a pcap. | Open a capture first; serial and demo rows are not packets. |
-| **Hex Stream Viewer / Packet Framer show nothing** | No serial device is connected, or nothing is arriving. | Connect a board from the header, then check that the Terminal shows traffic. |
-| **Packet Framer finds no packets** | Start/End bytes or length do not match the stream. | Check the **START** / **END** hex values (e.g. \`0xAA\`, \`0x55\`), the **LENGTH**, or switch to **SLIP (0xC0)**. Framing is paused if the pause button is active. |
-| **Cannot Connect to Kismet (Port 2501)** | Kismet daemon is not running or blocked by local firewall. | Run \`kismet -c wlan1mon\` in terminal. Verify \`http://localhost:2501\` responds in browser. |
-| **Connect fails only from the hosted (https) site** | Browser blocks a plain-http / non-CORS Kismet from an https page. | Run the \`cors-proxy\` Docker backend and set it as the proxy in Kismet Studio's proxy bar; requests then reach Kismet via \`localhost:47101\`. |
-| **Kismet refused the login** | Kismet needs an API key or user:password. | Enter the API key (sent as the \`KISMET\` URL parameter) or \`user:password\` (sent as Basic auth) and connect again. |
-| **Alfa Adapter Not Entering Monitor Mode** | NetworkManager or wpa_supplicant reclaiming USB interface. | Run \`sudo airmon-ng check kill\` prior to starting monitor mode. Ensure correct DKMS driver is installed. |
+![SLIP frames cut from the sample stream](/wiki/shots/packet-analyzer-framer.png)
 
----
+## Kismet survey
 
-### Implementation & Architecture
+1. Start Kismet on the computer with the monitor-mode adapter, then open **Kismet**.
+2. Enter the server URL and an API key or user:password, and press **Connect Kismet**. From an https page, or if Kismet sends no CORS headers, open **Proxy settings** and use the local cors-proxy.
+3. Devices, channels and alerts refresh every 3 seconds. **Kismet JSON** and **WiGLE CSV** export them (WiGLE rows carry no location).
+4. **Load sample survey** shows example devices without a server; WiGLE export is off for the sample.
 
-- **Component:** [\`src/components/tools/ProtocolPacketLab.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/ProtocolPacketLab.jsx) is a thin tab router. The sub-tabs are **Wi-Fi & PCAP Analyzer** (\`PacketAnalyzerWorkbench\`), **Kismet Studio (Alfa / 802.11)** (\`KismetStudioWorkbench\`), **Hex Stream Viewer** (\`HexViewer\`) and **Packet Framer (SLIP / COBS)** (\`PacketFramer\`). The tool IDs \`packet-analyzer\`, \`hex\`, \`packets\` and \`kismet\` all open this same lab on the matching sub-tab.
-- **Wi-Fi & PCAP Analyzer:** \`PacketAnalyzerWorkbench\` starts empty. **Open capture** reads a radiotap pcap with \`src/utils/pcapReader.js\` and turns each record into a row with \`src/utils/packetFrames.js\` (802.11 type/subtype, addresses, SSID, channel, RSSI); **Follow serial stream** adds LF-split serial lines from the shared \`hexByteStream\` (only bytes received after it is ticked). It ships five clearly labelled demo frames (**Load demo frames**, shown with a **DEMO DATA** badge). It does not detect handshakes. **Export CSV** writes the table and **Export .pcap** writes only the frames that came from an opened capture.
-- **Hex stream:** \`HexViewer\` renders \`hexByteStream\` straight from the shared \`SerialContext\` (every RX/TX byte, color-coded by direction, newest 4096 bytes shown in the lab), so it reflects whatever the Terminal is connected to.
-- **Framing:** \`PacketFramer\` slices that same byte stream into packets using Start / End byte, Fixed Length or SLIP (0xC0) framing, and shows a CRC-16/Modbus value for the selected packet.
-- **Kismet:** \`KismetStudioWorkbench\` talks to a Kismet server's REST API through \`src/utils/kismetClient.js\` (optionally via the local \`cors-proxy\` Docker backend). Kismet does all the radio capture.
+![The sample survey](/wiki/shots/packet-analyzer-kismet.png)
 
----
+5. **Adapter setup** holds reference notes on common adapters and the host commands for Linux, WSL2, Docker and macOS. No adapter is detected by this page.
 
-### 6. Upstream Standards & Engineering Attribution
+![Adapter reference and host commands](/wiki/shots/packet-analyzer-kismet-setup.png)
 
-| Standard / Component | Authoring Organization / Maintainers | Reference & Specification |
-| :--- | :--- | :--- |
-| **Kismet Wireless Network Detector & IDS** | Mike Kershaw (dragorn) & Kismet Wireless | [kismetwireless.net](https://www.kismetwireless.net) (GPL-2.0) |
-| **Alfa Network High-Gain Wireless Hardware** | Alfa Network Inc. (Taiwan) | [alfa.com.tw](https://www.alfa.com.tw) (Hardware Specs) |
-| **IEEE 802.11 Wireless LAN MAC Standard** | IEEE Computer Society LAN/MAN Standards Committee | [IEEE 802.11-2020](https://standards.ieee.org) |
-| **Libpcap / PCAP File Format Specification** | The Tcpdump & Libpcap Project (Van Jacobson, Craig Leres, Steven McCanne) | [tcpdump.org](https://www.tcpdump.org) (BSD 3-Clause) |
-| **Wireshark Packet Dissector Architecture** | The Wireshark Foundation & Gerald Combs | [wireshark.org](https://www.wireshark.org) (GPL-2.0) |
+## Narrow windows
+
+The input rail, list, tree, hex and inspector stack in one column.
+
+![The lab at 420 pixels](/wiki/shots/packet-analyzer-narrow.png)
+
+## Panels and controls
+
+| Area | What it does |
+| --- | --- |
+| Status lamp | IDLE, frame count, LIVE, Serial offline, Input error or SAMPLE |
+| Input rail | Paste, open, serial follow, sample, export, clear |
+| Frame list | No, time, source, destination, protocol, length, dBm, info |
+| Layer tree | Radiotap, 802.11, LLC/SNAP, EAPOL; Ethernet, VLAN, SLL; ARP, IPv4, IPv6, ICMP, TCP, UDP; DNS, DHCP, HTTP, TLS; Modbus RTU, NMEA, SLIP, COBS |
+| Hex pane | 8 or 16 bytes per row |
+| Inspector | Values and bits, checksum and CRC, struct template |
+
+## Limits
+
+- A browser cannot capture from a network card or put a Wi-Fi radio in monitor mode. Capture with other tools and open the file, or send bytes over serial.
+- Nothing is decrypted, and TCP streams are not reassembled: each frame is decoded alone.
+- Auto detection is a guess from the first bytes. Short binary frames can be ambiguous; set the link type.
+- Modbus requests and responses look alike for some lengths; the tree states which reading it used.
+- Pasted frames have no capture time; they carry the time you decoded them.
+- Only the first 4,096 bytes of a frame are drawn in the hex pane (all of them are decoded).
+- Following serial splits on the chosen delimiter. Protocols framed by silence (binary Modbus on the wire) are better cut in the Framer or pasted.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| "Could not open ..." | The .pcap or .pcapng is damaged or is another format. Re-save it from your capture tool. |
+| "Not a hex digit" | The message gives line and column. Remove labels or timestamps from the pasted text. |
+| Frame shows as Data | Auto detection found no known header. Choose **Decode as**. |
+| TCP or UDP checksum FAIL on your own capture | Checksum offload: the network card fills it in after the capture point. |
+| Follow serial stream is greyed out | Connect a port in the header, or clear the sample. |
+| Framer shows nothing | Check the start and end bytes or length against the Byte stream view; make sure it is not paused. |
+| Kismet will not connect | Check \`http://localhost:2501\` opens, then the login; from https use the cors-proxy. |
 `
   },
   {

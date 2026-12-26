@@ -161,36 +161,46 @@ export const TOOL_GUIDES = {
     ],
     shortcuts: 'Use Alt+4 for Telemetry workspace'
   },
-  hex: {
-    title: 'Hex Stream Inspector',
-    shortDesc: 'Live 8-byte and 16-byte hexdump inspector with byte breakdown, ASCII decode, and search.',
+  'packet-analyzer': {
+    title: 'Packet & Protocol Lab: Dissector',
+    shortDesc: 'Layered protocol dissection of bytes you paste, open or receive.',
     steps: [
-      'Connect your device to begin streaming raw UART packets.',
-      'Incoming RX bytes appear in cyan; outgoing TX bytes appear in amber.',
-      'Hover over any byte to see its offset, hexadecimal, decimal, binary, and ASCII values.',
-      'Use the search bar to locate specific hex byte sequences (e.g. 55 AA 01).',
-      'Click "HEX" or "C[]" to copy displayed data directly to your clipboard.'
+      'Paste hex, a hex dump, Base64 or a C array and press "Decode bytes", or press "Open capture" for a .pcap or .pcapng file.',
+      'No data yet? Press "Load sample capture" (labelled SAMPLE).',
+      'Pick a row, then click a field in the layer tree to highlight its bytes, or click a byte to find its field.',
+      'Use "Checksum / CRC" to verify the frame, "Struct template" to lay your own fields over it, and the display filter to narrow the list.',
+      'Export the listed frames as CSV or .pcap.'
     ],
     tips: [
-      'Toggle between 8-byte and 16-byte grid views depending on your screen size.',
-      'Click the auto-scroll arrow to follow new incoming bytes automatically.'
+      'Set "Decode as" when auto detection guesses wrong.',
+      'Filters such as eapol, tcp.port == 80 or wlan.ssid == "Lab" work.'
     ],
-    shortcuts: 'Inspect raw UART byte telemetry'
+    shortcuts: 'Shift-click in the hex pane extends the selection'
+  },
+  hex: {
+    title: 'Packet Lab: Byte Stream',
+    shortDesc: 'Hex and ASCII view of every byte on the shared serial port.',
+    steps: [
+      'Connect your device from the header, or press "Load sample bytes".',
+      'Received bytes are white and sent bytes amber; hover one for offset, decimal and binary.',
+      'Search for a byte sequence, copy as HEX, C[] or ASCII, or press "Dissect RX".'
+    ],
+    tips: ['Switch between 8 and 16 bytes per row.'],
+    shortcuts: 'Inspect raw UART bytes'
   },
   packets: {
-    title: 'Binary Packet Framer & Protocol Decoder',
-    shortDesc: 'Slice raw serial streams into discrete packets using SLIP, COBS, or custom start/end delimiters.',
+    title: 'Packet Lab: Framer',
+    shortDesc: 'Cut a byte stream into frames by start and end byte, fixed length, SLIP, COBS or lines.',
     steps: [
-      'Select your framing protocol (SLIP 0xC0, COBS 0x00, or Custom Delimiters).',
-      'Incoming stream is automatically segmented into numbered packet frames.',
-      'Inspect frame headers, payload bytes, and CRC integrity.',
-      'Export parsed packet buffers for protocol reverse engineering.'
+      'Pick the frame boundary.',
+      'Frames come from received serial bytes, or paste bytes and press "Frame these bytes".',
+      'Click a row for its hex, CRC and un-stuffed payload, then "Open in dissector" or "Export JSON".'
     ],
     tips: [
-      'SLIP framing (0xC0 delimiters) is the protocol used by ESP32 ROM bootloader.',
-      'COBS eliminates delimiter bytes from the payload with zero overhead.'
+      'SLIP (0xC0) is used by the ESP32 ROM bootloader.',
+      'COBS uses a zero byte as the delimiter.'
     ],
-    shortcuts: 'Protocol analysis & packet carving'
+    shortcuts: 'Protocol analysis and framing'
   },
   bridge: {
     title: 'MitM Serial Bridge (Serial Tap)',
@@ -208,6 +218,22 @@ export const TOOL_GUIDES = {
       'Pause freezes the view only; the bridge keeps forwarding.'
     ],
     shortcuts: 'Man-in-the-Middle serial sniffer'
+  },
+  'tcpdump-viewer': {
+    title: 'PCAP Viewer',
+    shortDesc: 'Read a pcap or pcapng capture: packet list, layer tree, hex dump and statistics.',
+    steps: [
+      'Press "Open capture" (or drop a file on the window). No capture? "Load example capture" opens a made-up one, labelled SAMPLE.',
+      'Click a packet, then a field in the detail tree to see its bytes; clicking a byte picks its field.',
+      'Narrow the list with the display filter or the chips, for example "tcp port 443" or "not arp".',
+      'Open Statistics for the time chart, protocol hierarchy and conversations; click a row to filter to it.',
+      'Export the listed packets as CSV, JSON or PCAP.'
+    ],
+    tips: [
+      'Capture with "tcpdump -s 0" so packets are not cut short.',
+      'The file is decoded in the page and never uploaded.'
+    ],
+    shortcuts: 'Arrow keys and Page Up/Down move through the packet list'
   },
   ubx: {
     title: 'u-blox GPS Configurator (UBX)',
@@ -686,7 +712,25 @@ export const TOOL_GUIDES = {
       'On Windows the camera needs the WinUSB driver; on macOS ptpcamerad may be holding it.'
     ],
     shortcuts: 'Camera tethering and photo import over WebUSB'
-  }
+  },
+  'osint-clients': {
+    title: 'OSINT API Clients',
+    shortDesc: 'Lookup desk for an IP, domain or URL over Shodan, urlscan.io and HackerTarget with your own keys.',
+    steps: [
+      'Type or paste an IP address, domain or URL in the query bar (defanged hxxp and [.] are understood), or press "Load example".',
+      'Save any API keys in the source rail and untick the sources you do not want to ask.',
+      'Press "Look up", then read the summary and pick a source for its ports, scans or records.',
+      'In urlscan.io select a scan for its verdict; in Shodan press "Save snapshot" to compare next time.',
+      'Export with "JSON" or "Report". The full query builder is under Shodan, "Shodan console".'
+    ],
+    tips: [
+      'Look up only hosts and domains you are allowed to assess. The services see what you ask them.',
+      'Without a Shodan key, an IPv4 address goes to the free InternetDB (ports and CVEs, no banners).',
+      'Most of these services block browser calls; set a proxy if a source fails.'
+    ],
+    shortcuts: 'Enter in the query bar looks up'
+  },
+
 };
 
 export default function ToolGuide({ toolId }) {

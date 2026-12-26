@@ -99,15 +99,15 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Tool | Description |
 |---|---|
 | HTTP Workbench | Repeater, Intruder, Comparer and Decoder, plus an OpenAPI/Swagger API client with schema fuzzing |
-| Web Analyzer | Analyze a URL: links, resources, forms, security headers, passive header/cookie/CORS/TLS scan, sensitive-path probing |
+| Web Analyzer | Site audit report: security-header grade, cookies, resources, technologies, redirects; crawler and path probe on demand |
 | HTTP Basic Auth Tester | Try credential lists against HTTP Basic auth |
-| Port Scanner | Connect-timing TCP scan with port profiles, custom ports, timing templates, concurrency and export |
-| DNS Toolkit | All records plus email auth (SPF/DMARC/DKIM/DNSBL), subdomain brute-force, Markdown export |
-| crt.sh Subdomain Finder | Passive subdomain enumeration from Certificate Transparency logs (via proxy) |
-| OSINT API Clients | Shodan, urlscan.io and HackerTarget clients; bring your own API key |
-| IP / CIDR Calculator | IPv4 and IPv6 subnet math, offline |
-| Packet & Protocol Lab | Wi-Fi 802.11, PCAP, hex stream and packet framer |
-| PCAP Viewer | Parse and filter `.pcap` captures in the browser |
+| Port Scanner | Single-host port check by browser connect timing or local nmap; save, compare, import and export results |
+| DNS Toolkit | dig-style lookups with SPF/DKIM/DMARC, DNSSEC/CAA, reverse DNS and resolver comparison |
+| crt.sh Subdomain Finder | Certificate Transparency search: subdomains, certificates, issuers and timeline from crt.sh |
+| OSINT API Clients | IP, domain and URL lookup desk over Shodan, urlscan.io and HackerTarget, with your own keys |
+| IP / CIDR Calculator | IPv4/IPv6 subnet planner: results sheet, split, VLSM, summarise, overlap, range to CIDR (offline) |
+| Packet & Protocol Lab | Protocol dissector for pasted bytes, pcap/pcapng or serial, with hex stream, framer and Kismet client |
+| PCAP Viewer | Read pcap/pcapng captures: packet list, layer tree, hex, statistics and export |
 
 ### Crypto & Data
 

@@ -1,10 +1,16 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { FileCode, Zap } from 'lucide-react';
 import { proxiedFetch, isProxyEnabled, describeNetworkError } from '../../utils/netClient';
-import { sendHttp, hexDumpBytes, timeoutFromSeconds, downloadBlob, toCsv } from '../../utils/httpSend';
-import { toCurl } from '../../utils/httpImport';
+import { sendHttp, timeoutFromSeconds, downloadBlob, toCsv } from '../../utils/httpSend';
 import {
   parseSpec, listOperations, getServers, buildRequest, exampleBody, fuzzCases, paramKey, isAbsoluteUrl, bodyContentType,
 } from '../../utils/openapi';
+import { NO_AUTH, droppedHeaders } from '../../utils/httpRequest';
+import { DataTable, EmptyState } from '../common/product';
+import {
+  AREA, BTN, FIELD, LINK, AuthEditor, CancelButton, CopyAsMenu, PrimaryButton, ResponsePane, Tabs, TimeoutField, METHOD_COLORS,
+} from './HttpWorkbenchViews';
+import { SAMPLE_SPEC, SAMPLE_API_RESPONSE, SAMPLE_FUZZ_ROWS } from '../../data/samples/httpWorkbenchSample';
 import ProxyConfig from './common/ProxyConfig';
 
 /**
@@ -39,30 +45,43 @@ function parseVars(text) {
   return env;
 }
 
-const METHOD_COLORS = { GET: 'text-green-400', POST: 'text-amber-400', PUT: 'text-blue-400', PATCH: 'text-purple-400', DELETE: 'text-red-400', HEAD: 'text-gray-400', OPTIONS: 'text-gray-400' };
-
-export default function ApiClientWorkbench({ onLogMessage, hideProxyConfig = false }) {
-  const [specText, setSpecText] = useState('');
+export default function ApiClientWorkbench({ onLogMessage, hideProxyConfig = false, onStatus, sample = false }) {
+  // In example mode the bundled sample spec is already loaded and an operation picked.
+  const [example] = useState(() => {
+    if (!sample) return null;
+    const spec = parseSpec(SAMPLE_SPEC);
+    return { spec, servers: getServers(spec), op: null };
+  });
+  const [specText, setSpecText] = useState(sample ? SAMPLE_SPEC : '');
   const [specUrl, setSpecUrl] = useState('');
-  const [spec, setSpec] = useState(null);
+  const [spec, setSpec] = useState(() => example?.spec ?? null);
   const [specError, setSpecError] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
-  const [servers, setServers] = useState([]);
+  const [baseUrl, setBaseUrl] = useState(() => example?.servers[0] ?? '');
+  const [servers, setServers] = useState(() => example?.servers ?? []);
   const [varsText, setVarsText] = useState('');
-  const [auth, setAuth] = useState({ type: 'none', token: '', user: '', pass: '', headerName: 'X-API-Key' });
+  const [auth, setAuth] = useState(NO_AUTH);
   const [filter, setFilter] = useState('');
   const [selected, setSelected] = useState(null);
-  const [paramValues, setParamValues] = useState({});
+  const [paramValues, setParamValues] = useState(() => (example ? { 'path:id': 1001 } : {}));
   const [bodyText, setBodyText] = useState('');
-  const [response, setResponse] = useState(null);
+  const [response, setResponse] = useState(sample ? SAMPLE_API_RESPONSE : null);
   const [busy, setBusy] = useState(false);
-  const [fuzzRows, setFuzzRows] = useState([]);
+  const [fuzzRows, setFuzzRows] = useState(sample ? SAMPLE_FUZZ_ROWS : []);
   const [fuzzing, setFuzzing] = useState(false);
   const [timeoutSec, setTimeoutSec] = useState('30');
+  const [reqTab, setReqTab] = useState('params');
+  const [resultTab, setResultTab] = useState('response');
   const abortRef = useRef(null);
 
   const log = (msg) => onLogMessage?.(msg);
   const ops = useMemo(() => (spec ? listOperations(spec) : []), [spec]);
+
+  useEffect(() => {
+    if (sample) setSelected(ops.find((o) => o.path === '/devices/{id}' && o.method === 'GET') || null);
+  }, [sample, ops]);
+
+  // Leaving the tool cancels a request or fuzz run in flight.
+  useEffect(() => () => abortRef.current?.abort(), []);
   const env = useMemo(() => parseVars(varsText), [varsText]);
 
   const loadSpec = (text) => {
@@ -75,9 +94,10 @@ export default function ApiClientWorkbench({ onLogMessage, hideProxyConfig = fal
   };
 
   const fetchSpec = async () => {
-    if (!specUrl.trim()) return;
+    if (!specUrl.trim() || sample) return;
     try {
       const resp = await proxiedFetch(specUrl.trim());
+      if (!resp.ok) throw new Error(`Could not fetch the spec: HTTP ${resp.status} ${resp.statusText}`.trim());
       const text = await resp.text();
       setSpecText(text);
       loadSpec(text);
@@ -88,6 +108,7 @@ export default function ApiClientWorkbench({ onLogMessage, hideProxyConfig = fal
     setSelected(op);
     setResponse(null);
     setFuzzRows([]);
+    setResultTab('response');
     const pv = {};
     (op.parameters || []).forEach((p) => { if (p.example !== undefined) pv[paramKey(p)] = p.example; });
     setParamValues(pv);
@@ -100,10 +121,10 @@ export default function ApiClientWorkbench({ onLogMessage, hideProxyConfig = fal
   const cancel = () => abortRef.current?.abort();
 
   const send = async () => {
-    if (!selected) return;
+    if (!selected || sample) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    setBusy(true); setResponse(null);
+    setBusy(true); setResponse(null); setResultTab('response');
     try {
       const built = buildRequest({ op: selected, spec, baseUrl, paramValues, bodyText, auth, env });
       log(`${built.method} ${built.url}${isProxyEnabled() ? ' (via proxy)' : ''}`);
@@ -114,13 +135,13 @@ export default function ApiClientWorkbench({ onLogMessage, hideProxyConfig = fal
   };
 
   const runFuzz = async () => {
-    if (!selected) return;
+    if (!selected || sample) return;
     const cases = fuzzCases(selected, spec, paramValues, bodyText);
     if (!cases.length) { log('No fuzz cases for this endpoint'); return; }
     if (typeof window !== 'undefined' && !window.confirm(`This sends ${cases.length} request(s) to ${baseUrl}. Only fuzz APIs you own or are authorized to test. Continue?`)) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    setFuzzing(true); setFuzzRows([]);
+    setFuzzing(true); setFuzzRows([]); setResultTab('fuzz');
     log(`Fuzzing ${selected.method} ${selected.path}: ${cases.length} case(s)`);
     const rows = [];
     for (const c of cases) {
@@ -144,137 +165,127 @@ export default function ApiClientWorkbench({ onLogMessage, hideProxyConfig = fal
     downloadBlob(toCsv(['case', 'status', 'length', 'flagged', 'note'], fuzzRows.map((r) => [r.label, r.status, r.length, r.flag ? 'yes' : 'no', r.note || ''])), 'api-fuzz-results.csv', 'text/csv');
   };
 
-  const copyCurl = () => {
-    if (!response?.built) return;
-    navigator.clipboard?.writeText(toCurl(response.built));
-    log('Copied as curl');
-  };
-
   const shownOps = ops.filter((o) => !filter || `${o.method} ${o.path} ${o.summary}`.toLowerCase().includes(filter.toLowerCase()));
 
+  // What Send would put on the wire, for the request line, Headers tab and Copy as.
+  let preview = null;
+  if (selected && baseOk) {
+    try { preview = buildRequest({ op: selected, spec, baseUrl, paramValues, bodyText, auth, env }); } catch { /* shown on Send */ }
+  }
+  const dropped = preview ? droppedHeaders(preview.headers) : [];
+  const params = (selected?.parameters || []).filter((p) => p.in !== 'body');
+
+  const status = busy ? { state: 'busy', label: 'Sending' }
+    : fuzzing ? { state: 'busy', label: `Fuzzing · ${fuzzRows.length} done` }
+      : response?.error ? { state: 'error', label: 'Failed' }
+        : response ? { state: response.status < 400 ? 'ready' : 'error', label: `${response.status} ${response.statusText}`.trim() }
+          : { state: 'idle', label: spec ? 'Spec loaded' : 'No spec' };
+  useEffect(() => { onStatus?.(status); }, [status.state, status.label]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
-    <div className="p-4 text-sm">
+    <div data-pane={sample ? 'sample' : 'live'} className="flex min-w-0 flex-col gap-2 @3xl:min-h-0 @3xl:flex-1">
       {!hideProxyConfig && <ProxyConfig onLogMessage={onLogMessage} />}
 
       {!spec ? (
-        <div className="space-y-2">
-          <p className="text-gray-400 text-xs">Import an OpenAPI 3 / Swagger 2 spec (JSON or YAML).</p>
-          <div className="flex gap-2">
-            <input value={specUrl} onChange={(e) => setSpecUrl(e.target.value)} placeholder="spec URL (fetched via proxy if set)" className="flex-1 bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200" />
-            <button onClick={fetchSpec} className="px-3 py-1 bg-slate-700 text-gray-200 rounded text-xs hover:bg-slate-600">Fetch</button>
+        <div className="flex min-w-0 flex-col gap-2 @3xl:min-h-0 @3xl:flex-1">
+          <p className="text-xs text-slate-300">Import an OpenAPI 3 / Swagger 2 spec (JSON or YAML).</p>
+          <div className="flex flex-wrap gap-2">
+            <input aria-label="Spec URL" value={specUrl} onChange={(e) => setSpecUrl(e.target.value)} placeholder="spec URL (fetched via proxy if set)" className={`${FIELD} flex-1`} />
+            <button type="button" onClick={fetchSpec} disabled={!specUrl.trim()} className={BTN}>Fetch</button>
           </div>
-          <textarea value={specText} onChange={(e) => setSpecText(e.target.value)} rows={10} placeholder="…or paste the spec here" className="w-full bg-slate-900 border border-slate-800 rounded p-2 text-xs text-gray-200 font-mono" />
-          <button onClick={() => loadSpec(specText)} className="px-3 py-1 bg-cyan-600 text-white rounded hover:bg-cyan-500">Load spec</button>
-          {specError && <p className="text-red-400 text-xs">Error: {specError}</p>}
+          <textarea aria-label="Spec text" value={specText} onChange={(e) => setSpecText(e.target.value)} rows={14} placeholder="…or paste the spec here" className={`${AREA} min-h-[14rem] flex-1`} />
+          <div className="flex flex-wrap items-center gap-3">
+            <PrimaryButton icon={FileCode} onClick={() => loadSpec(specText)} disabled={!specText.trim()}>Load spec</PrimaryButton>
+            {specError && <p role="alert" className="text-xs text-rose-300">Error: {specError}</p>}
+          </div>
         </div>
       ) : (
-        <div>
-          <div className="flex flex-wrap items-center gap-2 mb-2">
-            <span className="text-gray-200 font-semibold">{spec.info?.title || 'API'} <span className="text-gray-500 text-xs">{spec.info?.version || ''}</span></span>
-            <button onClick={() => { setSpec(null); setSelected(null); }} className="text-xs text-gray-400 hover:text-gray-200 underline">load another spec</button>
-          </div>
-          <div className="flex flex-wrap gap-2 mb-2 items-center">
-            <label className="text-xs text-gray-400">Base URL</label>
-            {servers.length > 1 && (
-              <select onChange={(e) => setBaseUrl(e.target.value)} value={baseUrl} className="bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200">
-                {servers.map((s) => <option key={s}>{s}</option>)}
-              </select>
-            )}
-            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com" className="flex-1 min-w-[12rem] bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200" />
-          </div>
-          {!baseOk && <p role="alert" className="mb-2 text-xs text-amber-300">The base URL must be absolute (http:// or https://). This spec declares a relative server URL; enter the full API origin to enable Send.</p>}
-          <div className="flex flex-wrap gap-2 mb-3 items-start">
-            <div className="flex-1 min-w-[12rem]">
-              <label className="text-xs text-gray-400">Variables ({'{{name}}'} — one NAME=value per line)</label>
-              <textarea value={varsText} onChange={(e) => setVarsText(e.target.value)} rows={2} placeholder="token=abc123" className="w-full bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200 font-mono" />
+        <div className="flex min-w-0 flex-col gap-3 @3xl:min-h-0 @3xl:flex-1 @3xl:flex-row">
+          <aside aria-label="Endpoints" className="flex max-h-72 min-h-0 min-w-0 shrink-0 flex-col border-slate-800 bg-slate-950/60 @3xl:max-h-none @3xl:w-64 @3xl:border-r">
+            <div className="border-b border-slate-800 bg-slate-900/70 px-2 py-1">
+              <div className="text-xs font-bold text-slate-100">{spec.info?.title || 'API'} <span className="font-normal text-slate-400">{spec.info?.version || ''}</span></div>
+              <button type="button" onClick={() => { setSpec(null); setSelected(null); setResponse(null); setFuzzRows([]); }} disabled={sample || busy || fuzzing} className={LINK}>load another spec</button>
             </div>
-            <div>
-              <label className="text-xs text-gray-400 block">Auth</label>
-              <select value={auth.type} onChange={(e) => setAuth({ ...auth, type: e.target.value })} className="bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200">
-                <option value="none">None</option><option value="bearer">Bearer</option><option value="basic">Basic</option><option value="apikey">API key</option>
-              </select>
-              {auth.type === 'bearer' && <input value={auth.token} onChange={(e) => setAuth({ ...auth, token: e.target.value })} placeholder="token (or {{token}})" className="block mt-1 bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200" />}
-              {auth.type === 'basic' && <span className="flex gap-1 mt-1"><input value={auth.user} onChange={(e) => setAuth({ ...auth, user: e.target.value })} placeholder="user" className="w-20 bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200" /><input value={auth.pass} onChange={(e) => setAuth({ ...auth, pass: e.target.value })} placeholder="pass" className="w-20 bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200" /></span>}
-              {auth.type === 'apikey' && <span className="flex gap-1 mt-1"><input value={auth.headerName} onChange={(e) => setAuth({ ...auth, headerName: e.target.value })} className="w-24 bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200" /><input value={auth.token} onChange={(e) => setAuth({ ...auth, token: e.target.value })} placeholder="key" className="w-24 bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200" /></span>}
-            </div>
-          </div>
-
-          <div className="flex gap-3">
-            <div className="w-72 shrink-0">
-              <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={`filter ${ops.length} endpoints…`} className="w-full mb-1 bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200" />
-              <div className="overflow-auto border border-slate-800 rounded" style={{ maxHeight: '60vh' }}>
-                {shownOps.map((o, i) => (
-                  <button key={i} onClick={() => selectOp(o)} className={`block w-full text-left px-2 py-1 text-xs border-b border-slate-900 hover:bg-slate-800 ${selected === o ? 'bg-slate-800' : ''}`}>
-                    <span className={`font-bold ${METHOD_COLORS[o.method] || ''}`}>{o.method}</span> <span className="text-gray-300 break-all">{o.path}</span>
-                    {o.summary && <div className="text-gray-500 truncate">{o.summary}</div>}
+            <input aria-label="Filter endpoints" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={`filter ${ops.length} endpoints…`} className={`${FIELD} m-1.5`} />
+            <ul className="min-h-0 flex-1 overflow-auto">
+              {shownOps.map((o) => (
+                <li key={`${o.method} ${o.path}`}>
+                  <button type="button" onClick={() => selectOp(o)} disabled={busy || fuzzing} aria-current={selected === o} className={`block w-full border-b border-slate-800/60 px-2 py-1 text-left text-xs hover:bg-slate-800 ${selected === o ? 'bg-slate-800' : ''}`}>
+                    <span className={`inline-block w-14 font-bold ${METHOD_COLORS[o.method] || ''}`}>{o.method}</span><span className="break-all text-slate-100">{o.path}</span>
+                    {o.summary && <span className="block truncate text-slate-400">{o.summary}</span>}
                   </button>
-                ))}
-              </div>
-            </div>
+                </li>
+              ))}
+            </ul>
+          </aside>
 
-            <div className="flex-1 min-w-0">
-              {!selected ? (
-                <p className="text-gray-500 text-xs">Select an endpoint to build a request.</p>
-              ) : (
-                <div>
-                  <div className="mb-2"><span className={`font-bold ${METHOD_COLORS[selected.method]}`}>{selected.method}</span> <span className="text-gray-200 break-all">{selected.path}</span></div>
-                  {(selected.parameters || []).some((p) => p.in !== 'body') && (
-                    <div className="mb-2 space-y-1">
-                      {selected.parameters.filter((p) => p.in !== 'body').map((p) => (
-                        <div key={paramKey(p)} className="flex items-center gap-2">
-                          <label className="text-xs text-gray-400 w-40 shrink-0 truncate" title={p.description || ''}>{p.name} <span className="text-gray-600">({p.in}{p.required ? ', req' : ''})</span></label>
-                          <input value={paramValues[paramKey(p)] ?? ''} onChange={(e) => setParamValues({ ...paramValues, [paramKey(p)]: e.target.value })} className="flex-1 bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200" />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {(selected.method !== 'GET' && selected.method !== 'HEAD') && (
-                    <textarea value={bodyText} onChange={(e) => setBodyText(e.target.value)} rows={5} placeholder={`request body (${bodyContentType(selected) || 'application/json'})`} className="w-full mb-2 bg-slate-900 border border-slate-800 rounded p-1 text-xs text-gray-200 font-mono" />
-                  )}
-                  <div className="flex gap-2">
-                    <button onClick={send} disabled={busy || fuzzing || !baseOk} className="px-3 py-1 bg-cyan-600 text-white rounded hover:bg-cyan-500 disabled:opacity-40">{busy ? 'Sending…' : 'Send'}</button>
-                    <button onClick={runFuzz} disabled={busy || fuzzing || !baseOk} className="px-3 py-1 bg-rose-600 text-white rounded hover:bg-rose-500 disabled:opacity-40">{fuzzing ? 'Fuzzing…' : 'Fuzz endpoint'}</button>
-                    {(busy || fuzzing) && <button onClick={cancel} className="px-3 py-1 bg-red-700 text-white rounded hover:bg-red-600">Cancel</button>}
-                    <label className="text-xs text-gray-400 self-center">Timeout <input aria-label="Timeout seconds" value={timeoutSec} onChange={(e) => setTimeoutSec(e.target.value)} className="w-12 bg-slate-900 border border-slate-800 rounded p-0.5 text-xs text-gray-200 text-center" /> s</label>
-                  </div>
-
-                  {response && !response.error && (
-                    <div className="mt-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span>Status: <span className={response.status < 400 ? 'text-green-400' : 'text-red-400'}>{response.status} {response.statusText}</span></span>
-                        <span className="text-gray-500 text-xs">{response.size} bytes · {response.timeMs}ms{response.isBinary ? ' · binary' : ''}</span>
-                        <button onClick={copyCurl} className="px-2 py-0.5 bg-slate-700 text-gray-200 rounded text-xs hover:bg-slate-600">Copy as curl</button>
-                        {response.isBinary && <button onClick={() => downloadBlob(response.bytes, `response-${response.status}.bin`, response.contentType || 'application/octet-stream')} className="px-2 py-0.5 bg-slate-700 text-gray-200 rounded text-xs hover:bg-slate-600">Save response</button>}
-                      </div>
-                      <div className="mt-1 text-xs text-gray-400">Response headers:</div>
-                      <pre className="bg-slate-800 p-2 rounded overflow-auto text-xs" style={{ maxHeight: '12vh' }}>{response.headers.map(([k, v]) => `${k}: ${v}`).join('\n')}</pre>
-                      <pre className="mt-1 bg-slate-800 p-2 rounded overflow-auto text-xs" style={{ maxHeight: '30vh' }}>{response.isBinary ? hexDumpBytes(response.bytes) : response.body}</pre>
-                    </div>
-                  )}
-                  {response?.error && <p className="text-red-400 text-xs mt-2">{response.error}</p>}
-
-                  {fuzzRows.length > 0 && (
-                    <div className="mt-3">
-                      <div className="text-xs text-gray-400 mb-1 flex items-center gap-2">Fuzz results (5xx / errors highlighted): <button onClick={exportFuzz} className="px-2 py-0.5 bg-slate-700 text-gray-200 rounded text-xs hover:bg-slate-600">Export CSV</button></div>
-                      <div className="overflow-auto" style={{ maxHeight: '28vh' }}>
-                        <table className="w-full text-xs font-mono border-collapse">
-                          <thead className="bg-slate-800 text-left"><tr><th className="p-1">Case</th><th className="p-1">Status</th><th className="p-1">Length</th></tr></thead>
-                          <tbody>
-                            {fuzzRows.map((r, i) => (
-                              <tr key={i} className={`border-b border-slate-800 ${r.flag ? 'bg-yellow-950/30' : ''}`}>
-                                <td className="p-1 break-all">{r.label}</td>
-                                <td className={`p-1 ${r.status === 'err' || r.status >= 500 ? 'text-red-400' : r.status >= 400 ? 'text-yellow-400' : 'text-green-400'}`}>{r.status}</td>
-                                <td className="p-1 text-gray-400">{r.length}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-                </div>
+          <div className="flex min-w-0 flex-col gap-2 @3xl:min-h-0 @3xl:flex-1 @3xl:overflow-auto">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="text-xs text-slate-300" htmlFor={sample ? 'api-base-sample' : 'api-base'}>Base URL</label>
+              {servers.length > 1 && (
+                <select aria-label="Server" onChange={(e) => setBaseUrl(e.target.value)} value={baseUrl} className={FIELD}>
+                  {servers.map((s) => <option key={s}>{s}</option>)}
+                </select>
               )}
+              <input id={sample ? 'api-base-sample' : 'api-base'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com" className={`${FIELD} min-w-[12rem] flex-1 font-mono`} />
+              <TimeoutField value={timeoutSec} onChange={setTimeoutSec} />
             </div>
+            {!baseOk && <p role="alert" className="text-xs text-amber-300">The base URL must be absolute (http:// or https://). This spec declares a relative server URL; enter the full API origin to enable Send.</p>}
+            {!selected ? (
+              <EmptyState icon={FileCode} title="Pick an endpoint" body="Choose an operation on the left to build a request from the spec." />
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex min-w-[14rem] flex-1 items-baseline gap-2 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs">
+                    <span className={`font-bold ${METHOD_COLORS[selected.method]}`}>{selected.method}</span>
+                    <span data-testid="api-request-url" className="min-w-0 break-all text-slate-100">{preview?.url || selected.path}</span>
+                  </div>
+                  <PrimaryButton onClick={send} disabled={busy || fuzzing || !baseOk || sample}>{busy ? 'Sending…' : 'Send'}</PrimaryButton>
+                  <button type="button" onClick={runFuzz} disabled={busy || fuzzing || !baseOk || sample} className={`${BTN} border-rose-500/50 text-rose-200`}><Zap className="h-3.5 w-3.5" />{fuzzing ? 'Fuzzing…' : 'Fuzz endpoint'}</button>
+                  {(busy || fuzzing) && <CancelButton onClick={cancel} />}
+                </div>
+                <Tabs label="Request" value={reqTab} onChange={setReqTab} tabs={[
+                  { id: 'params', label: 'Params', count: params.length },
+                  { id: 'headers', label: 'Headers', count: preview?.headers ? preview.headers.split('\n').length : 0 },
+                  { id: 'body', label: 'Body', count: bodyText ? '•' : 0 },
+                  { id: 'auth', label: 'Auth', count: auth.type === 'none' ? 0 : '•' },
+                  { id: 'vars', label: 'Variables', count: Object.keys(env).length },
+                ]}>
+                  <CopyAsMenu request={preview} log={log} />
+                </Tabs>
+                <div className="h-24 shrink-0 overflow-auto">
+                  {reqTab === 'params' && (params.length ? params.map((p) => (
+                    <label key={paramKey(p)} className="mb-1 flex items-center gap-2 text-xs">
+                      <span className="w-40 shrink-0 truncate text-slate-100" title={p.description || ''}>{p.name} <span className="text-slate-400">({p.in}{p.required ? ', req' : ''})</span></span>
+                      <input value={paramValues[paramKey(p)] ?? ''} onChange={(e) => setParamValues({ ...paramValues, [paramKey(p)]: e.target.value })} className={`${FIELD} flex-1 font-mono`} />
+                    </label>
+                  )) : <p className="text-xs text-slate-300">This operation declares no parameters.</p>)}
+                  {reqTab === 'headers' && <pre aria-label="Headers to be sent" className="whitespace-pre-wrap break-all text-xs text-slate-100">{preview?.headers || 'No headers beyond the browser defaults.'}</pre>}
+                  {reqTab === 'body' && (selected.method !== 'GET' && selected.method !== 'HEAD'
+                    ? <textarea aria-label="Request body" value={bodyText} onChange={(e) => setBodyText(e.target.value)} placeholder={`request body (${bodyContentType(selected) || 'application/json'})`} className={`${AREA} h-full resize-none`} />
+                    : <p className="text-xs text-slate-300">{selected.method} requests have no body.</p>)}
+                  {reqTab === 'auth' && <AuthEditor auth={auth} setAuth={setAuth} />}
+                  {reqTab === 'vars' && <textarea aria-label="Variables" value={varsText} onChange={(e) => setVarsText(e.target.value)} placeholder={'One NAME=value per line, used as {{NAME}}'} className={`${AREA} h-full resize-none`} />}
+                </div>
+                {dropped.length > 0 && <p className="text-xs text-amber-300">The browser sets or drops these itself, so they are not sent as built: {dropped.join(', ')}.</p>}
+
+                {fuzzRows.length > 0 && (
+                  <Tabs label="Results" value={resultTab} onChange={setResultTab} tabs={[{ id: 'response', label: 'Response' }, { id: 'fuzz', label: 'Fuzz results', count: fuzzRows.length }]} />
+                )}
+                {fuzzRows.length > 0 && resultTab === 'fuzz' ? (
+                  <div className="flex min-h-[12rem] flex-1 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-200">5xx responses and errors are highlighted <button type="button" onClick={exportFuzz} className={`${BTN} ml-auto`}>Export CSV</button></div>
+                    <DataTable dense rows={fuzzRows.map((r, i) => ({ ...r, i }))} rowKey="i" columns={[
+                      { key: 'label', label: 'Case', render: (r) => <span className={`break-all ${r.flag ? 'font-bold text-amber-200' : ''}`}>{r.label}</span> },
+                      { key: 'status', label: 'Status', render: (r) => <span title={r.note} className={r.status === 'err' || r.status >= 500 ? 'text-rose-300' : r.status >= 400 ? 'text-amber-300' : 'text-emerald-300'}>{r.status}</span> },
+                      { key: 'length', label: 'Length', align: 'right' },
+                    ]} />
+                  </div>
+                ) : (
+                  <ResponsePane response={response} busy={busy} emptyBody="Press Send to call the selected operation." />
+                )}
+              </>
+            )}
           </div>
         </div>
       )}

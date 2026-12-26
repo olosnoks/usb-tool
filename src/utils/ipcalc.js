@@ -194,7 +194,7 @@ export function parseCidr(input, { requirePrefix = false } = {}) {
 export function computeCidr(input) {
   const p = parseCidr(input);
   const report = p.version === 4 ? computeV4(Number(p.address), p.prefix) : computeV6(p.address, p.prefix);
-  const cls = classifyAddress(fmtAddr(p.version, p.network));
+  const cls = classifyAddress(fmtAddr(p.version, p.address));
   report.classification = cls;
   if (p.version === 6) report.isPrivate = ['ula', 'link-local', 'loopback'].includes(cls.kind);
   return report;
@@ -202,51 +202,68 @@ export function computeCidr(input) {
 
 // ---------- classification ----------
 
+// [block, kind, label, defining document]
 const V4_RANGES = [
-  ['255.255.255.255/32', 'broadcast', 'Limited broadcast'],
-  ['0.0.0.0/32', 'unspecified', 'Unspecified address'],
-  ['0.0.0.0/8', 'reserved', '"This network" (0.0.0.0/8)'],
-  ['10.0.0.0/8', 'private', 'Private (RFC 1918, 10.0.0.0/8)'],
-  ['100.64.0.0/10', 'cgnat', 'Carrier-grade NAT (RFC 6598, 100.64.0.0/10)'],
-  ['127.0.0.0/8', 'loopback', 'Loopback (127.0.0.0/8)'],
-  ['169.254.0.0/16', 'link-local', 'Link-local (169.254.0.0/16)'],
-  ['172.16.0.0/12', 'private', 'Private (RFC 1918, 172.16.0.0/12)'],
-  ['192.0.0.0/24', 'reserved', 'IETF protocol assignments (192.0.0.0/24)'],
-  ['192.0.2.0/24', 'documentation', 'Documentation (TEST-NET-1, 192.0.2.0/24)'],
-  ['192.88.99.0/24', 'reserved', 'Deprecated 6to4 relay anycast (192.88.99.0/24)'],
-  ['192.168.0.0/16', 'private', 'Private (RFC 1918, 192.168.0.0/16)'],
-  ['198.18.0.0/15', 'benchmarking', 'Benchmarking (RFC 2544, 198.18.0.0/15)'],
-  ['198.51.100.0/24', 'documentation', 'Documentation (TEST-NET-2, 198.51.100.0/24)'],
-  ['203.0.113.0/24', 'documentation', 'Documentation (TEST-NET-3, 203.0.113.0/24)'],
-  ['224.0.0.0/4', 'multicast', 'Multicast (224.0.0.0/4)'],
-  ['240.0.0.0/4', 'reserved', 'Reserved for future use (240.0.0.0/4)'],
-].map(([c, kind, label]) => { const p = parseCidr(c); return { net: p.network, prefix: p.prefix, kind, label }; });
+  ['255.255.255.255/32', 'broadcast', 'Limited broadcast', 'RFC 919'],
+  ['0.0.0.0/32', 'unspecified', 'Unspecified address', 'RFC 1122'],
+  ['0.0.0.0/8', 'reserved', '"This network"', 'RFC 791'],
+  ['10.0.0.0/8', 'private', 'Private', 'RFC 1918'],
+  ['100.64.0.0/10', 'cgnat', 'Carrier-grade NAT', 'RFC 6598'],
+  ['127.0.0.0/8', 'loopback', 'Loopback', 'RFC 1122'],
+  ['169.254.0.0/16', 'link-local', 'Link-local', 'RFC 3927'],
+  ['172.16.0.0/12', 'private', 'Private', 'RFC 1918'],
+  ['192.0.0.0/24', 'reserved', 'IETF protocol assignments', 'RFC 6890'],
+  ['192.0.2.0/24', 'documentation', 'Documentation TEST-NET-1', 'RFC 5737'],
+  ['192.88.99.0/24', 'reserved', 'Deprecated 6to4 relay anycast', 'RFC 7526'],
+  ['192.168.0.0/16', 'private', 'Private', 'RFC 1918'],
+  ['198.18.0.0/15', 'benchmarking', 'Benchmarking', 'RFC 2544'],
+  ['198.51.100.0/24', 'documentation', 'Documentation TEST-NET-2', 'RFC 5737'],
+  ['203.0.113.0/24', 'documentation', 'Documentation TEST-NET-3', 'RFC 5737'],
+  ['224.0.0.0/4', 'multicast', 'Multicast', 'RFC 5771'],
+  ['240.0.0.0/4', 'reserved', 'Reserved for future use', 'RFC 1112'],
+];
 
 const V6_RANGES = [
-  ['::1/128', 'loopback', 'Loopback (::1)'],
-  ['::/128', 'unspecified', 'Unspecified address (::)'],
-  ['::ffff:0:0/96', 'ipv4-mapped', 'IPv4-mapped (::ffff:0:0/96)'],
-  ['2001:db8::/32', 'documentation', 'Documentation (2001:db8::/32)'],
-  ['fc00::/7', 'ula', 'Unique local address (fc00::/7)'],
-  ['fe80::/10', 'link-local', 'Link-local (fe80::/10)'],
-  ['ff00::/8', 'multicast', 'Multicast (ff00::/8)'],
-  ['2000::/3', 'public', 'Global unicast (2000::/3)'],
-].map(([c, kind, label]) => { const p = parseCidr(c); return { net: p.network, prefix: p.prefix, kind, label }; });
+  ['::1/128', 'loopback', 'Loopback', 'RFC 4291'],
+  ['::/128', 'unspecified', 'Unspecified address', 'RFC 4291'],
+  ['::ffff:0:0/96', 'ipv4-mapped', 'IPv4-mapped', 'RFC 4291'],
+  ['64:ff9b::/96', 'translation', 'IPv4/IPv6 translation (NAT64)', 'RFC 6052'],
+  ['64:ff9b:1::/48', 'translation', 'Local-use translation', 'RFC 8215'],
+  ['100::/64', 'discard', 'Discard-only', 'RFC 6666'],
+  ['2001::/32', 'transition', 'Teredo tunnelling', 'RFC 4380'],
+  ['2001:2::/48', 'benchmarking', 'Benchmarking', 'RFC 5180'],
+  ['2001:db8::/32', 'documentation', 'Documentation', 'RFC 3849'],
+  ['2002::/16', 'transition', '6to4', 'RFC 3056'],
+  ['3fff::/20', 'documentation', 'Documentation', 'RFC 9637'],
+  ['fc00::/7', 'ula', 'Unique local address (ULA)', 'RFC 4193'],
+  ['fe80::/10', 'link-local', 'Link-local', 'RFC 4291'],
+  ['fec0::/10', 'reserved', 'Deprecated site-local', 'RFC 3879'],
+  ['ff00::/8', 'multicast', 'Multicast', 'RFC 4291'],
+  ['2000::/3', 'public', 'Global unicast', 'RFC 4291'],
+];
+
+const toRange = ([block, kind, label, rfc]) => {
+  const p = parseCidr(block);
+  return { block, net: p.network, prefix: p.prefix, kind, rfc, label: `${label} (${rfc}, ${block})` };
+};
+const TABLES = { 4: V4_RANGES.map(toRange), 6: V6_RANGES.map(toRange) };
 
 /**
  * Classify an address: returns { version, kind, label } or null if invalid.
  * kind: loopback | private | link-local | cgnat | documentation | benchmarking |
- * multicast | reserved | broadcast | unspecified | ula | ipv4-mapped | public.
+ * multicast | reserved | broadcast | unspecified | ula | ipv4-mapped |
+ * translation | discard | transition | public. Special ranges also carry `rfc`
+ * (the defining document) and `block`.
  */
 export function classifyAddress(ip) {
   const a = parseAddress(String(ip).trim().split('/')[0]);
   if (!a) return null;
-  const table = a.version === 4 ? V4_RANGES : V6_RANGES;
+  const table = TABLES[a.version];
   let best = null;
   for (const r of table) {
     if ((a.value & maskBig(a.version, r.prefix)) === r.net && (!best || r.prefix > best.prefix)) best = r;
   }
-  if (best) return { version: a.version, kind: best.kind, label: best.label };
+  if (best) return { version: a.version, kind: best.kind, label: best.label, rfc: best.rfc, block: best.block };
   return a.version === 4
     ? { version: 4, kind: 'public', label: 'Public (globally routable)' }
     : { version: 6, kind: 'reserved', label: 'Reserved / unallocated IPv6 space' };
@@ -299,7 +316,7 @@ export function vlsm(parent, hostCounts) {
     const net = cursor;
     cursor += size;
     out.push({
-      requested: r.requested, prefix: r.prefix, cidr: cidrStr(4, net, r.prefix), usable: Number(size) - 2,
+      index: r.index, requested: r.requested, prefix: r.prefix, cidr: cidrStr(4, net, r.prefix), usable: Number(size) - 2,
       first: ipv4ToStr(Number(net) + 1), last: ipv4ToStr(Number(net + size) - 2),
     });
   }
@@ -402,4 +419,163 @@ export function binaryView(ip, prefix) {
     return out;
   };
   return { network: render(0, prefix), host: render(prefix, a.bits) };
+}
+
+// ---------- planner helpers ----------
+
+/** "addr mask" (IPv4, space separated) -> "addr/mask"; anything else is only trimmed. */
+export function normalizeAddressInput(input) {
+  const s = String(input).trim();
+  const m = s.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+(\d{1,3}(?:\.\d{1,3}){3})$/);
+  return m ? `${m[1]}/${m[2]}` : s;
+}
+
+/** Special-purpose blocks that lie strictly inside a CIDR (so it is a mix of classes). */
+export function specialRangesWithin(cidr) {
+  const p = parseCidr(cidr);
+  const mask = maskBig(p.version, p.prefix);
+  return TABLES[p.version]
+    .filter((r) => r.prefix > p.prefix && (r.net & mask) === p.network && r.kind !== 'public')
+    .map((r) => r.label);
+}
+
+/** [label, value] pairs: other ways of writing one address. */
+export function addressForms(ip) {
+  const a = parseAddress(String(ip).trim().split('/')[0]);
+  if (!a) throw new Error('Not a valid IPv4 or IPv6 address');
+  const hex = a.value.toString(16).padStart(a.bits / 4, '0');
+  if (a.version === 4) {
+    const dotted = ipv4ToStr(Number(a.value));
+    return [
+      ['Dotted decimal', dotted],
+      ['Integer', a.value.toString()],
+      ['Hexadecimal', `0x${hex.toUpperCase()}`],
+      ['IPv4-mapped IPv6', `::ffff:${dotted}`],
+      ['Reverse DNS', reverseName(dotted)],
+    ];
+  }
+  const compressed = ipv6ToStr(a.value);
+  const forms = [
+    ['Compressed', compressed],
+    ['Expanded', hex.match(/.{4}/g).join(':')],
+    ['Integer', a.value.toString()],
+    ['Hexadecimal', `0x${hex.toUpperCase()}`],
+    ['Reverse DNS', reverseName(compressed)],
+  ];
+  if (a.value >> 32n === 0xffffn) forms.splice(1, 0, ['Mixed notation', `::ffff:${ipv4ToStr(Number(a.value & V4_MAX))}`]);
+  return forms;
+}
+
+const bitLength = (n) => (n <= 1n ? 0 : (n - 1n).toString(2).length);
+
+/** New prefix that yields at least `count` equal subnets of `cidr`. */
+export function prefixForSubnetCount(cidr, count) {
+  const p = parseCidr(cidr, { requirePrefix: true });
+  if (!Number.isInteger(count) || count < 1) throw new Error('Subnet count must be a positive integer');
+  const prefix = p.prefix + bitLength(BigInt(count));
+  if (prefix > p.bits) throw new Error(`/${p.prefix} cannot be divided into ${count.toLocaleString('en-US')} subnets`);
+  return prefix;
+}
+
+/** New prefix giving each subnet room for `hosts` hosts (IPv4 reserves network and broadcast). */
+export function prefixForSubnetHosts(cidr, hosts) {
+  const p = parseCidr(cidr, { requirePrefix: true });
+  if (!Number.isInteger(hosts) || hosts < 1) throw new Error('Host count must be a positive integer');
+  const prefix = p.version === 4 ? prefixForHosts(hosts) : 128 - bitLength(BigInt(hosts));
+  if (prefix < p.prefix) throw new Error(`${hosts.toLocaleString('en-US')} hosts needs a /${prefix}, larger than /${p.prefix}`);
+  return prefix;
+}
+
+/** First, last and size of one CIDR block, with IPv4 host rules applied. */
+export function blockInfo(cidr) {
+  const p = parseCidr(cidr);
+  const size = sizeOf(p.version, p.prefix);
+  const end = p.network + size - 1n;
+  const r = p.version === 4 ? computeV4(Number(p.network), p.prefix) : null;
+  return {
+    version: p.version, cidr: cidrStr(p.version, p.network, p.prefix), prefix: p.prefix,
+    start: p.network, end, size,
+    first: r ? r.firstHost : fmtAddr(6, p.network),
+    last: r ? r.lastHost : fmtAddr(6, end),
+    broadcast: r ? r.broadcast : '',
+    hosts: r ? BigInt(r.usableHosts) : size,
+  };
+}
+
+/** Like splitCidr, but lists the first `max` subnets and reports the true total. */
+export function splitPlan(cidr, newPrefix, max = 1024) {
+  const p = parseCidr(cidr, { requirePrefix: true });
+  if (!Number.isInteger(newPrefix) || newPrefix < p.prefix || newPrefix > p.bits) {
+    throw new Error(`New prefix must be between /${p.prefix} and /${p.bits}`);
+  }
+  const total = 1n << BigInt(newPrefix - p.prefix);
+  const cap = BigInt(Math.min(Math.max(1, Math.floor(max) || 1024), 4096));
+  const shown = total < cap ? total : cap;
+  const step = sizeOf(p.version, newPrefix);
+  const rows = [];
+  for (let i = 0n; i < shown; i++) rows.push(blockInfo(cidrStr(p.version, p.network + i * step, newPrefix)));
+  return { total, prefix: newPrefix, rows };
+}
+
+/** CIDR blocks of `parent` not covered by any of the `used` CIDRs inside it. */
+export function freeBlocks(parent, used) {
+  const root = blockInfo(parent);
+  const taken = used.map(blockInfo).sort((a, b) => (a.start < b.start ? -1 : 1));
+  const out = [];
+  let cur = root.start;
+  const gap = (from, to) => out.push(...rangeToCidrs(fmtAddr(root.version, from), fmtAddr(root.version, to)));
+  for (const t of taken) {
+    if (t.start > cur) gap(cur, t.start - 1n);
+    if (t.end + 1n > cur) cur = t.end + 1n;
+  }
+  if (cur <= root.end) gap(cur, root.end);
+  return out;
+}
+
+/**
+ * Parse a pasted list: one or more CIDRs/addresses per line (spaces, commas or
+ * semicolons), "addr mask" pairs, # comments. Errors name the line.
+ */
+export function parseCidrList(text) {
+  const out = [];
+  String(text).split('\n').forEach((raw, i) => {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) return;
+    const whole = normalizeAddressInput(line);
+    const tokens = /\s/.test(whole) || /[,;]/.test(whole) ? whole.split(/[\s,;]+/).filter(Boolean) : [whole];
+    for (const t of tokens) {
+      try { parseCidr(t); } catch (e) { throw new Error(`Line ${i + 1}: "${t}": ${e.message}`); }
+      out.push(t);
+    }
+  });
+  return out;
+}
+
+/** The single smallest block covering every input of one family, or null. */
+export function coveringSupernet(cidrs, version = 4) {
+  const blocks = cidrs.map(blockInfo).filter((b) => b.version === version);
+  if (!blocks.length) return null;
+  const lo = blocks.reduce((m, b) => (b.start < m ? b.start : m), blocks[0].start);
+  const hi = blocks.reduce((m, b) => (b.end > m ? b.end : m), blocks[0].end);
+  const prefix = bitsOf(version) - (lo ^ hi).toString(2).replace(/^0$/, '').length;
+  return cidrStr(version, lo & maskBig(version, prefix), prefix);
+}
+
+/** VLSM requirements: "name: hosts" lines and/or bare numbers separated by commas. */
+export function parseRequirements(text) {
+  const out = [];
+  String(text).split('\n').forEach((raw, i) => {
+    for (const part of raw.split(/[,;]/)) {
+      const t = part.trim();
+      if (!t) continue;
+      const named = t.match(/^(.*?)\s*[:=]\s*(\d+)$/);
+      const counts = named ? [named[2]] : t.split(/\s+/);
+      for (const c of counts) {
+        if (!/^\d+$/.test(c)) throw new Error(`Line ${i + 1}: invalid host count "${c}"`);
+        out.push({ name: named ? named[1] : '', hosts: Number(c) });
+      }
+    }
+  });
+  if (!out.length) throw new Error('Enter at least one host count');
+  return out;
 }

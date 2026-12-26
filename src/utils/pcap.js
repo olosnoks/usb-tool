@@ -94,6 +94,7 @@ function* readRecords(bytes, info) {
   info.format = 'pcap';
   const linktype = dv.getUint32(20, le);
   info.linktype = linktype;
+  info.snaplen = dv.getUint32(16, le);
   let off = 24;
   while (off + 16 <= bytes.length) {
     const sec = dv.getUint32(off, le);
@@ -145,6 +146,7 @@ function* readPcapng(bytes, dv, info) {
         o += 4 + ((ln + 3) & ~3);
       }
       ifaces.push({ linktype, res });
+      if (info.snaplen === undefined) info.snaplen = bv.getUint32(4, le);
       if (info.linktype === undefined) info.linktype = linktype;
     } else if (btype === 6 && body.length >= 20) { // EPB
       const iid = bv.getUint32(0, le);
@@ -168,7 +170,9 @@ function* readPcapng(bytes, dv, info) {
 
 // ---------------------------------------------------------------- decoders
 
-const L = (out, name, fields) => { if (out.layers) out.layers.push({ name, fields }); };
+// Detail tree. A field is [label, value, [offset, length]?]; offsets are into the captured bytes so the
+// viewer can highlight them in the hex pane. `at` is the layer's own [offset, length].
+const L = (out, name, fields, at) => { if (out.layers) out.layers.push({ name, fields, range: at }); };
 
 const DNS_TYPES = { 1: 'A', 2: 'NS', 5: 'CNAME', 6: 'SOA', 12: 'PTR', 15: 'MX', 16: 'TXT', 28: 'AAAA', 33: 'SRV', 41: 'OPT', 43: 'DS', 46: 'RRSIG', 48: 'DNSKEY', 65: 'HTTPS', 255: 'ANY' };
 const DNS_RCODES = { 0: 'NOERROR', 1: 'FORMERR', 2: 'SERVFAIL', 3: 'NXDOMAIN', 4: 'NOTIMP', 5: 'REFUSED' };
@@ -210,7 +214,7 @@ function decodeDns(b, off, out) {
   out.proto = 'DNS';
   out.dns = { id: u16(b, off), response: isResp, qname: q.name, qtype, rcode: DNS_RCODES[rcode] || String(rcode), answers: an };
   out.info = isResp ? `Response ${qtype} ${q.name} (${DNS_RCODES[rcode] || rcode}, ${an} answer${an === 1 ? '' : 's'})` : `${qtype} ${q.name}`;
-  L(out, 'DNS', [['Transaction ID', `0x${u16(b, off).toString(16)}`], ['Type', isResp ? 'Response' : 'Query'], ['Question', `${q.name} ${qtype}`], ['Rcode', DNS_RCODES[rcode] || String(rcode)], ['Answers', an]]);
+  L(out, 'DNS', [['Transaction ID', `0x${u16(b, off).toString(16)}`, [off, 2]], ['Type', isResp ? 'Response' : 'Query', [off + 2, 2]], ['Question', `${q.name} ${qtype}`, [off + 12, q.next + 4 - off - 12]], ['Rcode', DNS_RCODES[rcode] || String(rcode), [off + 3, 1]], ['Answers', an, [off + 6, 2]]], [off, b.length - off]);
   return true;
 }
 
@@ -222,7 +226,15 @@ function decodeHttp(b, off, out) {
   if (/^(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH|CONNECT|TRACE) \S+ HTTP\/1\.[01]$/.test(s) || /^HTTP\/1\.[01] \d{3}/.test(s)) {
     out.proto = 'HTTP';
     out.info = s;
-    L(out, 'HTTP', [['Line', s]]);
+    let head = '';
+    for (let i = off; i < Math.min(b.length, off + 2048); i++) head += String.fromCharCode(b[i]);
+    head = head.split('\r\n\r\n')[0];
+    const m = /\r\nHost:[ \t]*([^\r\n]*)/i.exec(head);
+    const host = m ? m[1].replace(/[^\x20-\x7e]/g, '.').trim() : '';
+    out.http = { line: s, host };
+    const fields = [['Line', s, [off, s.length]]];
+    if (host) fields.push(['Host', host, [off + m.index + 2, m[0].length - 2]]);
+    L(out, 'HTTP', fields, [off, b.length - off]);
     return true;
   }
   return false;
@@ -239,13 +251,17 @@ function decodeTls(b, off, out) {
   const extEnd = Math.min(b.length, o + 2 + u16(b, o));
   o += 2;
   let sni = null;
+  let sniAt;
   while (o + 4 <= extEnd) {
     const type = u16(b, o);
     const len = u16(b, o + 2);
     const d = o + 4;
     if (type === 0 && len >= 5 && d + 5 <= b.length) {
       const nlen = u16(b, d + 3);
-      if (d + 5 + nlen <= b.length) sni = String.fromCharCode(...b.subarray(d + 5, d + 5 + nlen));
+      if (d + 5 + nlen <= b.length) {
+        sni = String.fromCharCode(...b.subarray(d + 5, d + 5 + nlen));
+        sniAt = [d + 5, nlen];
+      }
     } else if (type === 43 && len >= 3) {
       for (let i = d + 1; i + 1 < d + 1 + b[d] && i + 1 < b.length; i += 2) if (u16(b, i) === 0x0304) ver = 0x0304;
     }
@@ -255,7 +271,7 @@ function decodeTls(b, off, out) {
   out.proto = 'TLS';
   out.tls = { sni, version: verName };
   out.info = `Client Hello${sni ? ` SNI=${sni}` : ''} (${verName})`;
-  L(out, 'TLS', [['Handshake', 'Client Hello'], ['Version', verName], ['SNI', sni || '(none)']]);
+  L(out, 'TLS', [['Handshake', 'Client Hello', [off + 5, 1]], ['Version', verName, [off + 9, 2]], ['SNI', sni || '(none)', sniAt]], [off, b.length - off]);
   return true;
 }
 
@@ -270,29 +286,33 @@ function decodeL4(b, off, proto, out) {
     const flags = tcpFlags(b[off + 13]);
     const pOff = off + Math.max(hlen, 20);
     const plen = Math.max(0, b.length - pOff);
-    out.info = flags + (plen ? ` Len=${plen}` : '');
-    L(out, 'TCP', [['Source port', out.sport], ['Destination port', out.dport], ['Seq', u32(b, off + 4)], ['Ack', u32(b, off + 8)], ['Flags', flags || '(none)'], ['Payload', `${plen} bytes`]]);
+    const win = u16(b, off + 14);
+    // `wire` is the payload length on the wire, which differs from `plen` when the snaplen cut the packet.
+    const wire = out.ipEnd !== undefined ? Math.max(0, out.ipEnd - pOff) : plen;
+    out.info = flags + (wire ? ` Len=${wire}` : '');
+    out.tcp = { seq: u32(b, off + 4), ack: u32(b, off + 8), win, flags: b[off + 13], len: wire };
+    L(out, 'TCP', [['Source port', out.sport, [off, 2]], ['Destination port', out.dport, [off + 2, 2]], ['Seq', out.tcp.seq, [off + 4, 4]], ['Ack', out.tcp.ack, [off + 8, 4]], ['Flags', flags || '(none)', [off + 13, 1]], ['Window', win, [off + 14, 2]], ['Payload', plen < wire ? `${wire} bytes (${plen} captured)` : `${plen} bytes`, plen ? [pOff, plen] : undefined]], [off, pOff - off]);
     if (plen > 0) { decodeTls(b, pOff, out) || decodeHttp(b, pOff, out); }
   } else if (proto === 17 && b.length >= off + 8) {
     out.l4 = 'UDP';
     out.proto = 'UDP';
     out.sport = u16(b, off);
     out.dport = u16(b, off + 2);
-    L(out, 'UDP', [['Source port', out.sport], ['Destination port', out.dport], ['Length', u16(b, off + 4)]]);
+    L(out, 'UDP', [['Source port', out.sport, [off, 2]], ['Destination port', out.dport, [off + 2, 2]], ['Length', u16(b, off + 4), [off + 4, 2]]], [off, 8]);
     const pOff = off + 8;
     if (out.sport === 53 || out.dport === 53 || out.sport === 5353 || out.dport === 5353) decodeDns(b, pOff, out);
     else if ((out.sport === 67 || out.sport === 68) && (out.dport === 67 || out.dport === 68)) {
       const d = parseDhcpPayload(b, pOff);
       out.proto = 'DHCP';
       out.info = d ? `${d.messageType || 'DHCP'} ${d.mac}${d.ip ? ` ${d.ip}` : ''}` : 'DHCP';
-      L(out, 'DHCP', d ? [['Message', d.messageType || '?'], ['Client MAC', d.mac], ['IP', d.ip || '-'], ['Hostname', d.hostname || '-']] : [['Message', 'unparsed']]);
+      L(out, 'DHCP', d ? [['Message', d.messageType || '?'], ['Client MAC', d.mac, [pOff + 28, 6]], ['IP', d.ip || '-'], ['Hostname', d.hostname || '-']] : [['Message', 'unparsed']], [pOff, b.length - pOff]);
     }
   } else if (proto === 1) {
     out.l4 = 'ICMP'; out.proto = 'ICMP'; out.info = `type ${b[off]}`;
-    L(out, 'ICMP', [['Type', b[off]], ['Code', b[off + 1]]]);
+    L(out, 'ICMP', [['Type', b[off], [off, 1]], ['Code', b[off + 1], [off + 1, 1]]], [off, b.length - off]);
   } else if (proto === 58) {
     out.l4 = 'ICMPv6'; out.proto = 'ICMPv6'; out.info = `type ${b[off]}`;
-    L(out, 'ICMPv6', [['Type', b[off]], ['Code', b[off + 1]]]);
+    L(out, 'ICMPv6', [['Type', b[off], [off, 1]], ['Code', b[off + 1], [off + 1, 1]]], [off, b.length - off]);
   } else {
     out.l4 = IP_PROTOS[proto] || `IP proto ${proto}`;
     out.proto = out.l4;
@@ -310,7 +330,9 @@ function decodeIP(b, off, out) {
     const ff = u16(b, off + 6);
     const fragOff = ff & 0x1fff;
     const more = (ff & 0x2000) !== 0;
-    L(out, 'IPv4', [['Source', out.src], ['Destination', out.dst], ['Protocol', IP_PROTOS[proto] || proto], ['TTL', b[off + 8]], ['Flags', `${(ff & 0x4000) ? 'DF ' : ''}${more ? 'MF' : ''}`.trim() || '-'], ['Fragment offset', fragOff * 8]]);
+    const total = u16(b, off + 2);
+    if (total) out.ipEnd = off + total;
+    L(out, 'IPv4', [['Source', out.src, [off + 12, 4]], ['Destination', out.dst, [off + 16, 4]], ['Protocol', IP_PROTOS[proto] || proto, [off + 9, 1]], ['TTL', b[off + 8], [off + 8, 1]], ['Flags', `${(ff & 0x4000) ? 'DF ' : ''}${more ? 'MF' : ''}`.trim() || '-', [off + 6, 1]], ['Fragment offset', fragOff * 8, [off + 6, 2]]], [off, Math.max(ihl, 20)]);
     if (more || fragOff > 0) {
       out.frag = true;
       out.ipProto = proto;
@@ -335,7 +357,8 @@ function decodeIP(b, off, out) {
         nh = b[o]; o += 8;
       } else break;
     }
-    L(out, 'IPv6', [['Source', out.src], ['Destination', out.dst], ['Next header', IP_PROTOS[nh] || nh], ['Hop limit', b[off + 7]]]);
+    if (u16(b, off + 4)) out.ipEnd = off + 40 + u16(b, off + 4);
+    L(out, 'IPv6', [['Source', out.src, [off + 8, 16]], ['Destination', out.dst, [off + 24, 16]], ['Next header', IP_PROTOS[nh] || nh, [off + 6, 1]], ['Hop limit', b[off + 7], [off + 7, 1]]], [off, o - off]);
     if (fragOff > 0 || fragMore) {
       out.frag = true;
       out.ipProto = nh;
@@ -352,7 +375,7 @@ function decodeEthertype(b, off, etype, out) {
   for (let i = 0; i < 2 && (etype === 0x8100 || etype === 0x88a8); i++) {
     const tci = u16(b, off);
     out.vlan = tci & 0x0fff;
-    L(out, '802.1Q VLAN', [['VLAN ID', out.vlan], ['Priority', tci >> 13]]);
+    L(out, '802.1Q VLAN', [['VLAN ID', out.vlan, [off, 2]], ['Priority', tci >> 13, [off, 1]]], [off, 4]);
     etype = u16(b, off + 2);
     off += 4;
   }
@@ -362,7 +385,7 @@ function decodeEthertype(b, off, etype, out) {
     const a = parseArpPayload(b, off);
     if (a) {
       out.info = a.op === 'Request' ? `Who has ${a.targetIp}? Tell ${a.ip}` : a.op === 'Reply' ? `${a.ip} is at ${a.mac}` : a.op;
-      L(out, 'ARP', [['Operation', a.op], ['Sender', `${a.mac} / ${a.ip}`], ['Target', `${a.targetMac} / ${a.targetIp}`]]);
+      L(out, 'ARP', [['Operation', a.op, [off + 6, 2]], ['Sender', `${a.mac} / ${a.ip}`, [off + 8, 10]], ['Target', `${a.targetMac} / ${a.targetIp}`, [off + 18, 10]]], [off, 28]);
     } else out.info = 'ARP';
   } else out.l3 = `0x${etype.toString(16)}`;
 }
@@ -379,7 +402,7 @@ function decode80211(b, off, out) {
   if (b.length >= off + 16) out.ethSrc = fmtMac(b, off + 10);
   const tname = ['Management', 'Control', 'Data', 'Extension'][type];
   out.info = type === 0 ? (WIFI_MGMT[sub] || `Mgmt subtype ${sub}`) : type === 2 ? `Data${(sub & 8) ? ' (QoS)' : ''}${(fc1 & 0x40) ? ' [protected]' : ''}` : `${tname} subtype ${sub}`;
-  L(out, '802.11', [['Type', tname], ['Subtype', out.info], ['Addr1 (RA/DA)', out.ethDst], ['Addr2 (TA/SA)', out.ethSrc || '-'], ['Addr3 (BSSID)', b.length >= off + 22 ? fmtMac(b, off + 16) : '-']]);
+  L(out, '802.11', [['Type', tname, [off, 1]], ['Subtype', out.info, [off, 1]], ['Addr1 (RA/DA)', out.ethDst, [off + 4, 6]], ['Addr2 (TA/SA)', out.ethSrc || '-', out.ethSrc ? [off + 10, 6] : undefined], ['Addr3 (BSSID)', b.length >= off + 22 ? fmtMac(b, off + 16) : '-', b.length >= off + 22 ? [off + 16, 6] : undefined]], [off, b.length - off]);
   if (type === 2 && !(fc1 & 0x40)) {
     let hdr = 24;
     if ((fc1 & 3) === 3) hdr += 6;
@@ -394,17 +417,17 @@ function decodeFrame(b, linktype, out) {
     if (b.length < 14) return;
     out.ethSrc = fmtMac(b, 6);
     out.ethDst = fmtMac(b, 0);
-    L(out, 'Ethernet', [['Source', out.ethSrc], ['Destination', out.ethDst]]);
+    L(out, 'Ethernet', [['Source', out.ethSrc, [6, 6]], ['Destination', out.ethDst, [0, 6]], ['Type', `0x${u16(b, 12).toString(16).padStart(4, '0')}`, [12, 2]]], [0, 14]);
     decodeEthertype(b, 14, u16(b, 12), out);
   } else if (linktype === LINKTYPE_SLL) {
     if (b.length < 16) return;
     if (u16(b, 4) === 6) out.ethSrc = fmtMac(b, 6);
-    L(out, 'Linux cooked', [['Packet type', u16(b, 0)], ['Address', out.ethSrc || '-']]);
+    L(out, 'Linux cooked', [['Packet type', u16(b, 0), [0, 2]], ['Address', out.ethSrc || '-', [6, 8]]], [0, 16]);
     decodeEthertype(b, 16, u16(b, 14), out);
   } else if (linktype === LINKTYPE_RADIOTAP) {
     if (b.length < 8) return;
     const rtLen = b[2] | (b[3] << 8);
-    L(out, 'Radiotap', [['Header length', rtLen]]);
+    L(out, 'Radiotap', [['Header length', rtLen, [2, 2]]], [0, rtLen]);
     decode80211(b, rtLen, out);
   } else if (linktype === LINKTYPE_RAW || linktype === LINKTYPE_IPV4 || linktype === LINKTYPE_IPV6) {
     decodeIP(b, 0, out);
@@ -417,7 +440,7 @@ function decodeFrame(b, linktype, out) {
 
 function buildRecord(index, r, withLayers) {
   const rec = { index, ts: r.ts, caplen: r.caplen, origlen: r.origlen, linktype: r.linktype, data: r.data, l3: '', proto: '' };
-  if (withLayers) rec.layers = [{ name: 'Frame', fields: [['Captured', `${r.caplen} bytes`], ['On wire', `${r.origlen} bytes`], ['Link type', LINKTYPE_NAMES[r.linktype] || r.linktype]] }];
+  if (withLayers) rec.layers = [{ name: 'Frame', fields: [['Captured', `${r.caplen} bytes`], ['On wire', `${r.origlen} bytes`], ['Link type', LINKTYPE_NAMES[r.linktype] || r.linktype]], range: [0, r.data.length] }];
   try { decodeFrame(r.data, r.linktype, rec); } catch { /* leave partial decode */ }
   return rec;
 }
@@ -443,7 +466,10 @@ export function parsePcap(input, maxPackets = DEFAULT_MAX_PACKETS) {
     total++;
     if (packets.length < maxPackets) packets.push(buildRecord(total, r, false));
   }
+  annotateTcp(packets);
   return {
+    snaplen: info.snaplen || 0,
+    slicedCount: packets.reduce((n, p) => n + (p.caplen < p.origlen ? 1 : 0), 0),
     format: info.format,
     linktype: info.linktype ?? packets[0]?.linktype ?? 0,
     packetCount: packets.length,
@@ -454,12 +480,40 @@ export function parsePcap(input, maxPackets = DEFAULT_MAX_PACKETS) {
   };
 }
 
+/**
+ * TCP diagnostics, set as `analysis` on the records that have any: 'rst', 'zero window' and
+ * 'retransmission' (the same data, SYN or FIN segment, seen again in one direction). There is no stream
+ * reassembly, so partial overlaps and out-of-order delivery are not detected.
+ */
+export function annotateTcp(packets) {
+  const seen = new Map();
+  for (const p of packets) {
+    const t = p.tcp;
+    if (!t) continue;
+    const notes = [];
+    if (t.flags & 0x04) notes.push('rst');
+    else if (t.win === 0 && !(t.flags & 0x02)) notes.push('zero window');
+    const key = `${p.src}:${p.sport}>${p.dst}:${p.dport}`;
+    let segs = seen.get(key);
+    const isSyn = (t.flags & 0x02) !== 0;
+    // A SYN with a new sequence number starts a new connection on the same ports.
+    if (!segs || (isSyn && !segs.has(`${t.seq}:${t.len}:${t.flags & 3}`))) { segs = new Set(); seen.set(key, segs); }
+    if (t.len > 0 || (t.flags & 0x03)) {
+      const seg = `${t.seq}:${t.len}:${t.flags & 3}`;
+      if (segs.has(seg)) notes.push('retransmission');
+      segs.add(seg);
+    }
+    if (notes.length) p.analysis = notes;
+  }
+  return packets;
+}
+
 // ---------------------------------------------------------------- filtering, summaries, export
 
 const PROTO_WORDS = new Set(['tcp', 'udp', 'icmp', 'icmpv6', 'arp', 'dns', 'http', 'tls', 'dhcp', 'ip', 'ipv4', 'ipv6', 'vlan']);
 
 function hayOf(p) {
-  return `${p.proto} ${p.l4 || ''} ${p.l3} ${p.src || ''} ${p.dst || ''} ${p.sport || ''} ${p.dport || ''} ${p.ethSrc || ''} ${p.ethDst || ''} ${p.info || ''}`.toLowerCase();
+  return `${p.proto} ${p.l4 || ''} ${p.l3} ${p.src || ''} ${p.dst || ''} ${p.sport || ''} ${p.dport || ''} ${p.ethSrc || ''} ${p.ethDst || ''} ${p.info || ''} ${p.http?.host || ''} ${(p.analysis || []).join(' ')}`.toLowerCase();
 }
 
 function protoMatches(p, w) {
@@ -472,26 +526,59 @@ function protoMatches(p, w) {
 }
 
 /**
+ * Why a display filter cannot be applied, as a message naming the character position, or null.
+ */
+export function checkFilter(text) {
+  const tokens = [...(text || '').matchAll(/\S+/g)];
+  for (let i = 0; i < tokens.length; i++) {
+    const w = tokens[i][0].toLowerCase();
+    const at = `at character ${tokens[i].index + 1}`;
+    if (/==|!=|&&|\|\|/.test(w) || w === 'or') return `"${w}" ${at} is not supported: terms are ANDed, use "not" to exclude.`;
+    if (w === 'port') {
+      const v = tokens[i + 1]?.[0];
+      if (!v || !/^\d{1,5}$/.test(v) || Number(v) > 65535) return `"port" ${at} needs a number from 0 to 65535.`;
+      i++;
+    } else if (w === 'host') {
+      if (!tokens[i + 1]) return `"host" ${at} needs an address.`;
+      i++;
+    } else if ((w === 'not' || w === '!') && !tokens[i + 1]) return `"${w}" ${at} needs a term after it.`;
+  }
+  return null;
+}
+
+/**
  * Compile a display filter into a predicate. Space-separated terms are ANDed:
- * tcp | udp | dns | ... (protocol), `port N`, `host X`, anything else is a substring match.
- * "and" between terms is ignored.
+ * tcp | udp | dns | ... (protocol), `port N`, `host X`, `anomaly` | `rst` | `retransmission` |
+ * `zerowindow` (TCP diagnostics), `truncated` (cut by the snaplen), anything else is a substring match.
+ * `not` (or `!`) negates the next term; "and" between terms is ignored.
  */
 export function compileFilter(text) {
   const words = (text || '').trim().toLowerCase().split(/\s+/).filter((w) => w && w !== 'and');
   const tests = [];
+  let negate = false;
+  const add = (t) => { tests.push(negate ? (p) => !t(p) : t); negate = false; };
   for (let i = 0; i < words.length; i++) {
-    const w = words[i];
+    let w = words[i];
+    if (w === 'not' || w === '!') { negate = !negate; continue; }
+    if (w.length > 1 && w.startsWith('!')) { negate = !negate; w = w.slice(1); }
     if (w === 'port' && i + 1 < words.length) {
       const n = Number(words[++i]);
-      tests.push((p) => p.sport === n || p.dport === n);
+      add((p) => p.sport === n || p.dport === n);
     } else if (w === 'host' && i + 1 < words.length) {
       const h = words[++i];
-      tests.push((p) => (p.src || '').toLowerCase() === h || (p.dst || '').toLowerCase() === h
+      add((p) => (p.src || '').toLowerCase() === h || (p.dst || '').toLowerCase() === h
         || (p.ethSrc || '') === h || (p.ethDst || '') === h);
     } else if (PROTO_WORDS.has(w)) {
-      tests.push((p) => protoMatches(p, w));
+      add((p) => protoMatches(p, w));
+    } else if (w === 'anomaly') {
+      add((p) => !!p.analysis);
+    } else if (w === 'rst' || w === 'retransmission' || w === 'zerowindow') {
+      const note = w === 'zerowindow' ? 'zero window' : w;
+      add((p) => !!p.analysis?.includes(note));
+    } else if (w === 'truncated') {
+      add((p) => p.caplen < p.origlen);
     } else {
-      tests.push((p) => hayOf(p).includes(w));
+      add((p) => hayOf(p).includes(w));
     }
   }
   if (!tests.length) return () => true;
@@ -526,12 +613,113 @@ export function conversations(packets) {
     const [x, y] = a <= b ? [a, b] : [b, a];
     const key = `${kind}|${x}|${y}`;
     let e = m.get(key);
-    if (!e) { e = { key, proto: kind, a: x, b: y, packets: 0, bytes: 0, first: p.ts, last: p.ts }; m.set(key, e); }
+    if (!e) {
+      // Unjoined address and port of each side, for building a display filter.
+      const ip = !!(p.src && p.dst);
+      const ends = [[a, ip ? p.src : p.ethSrc, ip ? p.sport : undefined], [b, ip ? p.dst : p.ethDst, ip ? p.dport : undefined]];
+      if (a > b) ends.reverse();
+      e = { key, proto: kind, a: x, b: y, hostA: ends[0][1], portA: ends[0][2], hostB: ends[1][1], portB: ends[1][2], packets: 0, bytes: 0, first: p.ts, last: p.ts };
+      m.set(key, e);
+    }
     e.packets++; e.bytes += p.origlen;
     if (p.ts < e.first) e.first = p.ts;
     if (p.ts > e.last) e.last = p.ts;
   }
   return [...m.values()].map((e) => ({ ...e, duration: e.last - e.first })).sort((p, q) => q.packets - p.packets);
+}
+
+/** The display filter that selects one conversation row, or '' when it has no addresses. */
+export function conversationFilter(c) {
+  const terms = [];
+  if (c.hostA) terms.push(`host ${c.hostA}`);
+  if (c.hostB && c.hostB !== c.hostA) terms.push(`host ${c.hostB}`);
+  if (c.portA) terms.push(`port ${c.portA}`);
+  if (c.portB && c.portB !== c.portA) terms.push(`port ${c.portB}`);
+  if (terms.length && PROTO_WORDS.has((c.proto || '').toLowerCase())) terms.unshift(c.proto.toLowerCase());
+  return terms.join(' ');
+}
+
+/** Per-address totals (IP address when there is one, else the hardware address). */
+export function endpoints(packets) {
+  const m = new Map();
+  const touch = (addr, dir, p) => {
+    if (!addr) return;
+    let e = m.get(addr);
+    if (!e) { e = { address: addr, packets: 0, bytes: 0, txPackets: 0, txBytes: 0, rxPackets: 0, rxBytes: 0 }; m.set(addr, e); }
+    e.packets++; e.bytes += p.origlen;
+    e[`${dir}Packets`]++; e[`${dir}Bytes`] += p.origlen;
+  };
+  for (const p of packets) {
+    const ip = !!(p.src && p.dst);
+    touch(ip ? p.src : p.ethSrc, 'tx', p);
+    touch(ip ? p.dst : p.ethDst, 'rx', p);
+  }
+  return [...m.values()].sort((a, b) => b.bytes - a.bytes);
+}
+
+/**
+ * Nested protocol counts (link > network > transport > application) flattened depth first:
+ * [{ key, name, depth, packets, bytes }].
+ */
+export function protocolTree(packets) {
+  const root = new Map();
+  for (const p of packets) {
+    const chain = [LINKTYPE_NAMES[p.linktype] || `linktype ${p.linktype}`];
+    for (const name of [p.vlan !== undefined ? '802.1Q VLAN' : '', p.l3, p.l4, p.proto]) {
+      if (name && name !== chain[chain.length - 1]) chain.push(name);
+    }
+    let level = root;
+    for (const name of chain) {
+      let n = level.get(name);
+      if (!n) { n = { name, packets: 0, bytes: 0, children: new Map() }; level.set(name, n); }
+      n.packets++; n.bytes += p.origlen;
+      level = n.children;
+    }
+  }
+  const out = [];
+  const walk = (level, depth, path) => {
+    [...level.values()].sort((a, b) => b.packets - a.packets).forEach((n) => {
+      const key = `${path}/${n.name}`;
+      out.push({ key, name: n.name, depth, packets: n.packets, bytes: n.bytes });
+      walk(n.children, depth + 1, key);
+    });
+  };
+  walk(root, 0, '');
+  return out;
+}
+
+/** Packets and bytes in equal time slices: { start, width (s), bins: [{ packets, bytes }] }. */
+export function timeHistogram(packets, count = 60) {
+  if (!packets.length) return { start: 0, width: 0, bins: [] };
+  let min = Infinity;
+  let max = -Infinity;
+  for (const p of packets) { if (p.ts < min) min = p.ts; if (p.ts > max) max = p.ts; }
+  const n = max > min ? count : 1;
+  const width = (max - min) / n;
+  const bins = Array.from({ length: n }, () => ({ packets: 0, bytes: 0 }));
+  for (const p of packets) {
+    const i = width ? Math.min(n - 1, Math.floor((p.ts - min) / width)) : 0;
+    bins[i].packets++; bins[i].bytes += p.origlen;
+  }
+  return { start: min, width, bins };
+}
+
+/** JSON of decoded rows, the same columns as the CSV plus lengths and TCP diagnostics. */
+export function packetsToJson(packets, t0 = packets[0]?.ts ?? 0) {
+  return JSON.stringify(packets.map((p) => ({
+    no: p.index,
+    time: Number((p.ts - t0).toFixed(6)),
+    epoch: Number(p.ts.toFixed(6)),
+    source: p.src || p.ethSrc || '',
+    sourcePort: p.sport ?? null,
+    destination: p.dst || p.ethDst || '',
+    destinationPort: p.dport ?? null,
+    protocol: p.proto || p.l3,
+    length: p.origlen,
+    capturedLength: p.caplen,
+    info: p.info || '',
+    analysis: p.analysis || [],
+  })), null, 2);
 }
 
 function csvCell(v) {

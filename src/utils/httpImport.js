@@ -1,31 +1,48 @@
 // Parse a curl command or a raw HTTP request into { method, url, headers, body }
 // for the request editor. headers is returned as newline-joined "Key: Value" text.
 
-// Tokenize a shell-ish command line, respecting single/double quotes and
-// backslash-newline line continuations.
-const BS = String.fromCharCode(92);
+// Tokenize a shell-ish command line: single, double and $'...' quotes, and
+// backslash-newline continuations (literal inside single quotes).
+const ANSI_C = { n: '\n', r: '\r', t: '\t', "'": "'", '"': '"', '\\': '\\' };
+const isEol = (s, i) => s[i] === '\n' || (s[i] === '\r' && s[i + 1] === '\n');
+
 function tokenize(cmd) {
-  const s = cmd.replace(/\\\r?\n/g, ' ');
+  const s = cmd;
   const tokens = [];
   let i = 0;
+  const skipContinuation = () => {
+    if (s[i] === '\\' && isEol(s, i + 1)) { i += s[i + 1] === '\r' ? 3 : 2; return true; }
+    return false;
+  };
   while (i < s.length) {
-    while (i < s.length && /\s/.test(s[i])) i++;
+    while (i < s.length && (/\s/.test(s[i]) || skipContinuation())) if (/\s/.test(s[i] || '')) i++;
     if (i >= s.length) break;
     let tok = '';
     while (i < s.length && !/\s/.test(s[i])) {
+      if (skipContinuation()) continue;
       const c = s[i];
       if (c === "'") {
         i++;
         while (i < s.length && s[i] !== "'") tok += s[i++];
         i++;
+      } else if (c === '$' && s[i + 1] === "'") {
+        i += 2;
+        while (i < s.length && s[i] !== "'") {
+          if (s[i] !== '\\') { tok += s[i++]; continue; }
+          const hex = /^\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4}))/.exec(s.slice(i, i + 6));
+          if (hex) { tok += String.fromCharCode(parseInt(hex[1] || hex[2], 16)); i += hex[0].length; } else { tok += ANSI_C[s[i + 1]] ?? `\\${s[i + 1]}`; i += 2; }
+        }
+        i++;
       } else if (c === '"') {
         i++;
         while (i < s.length && s[i] !== '"') {
-          if (s[i] === '\\' && i + 1 < s.length) { tok += s[i + 1]; i += 2; }
+          // inside double quotes a backslash only escapes $ ` " \ and newline
+          if (skipContinuation()) continue;
+          if (s[i] === '\\' && '$`"\\'.includes(s[i + 1])) { tok += s[i + 1]; i += 2; }
           else tok += s[i++];
         }
         i++;
-      } else if (c === BS && i + 1 < s.length) {
+      } else if (c === '\\' && i + 1 < s.length) {
         tok += s[i + 1]; i += 2; // unquoted backslash escapes the next character
       } else {
         tok += c; i++;
@@ -36,11 +53,18 @@ function tokenize(cmd) {
   return tokens;
 }
 
-const ARG_FLAGS = new Set([
-  '-X', '--request', '-H', '--header', '-d', '--data', '--data-raw', '--data-binary',
-  '--data-ascii', '--data-urlencode', '-b', '--cookie', '-u', '--user', '-A',
-  '--user-agent', '-e', '--referer', '--url',
+// Options whose value must be skipped so it is never mistaken for the URL.
+const IGNORED_WITH_VALUE = new Set([
+  '-o', '--output', '-m', '--max-time', '--connect-timeout', '-x', '--proxy', '-w', '--write-out',
+  '--retry', '-c', '--cookie-jar', '-E', '--cert', '--key', '--cacert', '--resolve', '--max-redirs',
 ]);
+const DATA_FLAGS = ['-d', '--data', '--data-raw', '--data-binary', '--data-ascii', '--data-urlencode', '--json'];
+
+function urlencodeData(v) {
+  const eq = v.indexOf('=');
+  if (eq < 0) return encodeURIComponent(v);
+  return `${eq ? `${v.slice(0, eq)}=` : ''}${encodeURIComponent(v.slice(eq + 1))}`;
+}
 
 export function parseCurl(input) {
   let cmd = input.trim();
@@ -48,26 +72,46 @@ export function parseCurl(input) {
   const tokens = tokenize(cmd);
   const out = { method: '', url: '', headers: [], body: '' };
   const cookies = [];
+  let asQuery = false;
+  let json = false;
   for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    const next = () => tokens[++i];
+    let t = tokens[i];
+    if (/^-[XHd]./.test(t)) { tokens.splice(i + 1, 0, t.slice(2)); t = t.slice(0, 2); }
+    const next = () => tokens[++i] ?? '';
     if (t === '-X' || t === '--request') out.method = next();
     else if (t === '-H' || t === '--header') out.headers.push(next());
-    else if (['-d', '--data', '--data-raw', '--data-binary', '--data-ascii', '--data-urlencode'].includes(t)) {
-      out.body += (out.body ? '&' : '') + next();
-      if (!out.method) out.method = 'POST';
-    } else if (t === '-b' || t === '--cookie') cookies.push(next());
-    else if (t === '-u' || t === '--user') out.headers.push(`Authorization: Basic ${btoa(next())}`);
+    else if (DATA_FLAGS.includes(t)) {
+      let v = next();
+      if (t === '--data-urlencode') v = urlencodeData(v);
+      if (t === '--json') json = true;
+      out.body += (out.body && t !== '--json' ? '&' : '') + v;
+    } else if (t === '-F' || t === '--form') throw new Error('Multipart forms (-F) cannot be imported.');
+    else if (t === '-G' || t === '--get') asQuery = true;
+    else if (t === '-I' || t === '--head') out.method = 'HEAD';
+    else if (t === '-b' || t === '--cookie') cookies.push(next());
+    else if (t === '-u' || t === '--user') out.headers.push(`Authorization: Basic ${toBase64(next())}`);
     else if (t === '-A' || t === '--user-agent') out.headers.push(`User-Agent: ${next()}`);
     else if (t === '-e' || t === '--referer') out.headers.push(`Referer: ${next()}`);
     else if (t === '--url') out.url = next();
-    else if (t.startsWith('-')) {
-      // unknown flag; if it clearly takes an arg skip it, else ignore
-      if (ARG_FLAGS.has(t)) i++;
-    } else if (!out.url) out.url = t;
+    else if (IGNORED_WITH_VALUE.has(t)) i++;
+    else if (!t.startsWith('-') && !out.url) out.url = t;
   }
   if (cookies.length) out.headers.push(`Cookie: ${cookies.join('; ')}`);
-  return { method: out.method || 'GET', url: out.url, headers: out.headers.join('\n'), body: out.body };
+  if (json) {
+    for (const h of ['Content-Type: application/json', 'Accept: application/json']) {
+      const name = h.split(':')[0].toLowerCase();
+      if (!out.headers.some((x) => x.toLowerCase().startsWith(`${name}:`))) out.headers.push(h);
+    }
+  }
+  if (asQuery && out.body) { out.url += (out.url.includes('?') ? '&' : '?') + out.body; out.body = ''; }
+  const method = out.method || (out.body ? 'POST' : 'GET');
+  return { method, url: out.url, headers: out.headers.join('\n'), body: out.body };
+}
+
+function toBase64(str) {
+  let bin = '';
+  for (const b of new TextEncoder().encode(str)) bin += String.fromCharCode(b);
+  return btoa(bin);
 }
 
 export function parseRawHttp(input) {

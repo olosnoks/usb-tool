@@ -1,9 +1,11 @@
 // Browser-based TCP connect scanner using fetch timing.
 //
 // A browser cannot open raw sockets, but it can attempt an HTTP(S) connection to
-// host:port and infer the port state from how the attempt fails:
+// host:port and infer something from how the attempt ends (the UI words these
+// cautiously, see STATE_INFO in nmapScannerRuns.js):
 //   - the fetch resolves (opaque)         -> open (an HTTP service answered)
-//   - it rejects quickly (TCP RST)        -> closed (connection refused)
+//   - it rejects quickly                  -> closed (refused, but also a TLS
+//                                            error, non-HTTP reply or browser block)
 //   - it times out / rejects slowly       -> open|filtered (handshake stalled or
 //                                            packets dropped; indistinguishable)
 //
@@ -11,15 +13,16 @@
 //   - From an HTTPS page, only HTTPS targets and localhost can be probed
 //     (mixed-content blocks plain-HTTP requests).
 //   - Open-but-non-HTTP ports look the same as filtered ports.
-// Configure a proxy (netClient) to reach hosts the browser can't contact directly.
-
-import { proxiedFetch } from './netClient';
+//
+// Probes always go straight from the browser, never through the shared CORS
+// proxy: the proxy answers every request itself (even with an error), so through
+// it every port would look like it had responded.
 
 const SERVICES = {
   20: 'ftp-data', 21: 'ftp', 22: 'ssh', 23: 'telnet', 25: 'smtp', 53: 'dns', 67: 'dhcp',
   69: 'tftp', 80: 'http', 88: 'kerberos', 110: 'pop3', 111: 'rpcbind', 123: 'ntp',
   135: 'msrpc', 137: 'netbios-ns', 139: 'netbios-ssn', 143: 'imap', 161: 'snmp',
-  389: 'ldap', 443: 'https', 445: 'smb', 465: 'smtps', 500: ' isakmp', 514: 'syslog',
+  389: 'ldap', 443: 'https', 445: 'smb', 465: 'smtps', 500: 'isakmp', 514: 'syslog',
   587: 'smtp-sub', 631: 'ipp', 636: 'ldaps', 873: 'rsync', 989: 'ftps-data', 990: 'ftps',
   993: 'imaps', 995: 'pop3s', 1025: 'msrpc', 1080: 'socks', 1433: 'mssql', 1434: 'mssql-m',
   1521: 'oracle', 1723: 'pptp', 2049: 'nfs', 2082: 'cpanel', 2083: 'cpanel-ssl',
@@ -82,7 +85,8 @@ const BLOCKED_PORTS = new Set([
   87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
   139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540,
   548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049,
-  3659, 4045, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080,
+  3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697,
+  10080,
 ]);
 
 export function isBrowserBlockedPort(port) {
@@ -111,42 +115,53 @@ export function parsePorts(input) {
   return [...ports].filter((p) => p > 0 && p <= 65535);
 }
 
-export async function scanPort(host, port, { timeoutMs = 2000, closedThresholdMs = 1200, forceScheme } = {}) {
+/**
+ * Probe one port. `signal` cancels an in-flight probe (Stop); a cancelled probe
+ * returns null, because nothing was learned about the port.
+ */
+export async function scanPort(host, port, { timeoutMs = 2000, closedThresholdMs = 1200, forceScheme, signal } = {}) {
   if (BLOCKED_PORTS.has(port)) {
     return { port, state: 'blocked', service: guessService(port), ms: null };
   }
+  if (signal?.aborted) return null;
   const scheme = forceScheme === 'http' || forceScheme === 'https'
     ? forceScheme
     : (HTTPS_PORTS.has(port) ? 'https' : 'http');
   const url = `${scheme}://${host}:${port}/`;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+  const onStop = () => ctrl.abort();
+  signal?.addEventListener('abort', onStop, { once: true });
   const start = performance.now();
+  const result = (state) => ({ port, state, service: guessService(port), ms: Math.round(performance.now() - start), scheme });
   try {
-    await proxiedFetch(url, { mode: 'no-cors', signal: ctrl.signal, cache: 'no-store' });
-    clearTimeout(timer);
-    return { port, state: 'open', service: guessService(port), ms: Math.round(performance.now() - start) };
+    await fetch(url, { mode: 'no-cors', signal: ctrl.signal, cache: 'no-store' });
+    return result('open');
   } catch {
+    if (signal?.aborted) return null;
+    if (timedOut) return result('open|filtered');
+    return result(performance.now() - start < closedThresholdMs ? 'closed' : 'open|filtered');
+  } finally {
     clearTimeout(timer);
-    const elapsed = performance.now() - start;
-    if (ctrl.signal.aborted) return { port, state: 'open|filtered', service: guessService(port), ms: Math.round(elapsed) };
-    if (elapsed < closedThresholdMs) return { port, state: 'closed', service: guessService(port), ms: Math.round(elapsed) };
-    return { port, state: 'open|filtered', service: guessService(port), ms: Math.round(elapsed) };
+    signal?.removeEventListener('abort', onStop);
   }
 }
 
 /**
  * Scan a host across many ports with bounded concurrency.
- * onResult(result) is called as each port finishes; shouldStop() can abort.
+ * onResult(result) is called as each port finishes; shouldStop() or `signal`
+ * stops the scan.
  */
 export async function scanHost(host, ports, { concurrency = 8, onResult, shouldStop, ...opts } = {}) {
   const queue = [...ports];
   const results = [];
   async function worker() {
     while (queue.length) {
-      if (shouldStop?.()) return;
+      if (shouldStop?.() || opts.signal?.aborted) return;
       const port = queue.shift();
       const res = await scanPort(host, port, opts);
+      if (!res) continue;
       results.push(res);
       onResult?.(res);
     }

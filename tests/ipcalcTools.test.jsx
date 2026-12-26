@@ -1,9 +1,10 @@
 import React from 'react';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import {
   computeCidr, parseIpv4, classifyAddress, splitCidr, vlsm, aggregate, rangeToCidrs,
-  overlaps, cidrRelation, reverseName, binaryView, parseCidr,
+  overlaps, cidrRelation, reverseName, binaryView, parseCidr, normalizeAddressInput, specialRangesWithin, addressForms,
+  prefixForSubnetCount, prefixForSubnetHosts, splitPlan, freeBlocks, parseCidrList, coveringSupernet, parseRequirements,
 } from '../src/utils/ipcalc.js';
 import IpCalculatorWorkbench from '../src/components/tools/IpCalculatorWorkbench.jsx';
 
@@ -116,19 +117,101 @@ describe('subnet helpers', () => {
   });
 });
 
-describe('IpCalculatorWorkbench tabs', () => {
-  const html = (tab) => renderToString(<IpCalculatorWorkbench initialTab={tab} />);
-  it('calculate tab shows the classification label and binary view', () => {
+describe('planner helpers', () => {
+  it('normalises "address mask" input', () => {
+    expect(normalizeAddressInput(' 10.0.0.1  255.255.255.0 ')).toBe('10.0.0.1/255.255.255.0');
+    expect(normalizeAddressInput('10.0.0.1 /24')).toBe('10.0.0.1 /24');
+  });
+  it('names the RFC and classifies the newer IPv6 ranges', () => {
+    expect(classifyAddress('10.1.1.1').label).toContain('RFC 1918');
+    expect(classifyAddress('fd00::1').rfc).toBe('RFC 4193');
+    expect(classifyAddress('64:ff9b::1').kind).toBe('translation');
+    expect(classifyAddress('2002::1').kind).toBe('transition');
+    expect(classifyAddress('3fff::1').kind).toBe('documentation');
+    expect(classifyAddress('100::1').kind).toBe('discard');
+  });
+  it('lists special ranges inside a wide block', () => {
+    expect(specialRangesWithin('192.0.0.0/16').join()).toContain('TEST-NET-1');
+    expect(specialRangesWithin('192.168.1.0/24')).toEqual([]);
+  });
+  it('writes address forms', () => {
+    const v6 = Object.fromEntries(addressForms('2001:db8::1'));
+    expect(v6.Expanded).toBe('2001:0db8:0000:0000:0000:0000:0000:0001');
+    expect(Object.fromEntries(addressForms('10.0.0.1')).Integer).toBe('167772161');
+    expect(Object.fromEntries(addressForms('::ffff:192.0.2.1'))['Mixed notation']).toBe('::ffff:192.0.2.1');
+  });
+  it('splits by count and by hosts', () => {
+    expect(prefixForSubnetCount('10.0.0.0/24', 5)).toBe(27);
+    expect(prefixForSubnetCount('10.0.0.0/24', 1)).toBe(24);
+    expect(() => prefixForSubnetCount('10.0.0.0/30', 8)).toThrow(/cannot/);
+    expect(prefixForSubnetHosts('10.0.0.0/24', 50)).toBe(26);
+    expect(prefixForSubnetHosts('2001:db8::/120', 16)).toBe(124);
+    expect(() => prefixForSubnetHosts('10.0.0.0/28', 100)).toThrow(/larger/);
+  });
+  it('splitPlan caps the rows but reports the total', () => {
+    const p = splitPlan('10.0.0.0/8', 24, 10);
+    expect(p.total).toBe(65536n);
+    expect(p.rows).toHaveLength(10);
+    expect(p.rows[1]).toMatchObject({ cidr: '10.0.1.0/24', first: '10.0.1.1', broadcast: '10.0.1.255', hosts: 254n });
+  });
+  it('freeBlocks fills the gaps', () => {
+    expect(freeBlocks('10.0.0.0/24', ['10.0.0.0/25', '10.0.0.128/26'])).toEqual(['10.0.0.192/26']);
+    expect(freeBlocks('10.0.0.0/24', ['10.0.0.0/24'])).toEqual([]);
+  });
+  it('parseCidrList handles masks and comments and names the bad line', () => {
+    expect(parseCidrList('# x\n10.0.0.0 255.255.255.0\n10.0.1.0/24, 10.0.2.0/24 # y')).toEqual(['10.0.0.0/255.255.255.0', '10.0.1.0/24', '10.0.2.0/24']);
+    expect(() => parseCidrList('10.0.0.0/24\n\nbogus')).toThrow(/Line 3: "bogus"/);
+  });
+  it('coveringSupernet', () => {
+    expect(coveringSupernet(['10.20.0.0/24', '10.20.8.0/24'])).toBe('10.20.0.0/20');
+    expect(coveringSupernet(['10.0.0.0/24'])).toBe('10.0.0.0/24');
+    expect(coveringSupernet(['10.0.0.0/24'], 6)).toBeNull();
+  });
+  it('parseRequirements reads names and lists', () => {
+    expect(parseRequirements('Office: 100\n50, 10')).toEqual([{ name: 'Office', hosts: 100 }, { name: '', hosts: 50 }, { name: '', hosts: 10 }]);
+    expect(() => parseRequirements('a\n')).toThrow(/Line 1/);
+  });
+});
+
+describe('IpCalculatorWorkbench', () => {
+  const html = (tab) => renderToString(<IpCalculatorWorkbench initialTab={tab} initialExample />).replace(/<!-- -->/g, '');
+
+  it('opens empty, awaiting input, with a way to load an example', () => {
+    const h = renderToString(<IpCalculatorWorkbench />);
+    expect(h).toContain('data-empty-state');
+    expect(h).toContain('Awaiting input');
+    expect(h).toContain('Load example');
+    expect(h).toContain('SUBNET-CALC');
+  });
+  it('results sheet shows the classification and the bit view', () => {
     const h = html('calc');
     expect(h).toContain('Private (RFC 1918');
-    expect(h).toContain('Binary (network bits highlighted)');
-    expect(h).toContain('11000000.10101000.00000001');
+    expect(h).toContain('Binary view: 11000000.10101000.00000001.00001010');
+    expect((h.match(/data-bit="network"/g) || [])).toHaveLength(24);
+    expect((h.match(/data-bit="host"/g) || [])).toHaveLength(8);
   });
-  it('renders every tab with its default result', () => {
-    for (const label of ['Calculate', 'Split', 'VLSM', 'Aggregate', 'Contains / overlap']) expect(html('calc')).toContain(label);
-    expect(html('split')).toContain('10.0.0.192/26');
-    expect(html('vlsm')).toContain('10.0.0.128/26');
-    expect(html('aggregate')).toContain('10.0.0.0/24');
+  it('renders every tab with its example result', () => {
+    for (const label of ['Results', 'Split', 'VLSM', 'Summarise', 'Overlap', 'Range']) expect(html('calc')).toContain(label);
+    expect(html('split')).toContain('192.168.1.192/26');
+    expect(html('vlsm')).toContain('192.168.1.128/26');
+    expect(html('vlsm')).toContain('Servers');
+    expect(html('aggregate')).toContain('10.20.0.0/22');
+    expect(html('aggregate')).toContain('10.20.0.0/20');
     expect(html('contains')).toContain('A contains B');
+    expect(html('range')).toContain('10.0.0.200/32');
+  });
+  it('reads the network from a copied link', () => {
+    vi.stubGlobal('window', { location: { hash: `#ip=${encodeURIComponent('100.64.1.1/10')}` } });
+    try {
+      expect(renderToString(<IpCalculatorWorkbench />)).toContain('Carrier-grade NAT (RFC 6598');
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it('flags bad input with an error lamp and message', () => {
+    vi.stubGlobal('window', { location: { hash: '#ip=10.0.0.1%2F99' } });
+    try {
+      const h = renderToString(<IpCalculatorWorkbench />);
+      expect(h).toContain('data-state="error"');
+      expect(h).toContain('prefix must be');
+    } finally { vi.unstubAllGlobals(); }
   });
 });
