@@ -30,7 +30,7 @@ export const HEADER_INFO = {
   typ: 'Media type of the whole token',
   cty: 'Content type: "JWT" means a token is nested inside',
   kid: 'Key ID: which key to use',
-  jku: 'URL of a key set (never fetched by this tool)',
+  jku: 'URL of a key set, chosen by the token (fetched only if you press Fetch)',
   x5u: 'URL of a certificate (never fetched by this tool)',
   jwk: 'Public key embedded in the token (not trusted here)',
   x5c: 'Certificate chain embedded in the token (not trusted here)',

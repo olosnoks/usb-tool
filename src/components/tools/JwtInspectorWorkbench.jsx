@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, Download, FlaskConical, KeyRound, PenLine, Search, ShieldCheck, Trash2 } from 'lucide-react';
+import { CloudDownload, Copy, Download, FlaskConical, KeyRound, PenLine, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import { ProductShell, SplitPane, EmptyState, ToolbarButton, ToolbarSeparator } from '../common/product';
 import { DemoBanner } from '../common/DemoNotice';
 import {
   decodeJwt, decodeJwe, cleanToken, analyzeClaims, verifyJwt, signJwt, describeJwks, isSupportedAlg, SIGN_ALGS,
+  fetchJwks, fetchJwksForIssuer,
 } from '../../utils/jwt.js';
+import { proxiedFetch, describeNetworkError } from '../../utils/netClient.js';
 import { findings, timeline, parseAt } from '../../utils/jwtFindings.js';
 import { EXAMPLES } from '../../data/samples/jwt-inspectorSample.js';
 import {
@@ -14,8 +16,9 @@ import {
 /**
  * JWT inspector (token debugger), fully client-side. Decode header and payload,
  * check time claims and expected iss/aud/sub, and verify the signature with a
- * key the user pastes (HS secret, PEM, certificate, JWK or JWKS). Keys are never
- * fetched, and tokens and keys never reach the Session Log.
+ * key the user pastes (HS secret, PEM, certificate, JWK or JWKS). A JWKS is fetched
+ * from iss or jku only on an explicit button press, behind a warning. Tokens and
+ * keys never reach the Session Log.
  */
 
 const ENCODINGS = [['text', 'Text'], ['hex', 'Hex'], ['base64', 'Base64'], ['base64url', 'Base64url']];
@@ -55,6 +58,8 @@ export default function JwtInspectorWorkbench({ onLogMessage, initialToken = '',
   const [tab, setTab] = useState('decode');
   const [token, setToken] = useState(initialToken);
   const [key, setKey] = useState(initialKey);
+  const [jwksBusy, setJwksBusy] = useState(false);
+  const [jwksMsg, setJwksMsg] = useState('');
   const [secretEnc, setSecretEnc] = useState('text');
   const [sampleToken, setSampleToken] = useState(initialSample ? initialToken : '');
   const [verifyState, setVerifyState] = useState(null); // { for, res }
@@ -171,6 +176,24 @@ export default function JwtInspectorWorkbench({ onLogMessage, initialToken = '',
     </div>
   );
 
+  // Key fetching is the only thing in this tool that touches the network, and only on a click.
+  const jkuUrl = typeof value?.header?.jku === 'string' ? value.header.jku : '';
+  const issUrl = typeof value?.payload?.iss === 'string' && /^https:\/\//i.test(value.payload.iss) ? value.payload.iss : '';
+  const fetchKeys = async (from) => {
+    setJwksBusy(true); setJwksMsg('');
+    try {
+      if (from === 'jku') {
+        const doc = await fetchJwks(jkuUrl, proxiedFetch);
+        setKey(JSON.stringify(doc, null, 2));
+        setJwksMsg(`Loaded ${doc.keys.length} key(s) from the token's own jku. A pass with these keys proves nothing about who issued the token.`);
+      } else {
+        const { jwks, url } = await fetchJwksForIssuer(issUrl, proxiedFetch);
+        setKey(JSON.stringify(jwks, null, 2));
+        setJwksMsg(`Loaded ${jwks.keys.length} key(s) from ${url}.`);
+      }
+    } catch (e) { setJwksMsg(describeNetworkError(e)); }
+    setJwksBusy(false);
+  };
   const keyPlaceholder = isHmac ? 'HMAC shared secret (or an "oct" JWK)' : 'PEM public key or certificate, JWK, or JWKS (picked by the token kid)';
 
   const left = (
@@ -202,9 +225,22 @@ export default function JwtInspectorWorkbench({ onLogMessage, initialToken = '',
                   {ENCODINGS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                 </select>
               )}
-              <span className="ml-auto">stays in this page</span>
+              <span className="ml-auto">the key stays in this page</span>
             </div>
             <textarea id="jwt-key" aria-label="Verification key" value={key} onChange={(e) => setKey(e.target.value)} spellCheck={false} rows={3} placeholder={keyPlaceholder} className={AREA} />
+            {!isHmac && !sample && (jkuUrl || issUrl) && (
+              <div className="flex flex-col gap-1.5 rounded border border-amber-500/40 bg-amber-500/5 px-2 py-1.5" data-jwks-fetch>
+                <div className="flex flex-wrap items-center gap-2">
+                  {issUrl && <ToolbarButton icon={CloudDownload} label="Fetch JWKS from iss" title={`Look up the keys published by ${issUrl}`} onClick={() => fetchKeys('iss')} disabled={jwksBusy} />}
+                  {jkuUrl && <ToolbarButton icon={CloudDownload} label="Fetch JWKS from jku (untrusted)" title={`Fetch ${jkuUrl}`} onClick={() => fetchKeys('jku')} disabled={jwksBusy} />}
+                </div>
+                <p className="text-xs text-amber-200">
+                  These addresses come from the token itself, so whoever made the token chose them. Fetching sends a request from this
+                  browser (or your CORS proxy) to that server. Only trust the result if you already know the address belongs to the issuer.
+                </p>
+                {jwksMsg && <p className="text-xs text-slate-200" role="status">{jwksMsg}</p>}
+              </div>
+            )}
             {keySet && <KeyTable set={keySet} />}
             <div className="flex flex-wrap items-center gap-2">
               <ToolbarButton icon={KeyRound} label="Verify signature" variant="primary" onClick={doVerify} disabled={verifying} />

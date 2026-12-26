@@ -453,3 +453,38 @@ export async function signJwt({ alg, header = {}, payload = {}, key = '', secret
   const sig = new Uint8Array(await crypto.subtle.sign(signAlgo, k, enc.encode(signingInput)));
   return `${signingInput}.${bytesToB64url(sig)}`;
 }
+
+// ---------------------------------------------------------------- key fetching
+// Only ever called from an explicit button press in the JWT Inspector.
+
+function assertHttps(url) {
+  let u;
+  try { u = new URL(url); } catch { throw new Error(`Not a valid URL: ${url}`); }
+  if (u.protocol !== 'https:') throw new Error('Only https:// URLs are fetched.');
+  return u.toString();
+}
+
+/** Fetch and validate a JWKS document from `url`. */
+export async function fetchJwks(url, fetchImpl) {
+  const target = assertHttps(url);
+  const resp = await fetchImpl(target, { headers: { accept: 'application/json' } });
+  if (!resp.ok) throw new Error(`JWKS request failed: HTTP ${resp.status}.`);
+  let doc;
+  try { doc = JSON.parse(await resp.text()); } catch { throw new Error('JWKS response was not JSON.'); }
+  if (!doc || !Array.isArray(doc.keys)) throw new Error('Response is JSON but has no "keys" array, so it is not a JWKS.');
+  return doc;
+}
+
+/** Fetch the JWKS for an issuer via OIDC discovery, falling back to /.well-known/jwks.json. */
+export async function fetchJwksForIssuer(iss, fetchImpl) {
+  const base = assertHttps(String(iss)).replace(/\/+$/, '');
+  try {
+    const resp = await fetchImpl(`${base}/.well-known/openid-configuration`, { headers: { accept: 'application/json' } });
+    if (resp.ok) {
+      const conf = JSON.parse(await resp.text());
+      if (conf.jwks_uri) return { jwks: await fetchJwks(conf.jwks_uri, fetchImpl), url: conf.jwks_uri };
+    }
+  } catch { /* fall through to the well-known JWKS path */ }
+  const url = `${base}/.well-known/jwks.json`;
+  return { jwks: await fetchJwks(url, fetchImpl), url };
+}
