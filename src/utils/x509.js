@@ -6,7 +6,7 @@
 // authorityInfoAccess (OCSP / CA Issuers). Targets the RFC 5280 shape; it is a
 // pragmatic parser, not a full ASN.1 implementation.
 
-const OIDS = {
+export const OIDS = {
   // Distinguished-name attributes
   '2.5.4.3': 'CN', '2.5.4.6': 'C', '2.5.4.7': 'L', '2.5.4.8': 'ST',
   '2.5.4.10': 'O', '2.5.4.11': 'OU', '2.5.4.5': 'serialNumber',
@@ -30,6 +30,13 @@ const OIDS = {
   '2.5.29.19': 'basicConstraints', '2.5.29.14': 'subjectKeyIdentifier',
   '2.5.29.35': 'authorityKeyIdentifier', '2.5.29.31': 'cRLDistributionPoints',
   '1.3.6.1.5.5.7.1.1': 'authorityInfoAccess', '2.5.29.32': 'certificatePolicies',
+  '1.2.840.113549.1.9.14': 'extensionRequest', '1.2.840.113549.1.9.8': 'unstructuredAddress',
+  '1.2.840.113549.1.9.2': 'unstructuredName', '1.3.6.1.4.1.311.20.2.3': 'userPrincipalName',
+  '2.16.840.1.113730.1.1': 'netscapeCertType', '2.16.840.1.113730.1.13': 'netscapeComment',
+  '1.3.6.1.4.1.311.21.7': 'msCertificateTemplate', '1.3.6.1.4.1.311.20.2': 'msTemplateName',
+  '2.5.4.15': 'businessCategory', '2.5.4.97': 'organizationIdentifier',
+  '1.3.6.1.4.1.311.60.2.1.3': 'jurisdictionC', '1.3.6.1.4.1.311.60.2.1.2': 'jurisdictionST',
+  '1.3.6.1.4.1.311.60.2.1.1': 'jurisdictionL',
   // Extended key usages
   '1.3.6.1.5.5.7.3.1': 'serverAuth', '1.3.6.1.5.5.7.3.2': 'clientAuth',
   '1.3.6.1.5.5.7.3.3': 'codeSigning', '1.3.6.1.5.5.7.3.4': 'emailProtection',
@@ -52,28 +59,35 @@ const OIDS = {
 
 const KEY_USAGE_BITS = ['digitalSignature', 'nonRepudiation', 'keyEncipherment', 'dataEncipherment', 'keyAgreement', 'keyCertSign', 'cRLSign', 'encipherOnly', 'decipherOnly'];
 
-function readTLV(buf, offset) {
+export function readTLV(buf, offset) {
+  if (offset < 0 || offset + 2 > buf.length) throw new Error(`Truncated DER: a tag and length were expected at byte offset ${offset} (input is ${buf.length} bytes).`);
   const tag = buf[offset];
   let len = buf[offset + 1];
   let headerLen = 2;
   if (len & 0x80) {
     const numBytes = len & 0x7f;
+    if (numBytes > 6 || offset + 2 + numBytes > buf.length) throw new Error(`Malformed DER length at byte offset ${offset + 1}.`);
     len = 0;
     for (let i = 0; i < numBytes; i++) len = len * 256 + buf[offset + 2 + i];
     headerLen = 2 + numBytes;
   }
   const contentStart = offset + headerLen;
+  if (contentStart + len > buf.length) throw new Error(`Truncated DER: the element at byte offset ${offset} declares ${len} bytes but only ${buf.length - contentStart} remain.`);
   return { tag, len, headerLen, start: offset, contentStart, contentEnd: contentStart + len, next: contentStart + len };
 }
 
-function readSeqChildren(buf, parent) {
+export function readSeqChildren(buf, parent) {
   const kids = [];
   let p = parent.contentStart;
-  while (p < parent.contentEnd) { const t = readTLV(buf, p); kids.push(t); p = t.next; }
+  while (p < parent.contentEnd) {
+    const t = readTLV(buf, p);
+    if (t.next > parent.contentEnd) throw new Error(`Malformed DER: the element at byte offset ${p} runs past the end of its parent.`);
+    kids.push(t); p = t.next;
+  }
   return kids;
 }
 
-function decodeOID(buf, tlv) {
+export function decodeOID(buf, tlv) {
   const b = buf.subarray(tlv.contentStart, tlv.contentEnd);
   const parts = [];
   parts.push(Math.floor(b[0] / 40), b[0] % 40);
@@ -82,10 +96,11 @@ function decodeOID(buf, tlv) {
   return parts.join('.');
 }
 
-const decodeString = (buf, tlv) => new TextDecoder().decode(buf.subarray(tlv.contentStart, tlv.contentEnd));
+// BMPString (tag 0x1e) is UTF-16BE; the other string types read as UTF-8.
+export const decodeString = (buf, tlv) => new TextDecoder(tlv.tag === 0x1e ? 'utf-16be' : 'utf-8').decode(buf.subarray(tlv.contentStart, tlv.contentEnd));
 const hex = (bytes) => Array.from(bytes).map((x) => x.toString(16).padStart(2, '0')).join(':');
 
-function decodeTime(buf, tlv) {
+export function decodeTime(buf, tlv) {
   const s = decodeString(buf, tlv);
   let y; let rest;
   if (tlv.tag === 0x17) { y = parseInt(s.slice(0, 2), 10); y += y < 50 ? 2000 : 1900; rest = s.slice(2); }
@@ -141,8 +156,7 @@ function parseSAN(buf, inner) {
   const names = [];
   for (const gn of readSeqChildren(buf, inner)) {
     const s = generalNameToString(buf, gn);
-    // Preserve the historical behaviour for forms the old parser skipped.
-    if (s && (gn.tag === 0x82 || gn.tag === 0x81 || gn.tag === 0x86 || gn.tag === 0x87 || gn.tag === 0xa4 || gn.tag === 0x88)) names.push(s);
+    names.push(s || `other(tag 0x${gn.tag.toString(16)})`);
   }
   return names;
 }
@@ -225,7 +239,7 @@ function emptyExts() {
   return { subjectAltNames: [], keyUsage: [], extKeyUsage: [], basicConstraints: null, ski: null, aki: null, crl: [], ocsp: [], caIssuers: [], critical: [], policies: [], nameConstraints: null, tlsFeatures: [], mustStaple: false, scts: null, unknown: [] };
 }
 
-function interpretExtensions(der, extList) {
+export function interpretExtensions(der, extList) {
   const result = emptyExts();
   for (const ext of extList) {
     const kids = readSeqChildren(der, ext);
@@ -327,11 +341,14 @@ function publicKeyDetails(der, spki) {
 
 /** Parse a DER-encoded certificate (Uint8Array). Returns a plain info object. */
 export function parseCertificate(der) {
+  if (!der || !der.length) throw new Error('Empty input: no certificate bytes.');
+  if (der[0] !== 0x30) throw new Error(`Not a DER SEQUENCE (invalid certificate): byte offset 0 is 0x${der[0].toString(16).padStart(2, '0')}, expected 0x30.`);
   const cert = readTLV(der, 0);
-  if (cert.tag !== 0x30) throw new Error('Not a DER SEQUENCE (invalid certificate)');
   const top = readSeqChildren(der, cert);
   const tbs = top[0];
+  if (top.length < 3 || tbs.tag !== 0x30) throw new Error('Not an X.509 certificate: expected tbsCertificate, signatureAlgorithm and signatureValue.');
   const tbsKids = readSeqChildren(der, tbs);
+  if (tbsKids.length < 6) throw new Error(`Not an X.509 certificate: tbsCertificate at byte offset ${tbs.start} has too few fields.`);
 
   let idx = 0; let version = 1;
   if (tbsKids[0] && tbsKids[0].tag === 0xa0) { const vInt = readTLV(der, tbsKids[0].contentStart); version = der[vInt.contentStart] + 1; idx = 1; }
@@ -402,15 +419,40 @@ export function parseCertificate(der) {
   };
 }
 
+// atob with a message that says where the text stops being Base64.
+function base64ToBytes(text) {
+  const bad = /[^A-Za-z0-9+/=\s]/.exec(text);
+  if (bad) {
+    const before = text.slice(0, bad.index).split('\n');
+    throw new Error(`Invalid Base64: unexpected character "${bad[0]}" at line ${before.length}, column ${before[before.length - 1].length + 1}.`);
+  }
+  const clean = text.replace(/\s+/g, '');
+  try { return Uint8Array.from(atob(clean), (c) => c.charCodeAt(0)); }
+  catch { throw new Error(`Invalid Base64: ${clean.length} characters do not decode (wrong length or misplaced "=" padding).`); }
+}
+
 /** Accept either a PEM string or raw DER bytes and return DER Uint8Array. */
 export function toDER(input) {
   if (typeof input === 'string' && input.includes('-----BEGIN')) {
-    const b64 = input.replace(/-----(BEGIN|END)[^-]+-----/g, '').replace(/\s+/g, '');
-    return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    return base64ToBytes(input.replace(/-----(BEGIN|END)[^-]+-----/g, ''));
   }
   if (input instanceof ArrayBuffer) return new Uint8Array(input);
   if (input instanceof Uint8Array) return input;
   return Uint8Array.from(String(input), (c) => c.charCodeAt(0));
+}
+
+/** Pasted text without PEM markers: hex (`30 82 …` / `30:82:…`) or bare Base64. */
+export function decodeBareText(text) {
+  const t = String(text).trim();
+  if (!t) throw new Error('No certificates found in the input.');
+  const hexText = t.replace(/0x/gi, '').replace(/[\s:,]+/g, '');
+  if (/^30[0-9a-f]+$/i.test(hexText)) {
+    if (hexText.length % 2) throw new Error(`Invalid hex: odd number of digits (${hexText.length}).`);
+    return Uint8Array.from(hexText.match(/../g), (h) => parseInt(h, 16));
+  }
+  const bytes = base64ToBytes(t);
+  if (bytes[0] !== 0x30) throw new Error('Not a certificate: expected PEM, Base64 or hex of a DER structure.');
+  return bytes;
 }
 
 /** Split a PEM bundle into individual certificate blocks (for chains). */
@@ -420,6 +462,56 @@ export function splitPemChain(pem) {
   let m;
   while ((m = re.exec(pem)) !== null) blocks.push(m[0]);
   return blocks;
+}
+
+// ---------------------------------------------------------------------------
+// Certificate signing requests (PKCS#10, RFC 2986)
+// ---------------------------------------------------------------------------
+
+const OID_EXTENSION_REQUEST = '1.2.840.113549.1.9.14';
+
+/** True when `der` has the shape of a CertificationRequest rather than a certificate. */
+export function isCsrDer(der) {
+  try {
+    const tbs = readSeqChildren(der, readTLV(der, 0))[0];
+    const k = readSeqChildren(der, tbs);
+    return k.length === 4 && k[0].tag === 0x02 && k[1].tag === 0x30 && k[2].tag === 0x30 && k[3].tag === 0xa0;
+  } catch { return false; }
+}
+
+/** Parse a DER PKCS#10 request into the same field names parseCertificate uses. */
+export function parseCsr(der) {
+  if (!isCsrDer(der)) throw new Error('Not a PKCS#10 certificate request.');
+  const top = readSeqChildren(der, readTLV(der, 0));
+  const info = top[0];
+  const [, subjectTlv, spki, attrs] = readSeqChildren(der, info);
+  let exts = emptyExts();
+  for (const attr of readSeqChildren(der, attrs)) {
+    const [type, values] = readSeqChildren(der, attr);
+    if (!values || decodeOID(der, type) !== OID_EXTENSION_REQUEST) continue;
+    const list = readSeqChildren(der, values)[0];
+    if (list) exts = interpretExtensions(der, readSeqChildren(der, list));
+  }
+  const sigOid = decodeOID(der, readSeqChildren(der, top[1])[0]);
+  const pk = publicKeyDetails(der, spki);
+  return {
+    isCsr: true,
+    subject: parseName(der, subjectTlv),
+    subjectCN: subjectCommonName(der, subjectTlv),
+    publicKey: pk,
+    publicKeyAlgorithm: pk.algorithm,
+    spkiDer: der.slice(spki.start, spki.next),
+    tbsDer: der.slice(info.start, info.next),
+    signatureAlgorithm: OIDS[sigOid] || sigOid,
+    signatureAlgorithmOid: sigOid,
+    signatureParams: null,
+    signatureValue: top[2] ? der.slice(top[2].contentStart + 1, top[2].contentEnd) : new Uint8Array(0),
+    subjectAltNames: exts.subjectAltNames,
+    keyUsage: exts.keyUsage,
+    extKeyUsage: exts.extKeyUsage,
+    basicConstraints: exts.basicConstraints,
+    isCA: !!exts.basicConstraints?.ca,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -471,7 +563,9 @@ export function loadCertificateBundle(input) {
   const p7 = /-----BEGIN (?:PKCS7|CMS)-----[\s\S]*?-----END (?:PKCS7|CMS)-----/.exec(text);
   if (p7) return extractCertsFromPkcs7(toDER(p7[0]));
   if (text.includes('-----BEGIN')) throw new Error('No certificate found in the PEM (only CERTIFICATE and PKCS7 blocks are read).');
-  return [toDER(text)];
+  // A string of raw DER bytes (one char per byte) is passed through; anything else is Base64 or hex.
+  if (text.charCodeAt(0) === 0x30 && /[\x00-\x08\x80-\xff]/.test(text)) return [toDER(text)];
+  return [decodeBareText(text)];
 }
 
 function bytesToBase64(bytes) {

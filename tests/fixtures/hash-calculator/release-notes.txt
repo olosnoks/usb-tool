@@ -1,0 +1,3 @@
+Example release 1.0
+- first public build
+- nothing here is a real product

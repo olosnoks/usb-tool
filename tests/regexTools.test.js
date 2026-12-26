@@ -5,6 +5,7 @@ import RegexTesterWorkbench from '../src/components/tools/RegexTesterWorkbench.j
 import {
   normalizeFlags, runMatch, createRegexRunner, highlightSegments, explainPattern, explainLines,
   generateCode, encodeState, decodeState, buildPermalink, caseVerdict, PATTERN_LIBRARY, ENGINE_LABEL,
+  locateError, groupNames, matchRows, matchesToCsv, matchesToJson, EXAMPLE,
 } from '../src/utils/regexTools.js';
 
 describe('flags', () => {
@@ -72,12 +73,16 @@ describe('runner with timeout', () => {
     const res = await runner.run({ pattern: 'b', flags: 'g', text: 'abcabcabcabc' });
     expect(res.matches).toHaveLength(4);
   });
-  it('runs tiny inputs synchronously (no worker created)', async () => {
-    const createWorker = vi.fn();
-    const runner = createRegexRunner({ createWorker });
-    const res = await runner.run({ pattern: 'a', flags: 'g', text: 'aaa' });
+  it('uses the worker even for short inputs, which can still hang', async () => {
+    const w = hang();
+    const runner = createRegexRunner({ createWorker: () => w, timeoutMs: 30 });
+    const res = await runner.run({ pattern: '(a|a|a|a|a|a|a|a)+b', flags: '', text: 'aaaaaaaaaaaa' });
+    expect(res.timedOut).toBe(true);
+    expect(w.postMessage).toHaveBeenCalled();
+  });
+  it('runs synchronously only when there is no Worker', async () => {
+    const res = await createRegexRunner().run({ pattern: 'a', flags: 'g', text: 'aaa' });
     expect(res.matches).toHaveLength(3);
-    expect(createWorker).not.toHaveBeenCalled();
   });
   it('supersedes a stale request', async () => {
     const w = hang();
@@ -231,6 +236,51 @@ describe('permalinks', () => {
     const url = buildPermalink({ pattern: 'a', flags: 'g', text: 't' }, { origin: 'https://x.test', pathname: '/' });
     expect(url).toMatch(/^https:\/\/x\.test\/\?tool=regex-tester#regex=/);
     expect(decodeState(url.slice(url.indexOf('#')))).toMatchObject({ pattern: 'a' });
+  });
+});
+
+describe('error position', () => {
+  it('points at the offending character', () => {
+    expect(locateError('ab(cd')).toBe(2);
+    expect(locateError('(a)(b)(c')).toBe(6);
+    expect(locateError('a[bc')).toBe(1);
+    expect(locateError('abc)')).toBe(3);
+    expect(locateError('x|*a')).toBe(2);
+    expect(locateError('a{2,1}b')).toBe(5);
+    expect(locateError('[z-a]')).toBe(3);
+    expect(locateError('ab\\')).toBe(2);
+  });
+  it('is null for a valid pattern', () => {
+    expect(locateError('a+(b)', 'gu')).toBeNull();
+    expect(locateError('')).toBeNull();
+  });
+  it('very deep nesting does not throw', () => {
+    expect(() => explainPattern('('.repeat(100000))).not.toThrow();
+  });
+});
+
+describe('match table and export', () => {
+  const { matches } = runMatch({ pattern: '(?<k>\\w+)=(\\d+)?', flags: 'dg', text: 'a=1 =b= c=' });
+  const rows = matchRows(matches, groupNames(explainPattern('(?<k>\\w+)=(\\d+)?').nodes));
+  it('lists numbered and named groups with ranges', () => {
+    expect(rows[0]).toMatchObject({ match: 0, group: null, value: 'a=1', start: 0, end: 3 });
+    expect(rows[1]).toMatchObject({ group: 1, name: 'k', value: 'a', start: 0, end: 1 });
+    expect(rows[2]).toMatchObject({ group: 2, value: '1' });
+    expect(rows.filter((r) => r.match === 1)[2]).toMatchObject({ value: null, start: null });
+  });
+  it('CSV quotes fields and neutralises spreadsheet formulas', () => {
+    const csv = matchesToCsv([{ match: 0, group: null, start: 0, end: 4, value: '=1,"x"' }]);
+    expect(csv.split('\r\n')[1]).toBe(`1,0,,0,4,"'=1,""x"""`);
+  });
+  it('JSON keeps unmatched groups as null', () => {
+    expect(JSON.parse(matchesToJson(matches))[1].groups[1]).toBeNull();
+  });
+  it('the example matches its own text and passes its unit tests', () => {
+    expect(runMatch(EXAMPLE).matches).toHaveLength(4);
+    for (const c of EXAMPLE.cases) {
+      const r = runMatch({ pattern: EXAMPLE.pattern, flags: EXAMPLE.flags, text: c.text });
+      expect(caseVerdict(r.matches.length, c.expect), c.text).toBe(true);
+    }
   });
 });
 

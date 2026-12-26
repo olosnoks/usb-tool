@@ -18,6 +18,12 @@ export class ExecutionContext {
     this.breakpoints = new Set(options.breakpoints || []);
     this.maxSteps = typeof options.maxSteps === 'number' ? options.maxSteps : Infinity;
     this.startStep = typeof options.startStep === 'number' ? options.startStep : 0;
+    // Stepping: breakpoints up to this index were already passed by the caller.
+    this.ignoreBreakpointsThrough = typeof options.ignoreBreakpointsThrough === 'number'
+      ? options.ignoreBreakpointsThrough
+      : (this.startStep > 0 ? this.startStep : -1);
+    // Stepping: pause before the first enabled step at or after this index.
+    this.stopBefore = typeof options.stopBefore === 'number' ? options.stopBefore : Infinity;
   }
 }
 
@@ -80,9 +86,20 @@ export class Recipe {
    * Execute the recipe against an initial Dish.
    * @param {Dish|string|ArrayBuffer} input
    * @param {Object} [options={}] - { breakpoints: Array<number|string>, maxSteps?: number, startStep?: number, context?: ExecutionContext }
-   * @returns {Promise<Dish>}
+   * @returns {Promise<Dish>} A thrown error carries `stepIndex` (the failing step).
    */
   async execute(input, options = {}) {
+    const cursor = { index: null };
+    try {
+      return await this.runSteps(input, options, cursor);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (cursor.index !== null && error.stepIndex === undefined) error.stepIndex = cursor.index;
+      throw error;
+    }
+  }
+
+  async runSteps(input, options, cursor) {
     let currentDish = input instanceof Dish ? input : new Dish(input);
     const context = options.context || new ExecutionContext(options);
 
@@ -107,6 +124,7 @@ export class Recipe {
         continue;
       }
 
+      cursor.index = i;
       const opIdentifier = step.op || step.name || step.id;
       const op = registry.get(opIdentifier);
 
@@ -119,16 +137,16 @@ export class Recipe {
         context.breakpoints.has(i) ||
         (step.uniqueId && context.breakpoints.has(step.uniqueId));
 
-      if (isBreakpoint && executedCount > 0) {
-        currentDish.paused = true;
-        currentDish.pausedStepIndex = i;
-        currentDish.pausedStepOp = op.name;
-        currentDish.history = context.history;
-        currentDish.context = context;
-        return currentDish;
-      }
-
-      if (executedCount >= context.maxSteps) {
+      if (
+        (isBreakpoint && i > context.ignoreBreakpointsThrough) ||
+        i >= context.stopBefore ||
+        executedCount >= context.maxSteps
+      ) {
+        // Inside a Fork, show the branches as they are at this point.
+        const fork = context.forkStack[context.forkStack.length - 1];
+        if (fork) {
+          currentDish = new Dish(fork.branches.map((d) => d.toString()).join(fork.mergeDelimiter), 'string');
+        }
         currentDish.paused = true;
         currentDish.pausedStepIndex = i;
         currentDish.pausedStepOp = op.name;

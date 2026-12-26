@@ -11,99 +11,133 @@ export const REFERENCE_ARTICLES = [
     id: 'setup',
     toolId: 'setup',
     category: 'reference',
-    title: 'Complete Driver & Hardware Bench Setup Guide',
-    summary: 'Master USB-to-UART drivers across Windows, Linux udev rules, ModemManager blacklisting, macOS device nodes, and WebSerial browser permissions.',
-    tags: ['Setup', 'Drivers', 'Linux', 'udev', 'Windows', 'CH340', 'CP2102', 'WebSerial', 'ModemManager'],
-    readTime: '18 min read',
+    title: 'Linux Setup & Drivers: Troubleshooter, udev Rules and Driver Matrix',
+    summary: 'Fix a missing, locked or busy serial port on Linux, Windows, macOS or ChromeOS, build safe udev rules, look up chip drivers and check what your browser supports.',
+    tags: ['Setup', 'Drivers', 'Linux', 'udev', 'Windows', 'macOS', 'ChromeOS', 'CH340', 'CP2102', 'WebSerial', 'WebUSB', 'ModemManager', 'Zadig'],
+    readTime: '10 min read',
     content: `
-# Complete Driver & Hardware Bench Setup Guide
+# Linux Setup & Drivers
 
-This guide details the physical and operating system level setup required to establish low-latency, uninterrupted WebSerial communication across **Linux, Windows, and macOS**.
+This tool (tool id \`setup\`) stands in for a driver and setup assistant: you pick your system, pick what is wrong, and follow a short checklist with commands you can copy. It also writes udev rules, shows which chips need a driver and checks which device APIs your browser offers.
 
-The app's own **Linux Setup & Drivers** tab (tool id \`setup\`) is a set of three collapsed panels you click to expand: **How to configure Linux USB permissions & udev rules** (two copy buttons: \`sudo usermod -a -G dialout $USER\`, and a per-vendor rule file written to \`${UDEV_RULES_PATH}\` that uses \`TAG+="uaccess"\` plus \`GROUP="dialout", MODE="0660"\`, followed by a udev reload and trigger; the text shown on screen is exactly the text copied), **How to identify & install USB-to-UART bridge drivers** (cards for CH340/CH341/CH9102, CP210x, FTDI, Prolific PL2303, Espressif native USB and RP2040, each with VID/PID, notes and a driver download link), and **How to troubleshoot serial connectivity & flasher errors** (access denied, packet header timeout, garbage characters, browser compatibility). The sections below go further than the in-app cards: per-chip udev rules that also tell ModemManager to ignore the device, and Windows and macOS notes.
+## What you need
 
----
+- A browser. Chrome, Edge or Opera on a desktop are needed to use serial ports; this page itself works in any browser.
+- For the commands: a terminal (Linux, macOS) or PowerShell (Windows). Commands starting with \`sudo\` need administrator rights.
+- No hardware. Nothing on this page talks to a device unless you granted it earlier and press **Check granted devices**, which only reads the list.
 
-### 1. Linux Setup (Ubuntu, Debian, Fedora, Arch)
+The app cannot run commands, install drivers or write files into your system. You do that; it gives you the text.
 
-On Linux systems, two security and daemon behaviors frequently disrupt hardware serial communication:
-1. **User Group Permissions**: By default, standard users do not have read/write access to serial character devices in \`/dev/ttyUSB*\` or \`/dev/ttyACM*\`.
-2. **ModemManager Interference**: The default \`ModemManager\` daemon automatically opens newly connected USB-serial adapters and spams AT modem probe commands (\`AT\\r\\n\`, \`ATI\\r\\n\`), causing bootloader synchronization failures and corrupted serial streams.
+## How to fix a port that does not work
 
-<details>
-<summary>Deep-Dive: Complete Linux udev Rule & User Group Configuration</summary>
+1. Pick **Linux**, **Windows**, **macOS** or **ChromeOS** at the top. The app guesses from your browser. On Linux also pick the distribution family.
 
-#### Step 1: Add User to the Dialout / UUCP Group
-Run the following terminal command and reboot (or re-login):
-\`\`\`bash
-# On Ubuntu / Debian / Raspberry Pi OS:
-sudo usermod -aG dialout $USER
+![The troubleshooter for a device that is not listed](/wiki/shots/setup-troubleshoot.png)
 
-# On Arch Linux / Fedora / Manjaro:
-sudo usermod -aG uucp $USER
-\`\`\`
+2. Pick the symptom on the left. On Linux and macOS, type your port name so the commands use it. Work down the list and tick each step.
 
-#### Step 2: Install a per-vendor udev rule
-Create \`${UDEV_RULES_PATH}\` with root privileges. This is the same text the in-app Setup tab shows and copies:
+![Permission denied checklist with one step done](/wiki/shots/setup-permission.png)
+
+3. Switch system at any time to see the other steps. **Copy checklist** puts the whole list, with your ticks, on the clipboard for a ticket or forum post.
+
+![Wrong driver checklist for Windows](/wiki/shots/setup-windows.png)
+
+## How to make a udev rule (Linux)
+
+1. Open **udev rules**. It starts with one rule for each common serial adapter vendor.
+
+![The rules file for all common serial vendors](/wiki/shots/setup-rules.png)
+
+2. For a narrower file, untick **All common serial vendors**, tick your adapters or type a VID:PID and press **Add**. Choose the device type: serial port, raw USB (WebUSB, DFU) or HID. Set group and mode.
+
+![Rules for two adapters and one custom id](/wiki/shots/setup-rules-pick.png)
+
+3. Press **Download rules file** and run the two commands under it, or paste the single block. Then unplug the device and plug it in again.
+
+The default file is below. The app shows and copies this same text.
+
 \`\`\`text
 ${UDEV_RULES_TEXT}
 \`\`\`
-Each rule matches one USB vendor, not every tty. \`TAG+="uaccess"\` lets the user logged in at the machine open the port through a systemd ACL, and \`GROUP="dialout"\` with \`MODE="0660"\` covers ssh and headless sessions for members of that group (use \`uucp\` on Arch). Avoid world-writable modes (the 0666 style) and wildcard vendor matches: they make every serial device on the machine writable by every local user.
 
-To write the file and reload in one paste:
+And as one paste:
+
 \`\`\`bash
 ${UDEV_SETUP_COMMAND}
 \`\`\`
 
-#### Step 3: Reload udev Rules (already included in the paste above)
-\`\`\`bash
-sudo udevadm control --reload-rules && sudo udevadm trigger
-\`\`\`
-Setting \`ENV{ID_MM_DEVICE_IGNORE}="1"\` permanently prevents ModemManager from interfering with your hardware workbench ports!
+The file must be saved as \`${UDEV_RULES_PATH}\`. The number matters: systemd turns \`TAG+="uaccess"\` into access for the logged-in user in \`73-seat-late.rules\`, so a rule file that sorts after 73 cannot grant it. Earlier versions of this app used \`99-usb-serial-tools.rules\`; delete that file if you have it.
 
-If a CH340 port disappears right after plug-in on Ubuntu or Debian, \`brltty\` (the Braille display daemon) may be claiming it: \`sudo apt remove brltty\`.
-</details>
+## How to find the driver for a chip
 
----
+1. Open **Driver matrix**. Your system's column is marked with \`>\`. Click a row for notes and the maker's driver page.
 
-### 2. Windows 10 & 11 Driver Checklist
+![Driver matrix with chip notes](/wiki/shots/setup-matrix.png)
 
-Modern Windows includes a native Microsoft USB CDC ACM driver (\`usbser.sys\`) that automatically binds to modern microcontrollers with native USB (ESP32-S3, RP2040, STM32). However, dedicated USB-UART bridge chips require manufacturer drivers:
+2. Filter by chip name, VID:PID or Linux module. **Make a udev rule** takes that chip to the rule builder.
 
-- **WCH CH340 / CH341**:
-  - Requires the official **WCH CH341SER.EXE** driver installer.
-  - If Windows Device Manager displays a yellow exclamation triangle under **Ports (COM & LPT)** on *"USB-SERIAL CH340"*, install the signed driver from Nanjing Qinheng.
-- **Silicon Labs CP2102 / CP2104**:
-  - Windows Update usually installs this automatically. If missing, download the CP210x Universal Windows Driver from Silicon Labs.
-- **FTDI FT232R / FT2232**:
-  - Uses the FTDI D2XX / VCP driver package.
-- **Prolific PL2303**:
-  - Needs the official Prolific driver on Windows 11 (the in-app card lists it); counterfeit chips may be refused by it.
+![Matrix filtered to the STM32 DFU bootloader](/wiki/shots/setup-matrix-filter.png)
 
----
+## How to identify an adapter
 
-### 3. macOS Device Nodes & Permissions
+1. Open **Identify** and paste \`lsusb\` output, \`sudo dmesg\` lines or a Windows Hardware Id. To try it without a device, press **Load example**; the page then says the data is simulated.
 
-On macOS, WebSerial displays devices with paths like \`/dev/cu.usbserial-*\` and \`/dev/tty.usbserial-*\`:
-- **Always select the \`/dev/cu.*\` (Call-Up) node**: The \`cu\` node opens immediately without waiting for Carrier Detect (CD) line assertions.
-- The \`tty.*\` node can block indefinitely if modem control signals are not asserted by the target device!
-- macOS has no udev: ports appear as \`/dev/cu.usbserial-*\` and \`/dev/cu.usbmodem*\`. For example: \`cu -l /dev/cu.usbserial-0001 -s 115200\`.
+![Example lsusb output loaded](/wiki/shots/setup-identify-example.png)
 
----
+2. Press **Identify**. Each VID:PID found is listed with its chip and what your system needs.
 
-### 3b. Browser support
+![Identified adapters](/wiki/shots/setup-identify-result.png)
 
-Web Serial works in Chromium-based browsers (Chrome, Edge, Opera) on https or localhost only. Firefox and Safari do not support it, so the serial tools cannot open ports there.
+3. Press **Make udev rules for these** to carry them to the rule builder.
 
----
+![Rules built from the identified adapters](/wiki/shots/setup-identify-rules.png)
 
-### 4. Upstream Standards & Engineering Attribution
+## How to check the browser
 
-| Standard / System | Authoring Body / Maintainers | Reference & Specification |
-| :--- | :--- | :--- |
-| **Linux udev / systemd Device Management** | The Linux Foundation & systemd Project | [systemd.io/udev](https://systemd.io/) (LGPL-2.1) |
-| **Microsoft WinUSB / USB-CDC (usbser.sys)** | Microsoft Corporation | [Microsoft Windows Driver Documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/) |
-| **WCH / Silicon Labs / FTDI USB Drivers** | Nanjing Qinheng Microelectronics, Silicon Labs, and Future Technology Devices Intl. | Official Manufacturer Port Drivers |
+1. Open **Browser check**. It shows Web Serial, WebUSB, WebHID and Web Bluetooth, and why one is missing. The strip along the bottom shows the same at a glance.
+2. Press **Check granted devices** to list devices this site may already use. It never opens the device chooser.
+
+![Browser capability check](/wiki/shots/setup-browser.png)
+
+In a narrow window the panes stack:
+
+![The tool at phone width](/wiki/shots/setup-narrow.png)
+
+## Panels and controls
+
+| Control | What it does |
+| --- | --- |
+| System buttons, distribution list | Change the checklists, the highlighted driver column and the default udev group |
+| Troubleshoot | Six symptoms, each with an ordered checklist |
+| udev rules | Adapter picker, group (\`dialout\`, \`uucp\`, \`plugdev\`), mode (0660 or 0600), uaccess, ModemManager |
+| Driver matrix | Chip, VID:PID, Linux module and status per system |
+| Identify | Finds VID:PID pairs in pasted text |
+| Browser check | API support and granted devices |
+
+## Things that vary
+
+- **Group name.** Debian, Ubuntu, Fedora and openSUSE normally use \`dialout\`; Arch uses \`uucp\`. Check with \`stat -c '%G' /dev/ttyUSB0\`. \`plugdev\` does not exist everywhere.
+- **Drivers on macOS and Windows** depend on the version and on Windows Update. "Varies" in the matrix means try it first, then install the maker's driver.
+- **ChromeOS** does not accept drivers. Its column reflects what to expect, not a tested list of models.
+
+## Limits
+
+- A web page cannot see which drivers are installed, which program holds a port, or any device you have not granted.
+- Identify reads only the text you paste. A VID:PID names a USB chip, not the board around it, and some chips use a vendor's own id.
+- Safari does not offer these device APIs, and support in other non-Chromium browsers depends on the version. Trust the Browser check for the browser you are using.
+
+## Troubleshooting
+
+| Problem | Try |
+| --- | --- |
+| The rule does nothing | Check the file name starts with \`70-\`, reload and trigger, replug, then \`udevadm info -a -n /dev/ttyUSB0\` to compare ids |
+| Permission denied over ssh | uaccess covers only the user at the machine; join the group and log in again |
+| A CH340 port vanishes on Linux | \`brltty\` may be claiming it |
+| Copy buttons do nothing | The browser refused clipboard access; select the text and copy by hand |
+
+## Sources
+
+Behaviour of udev and uaccess: [systemd](https://systemd.io/). Windows USB serial and WinUSB: [Microsoft driver documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/). Chip drivers: the makers' pages linked in the driver matrix.
 `
   },
   {
@@ -143,13 +177,13 @@ Before plugging an unknown or custom-soldered microcontroller development board 
 
 #### Test 1: Unpowered Resistance to Ground Check
 1. Disconnect all cables from the board.
-2. Set your digital multimeter to **Resistance Mode ($\Omega$)**.
+2. Set your digital multimeter to **Resistance Mode (Ω)**.
 3. Place the **Black probe on GND**, and the **Red probe on the 3.3V power pin**:
-   - **Healthy Silicon**: Resistance reads $> 10\,\text{k}\Omega$ (charging internal decoupling capacitors).
-   - **Shorted Silicon**: Resistance $< 100\,\Omega$ indicates a permanent silicon puncture or solder bridge across the power rails! **DO NOT PLUG INTO USB!**
+   - **Healthy Silicon**: Resistance reads more than 10 kΩ (charging internal decoupling capacitors).
+   - **Shorted Silicon**: Resistance below 100 Ω indicates a permanent silicon puncture or solder bridge across the power rails! **DO NOT PLUG INTO USB!**
 
 #### Test 2: Diode Mode ESD Protection Check on D+ and D-
-1. Set digital multimeter to **Diode Test Mode ($\rightarrow|-$)**.
+1. Set digital multimeter to **Diode Test Mode (→|−)**.
 2. Place the **Red probe on GND**, and probe **D+ (Green wire)** then **D- (White wire)** with the **Black probe**:
    - **Healthy Protection Diodes**: Reads between **0.500V and 0.750V** (forward voltage drop of internal silicon ESD suppression diodes).
    - **Blown Silicon**: Reads \`0.000V\` (shorted diode) or \`OL\` (open circuit / blown trace).
@@ -173,29 +207,116 @@ Before plugging an unknown or custom-soldered microcontroller development board 
     id: 'pinouts-reference',
     toolId: 'pinouts-modal',
     category: 'reference',
-    title: 'Pinouts Reference — ESP32, ESP32-S3, Pico, FTDI & USB-C Wiring',
-    summary: 'The in-app pinout cheat sheet (ESP32 family, ESP8266, ESP32-CAM, Pico, Arduino, Blue Pill, SWD/JTAG, flash clip, USB connectors, FTDI header, 5V to 3.3V divider) plus an ESP32 DevKit pin map and USB Type-C CC resistor rules.',
-    tags: ['Pinouts', 'Wiring', 'ESP32', 'ESP32-S3', 'RP2040', 'FTDI', 'USB-C', 'Hardware'],
-    readTime: '20 min read',
+    title: 'Pinouts Reference — Pin Maps, Connectors and Wiring Recipes',
+    summary: 'Interactive pin diagrams for dev boards, debug headers and connectors, a search and function filter across all of them, USB-UART, SWD and flash-clip wiring recipes, a divider calculator, and SVG, PNG and print export.',
+    tags: ['Pinouts', 'Wiring', 'ESP32', 'ESP32-S3', 'RP2040', 'Raspberry Pi', 'Arduino', 'FTDI', 'USB-C', 'SWD', 'Level shift', 'Hardware'],
+    readTime: '14 min read',
     content: `
-# Pinouts Reference — Microcontrollers & USB Wiring
+# Pinouts Reference
 
-This reference compiles physical pinout maps, bus assignments, hardware strapping pins, and USB wiring standards across the most common embedded hardware targets.
+**Pinouts Reference** (model plate **PIN-MAP**) stands in for the board pinout websites you keep open beside the bench. It draws the part you pick, colours each pin by function, and shows the wiring between common pairs of parts.
 
-The app's **Hardware Pinout & Safety Cheat Sheet** (opened from the pinouts button) is generated from one data file, so every board shows pin, name and function in the same layout. A search box at the top finds a GPIO number, pin name or function (for example \`21\`, \`SDA\`, \`MOSI\`, \`boot\`) across all boards. Press Esc (or the **Close Cheat Sheet** button) to close it; focus returns to the button that opened it. Each board is a tab; pins are grouped (for example UART, strapping, buses, JTAG, reserved), risky pins are shown in red with warnings beneath, and a "Related tools" line names the app tools that use that board. Boards and connectors:
-- **ESP32-WROOM**: UART0 (GPIO1 / GPIO3), EN, strapping pins (GPIO0, GPIO2, GPIO5, GPIO12, GPIO15), default I2C / SPI pins, JTAG pins, the flash pins GPIO6-11 and the input-only GPIO34-39.
-- **ESP32-S3**: native USB on D- GPIO19 / D+ GPIO20, UART0 on GPIO43 / GPIO44, strapping pins, JTAG pins and the flash/PSRAM pins.
-- **ESP32-C3**: native USB on D- GPIO18 / D+ GPIO19, UART0 on GPIO21 / GPIO20, strapping pins GPIO2, GPIO8, GPIO9, JTAG pins GPIO4-7.
-- **ESP8266**: UART0 and UART1, the GPIO0 / GPIO2 / GPIO15 boot pins, HSPI, the deep-sleep wake pin and the ADC range.
-- **ESP32-CAM**: the programming header (no USB bridge, IO0 to GND to flash), the AI-Thinker camera bus and the LED / microSD pins.
-- **Raspberry Pi Pico / Pico 2**: the full 40-pin header with default UART, I2C, SPI and ADC functions, and the power pins.
-- **Arduino Uno / Nano**: serial, SPI and I2C pins, and the 6-pin ICSP header.
-- **STM32 Blue Pill**: USART, USB and SWD pins and the BOOT0 / BOOT1 modes.
-- **SWD 10-pin**, **ARM 20-pin JTAG**, **SOIC-8 flash clip**, **USB-A**, **USB Micro-B**, **USB-C** connector pinouts.
-- **FTDI / CP2102 6-Pin**: header order GND, CTS, VCC, TXD, RXD, DTR (RTS# on the FTDI TTL-232R cable), with a warning to set VCC to 3.3V for ESP32 and modern ARM chips.
-- **5V to 3.3V Divider**: a 1 kOhm / 2 kOhm divider (5V x 2000/3000 = 3.33V) for a 5V TX into a 3.3V RX, one-way signals only.
+## What you need
 
-The sections below are background material and include maps the app does not draw.
+- Any modern browser. No hardware, driver or permission prompt, and nothing is uploaded.
+- Open it from the Start menu footer (**Pinouts**), the PINOUTS button, the command palette (Ctrl+K), or with \`?tool=pinouts-modal\` on the address.
+- A multimeter is worth having: several voltages depend on jumpers or on the particular clone board.
+
+## How to look up a board
+
+1. Open Pinouts Reference. The rail on the left lists dev boards, debug and programming headers, USB connectors, other connectors and wiring recipes, each with its logic level. **3.3 V** is green, **5 V** and RS-232 are red. The first board is the 38-pin ESP32-DevKitC V4.
+
+![The ESP32 board with its diagram, warnings and pin table](/wiki/shots/pinouts-modal-overview.png)
+
+2. Click another part in the rail. In a narrow window the rail becomes a drop-down.
+
+![The Raspberry Pi Pico 40-pin header](/wiki/shots/pinouts-modal-pick-board.png)
+
+3. Hover a pin to inspect it, or click it (in the drawing or the table) to keep it selected. The sheet shows the position, name, every function, voltage and strapping notes.
+
+![GPIO12 selected: the flash-voltage strapping warning](/wiki/shots/pinouts-modal-pin-detail.png)
+
+4. Press **Enlarge** when the drawing is too small, then scroll it sideways. **Fit** goes back.
+
+![The enlarged drawing](/wiki/shots/pinouts-modal-enlarge.png)
+
+## How to show only one kind of pin
+
+1. Press a button in the **Show** row, for example **UART**. Other pins dim in the drawing and leave the table; the status lamp counts the matches. Press **All** to reset.
+
+![Only the UART pins of the ESP32 board](/wiki/shots/pinouts-modal-filter-uart.png)
+
+## How to find a pin across every board
+
+1. Type a GPIO number, pin name or function, such as \`21\`, \`SDA\`, \`MOSI\` or \`boot\`. The function filter also applies to the results.
+
+![Every SDA pin, with its board](/wiki/shots/pinouts-modal-search.png)
+
+2. Click a result to open that board with the pin selected.
+
+![The first MOSI result opened](/wiki/shots/pinouts-modal-search-open.png)
+
+## How to wire a USB-UART adapter
+
+1. Choose **USB-UART to ESP32** under Wiring recipes. TXD goes to the target RX and RXD to the target TX, so the two wires cross; ground joins ground. Dashed wires are optional. Follow the numbered steps beside the drawing. There are matching recipes for the ESP32-CAM, the Raspberry Pi serial console, SWD, a SPI flash clip and a Qwiic I2C sensor.
+
+![Crossed TX and RX between a 3.3 V adapter and an ESP32](/wiki/shots/pinouts-modal-recipe-uart.png)
+
+## How to drop 5 V to 3.3 V
+
+1. Choose **5V to 3.3V Divider**. Put 1 kOhm in series with the 5 V output and 2 kOhm from the 3.3 V input to ground.
+2. Change Vin, R1 or R2 in **Divider calculator** to check other resistor values (5 V x 2000 / 3000 = 3.33 V). Use it for one-way signals only, never for I2C.
+
+![The divider and its calculator](/wiki/shots/pinouts-modal-recipe-divider.png)
+
+## How to save, print or copy a pinout
+
+1. Open the part, then press **Save PNG**, **SVG** or **Print**. The drawing carries its level and warnings. An active filter or selected pin is exported as shown. **Print** switches to a light background and adds the pin table. **Copy table** puts the visible rows on the clipboard as tab-separated text.
+
+![An SVG of the 10-pin SWD connector has just been saved](/wiki/shots/pinouts-modal-export.png)
+
+## Connectors and signal maps
+
+USB-C is drawn as the two rows of the receptacle face, turned on its side.
+
+![All 24 USB-C receptacle pins](/wiki/shots/pinouts-modal-usb-c.png)
+
+Where header order differs between boards (ESP32-C3, ESP8266, STM32 Blue Pill) the drawing is a **signal map** with a dashed outline: it lists signals by GPIO and does not show where they sit. Read the silkscreen.
+
+![The ESP32-C3 signal map](/wiki/shots/pinouts-modal-signal-map.png)
+
+In a narrow window the panes stack.
+
+![The reference in a 420 px window](/wiki/shots/pinouts-modal-narrow.png)
+
+## Reference
+
+| Control | What it does |
+| :--- | :--- |
+| Rail / drop-down | Pick a board, connector or recipe |
+| Search box | Searches every board |
+| **Show** buttons | Filter by function |
+| **Enlarge** / **Fit** | Drawing size |
+| Divider between panes | Drag, or use the arrow keys, to resize |
+| Related tools | Opens the matching tool in a new tab |
+| Esc or the X button | Closes; focus returns to what opened it |
+
+## Limits
+
+- Physical positions are drawn for the ESP32-DevKitC V4, ESP32-S3-DevKitC-1, AI-Thinker ESP32-CAM, Pico, Raspberry Pi, Arduino Uno R3 and classic Nano, Flipper Zero and the listed headers. Clones and other revisions can differ.
+- Single-row connectors are drawn in pin-number order, not as a mating-face view. Plug and receptacle are mirrored.
+- Default I2C and SPI pins on ESP32 and ESP8266 are software defaults and can be remapped by firmware.
+- Saved images use your browser's monospace font. The window cannot be docked beside other tool windows.
+
+## Troubleshooting
+
+- **No output on the serial terminal**: swap TXD and RXD, check the grounds are joined and check the baud rate.
+- **ESP32 will not enter download mode**: hold BOOT (GPIO0 to GND) while tapping EN, and check nothing holds GPIO12 high or GPIO2 high.
+- **Save PNG fails**: save the SVG instead and convert it in an image editor.
+- **Print does nothing**: the browser blocked the print dialog; save the SVG and print that.
+- **Copy table does nothing**: the browser blocked the clipboard.
+
+The sections below are background material.
 
 ---
 
@@ -244,8 +365,8 @@ When designing custom development boards with a USB Type-C receptacle:
 
 #### The Golden Rule: Never Tie CC1 and CC2 Together!
 Many beginner designs tie CC1 and CC2 together to a single shared 5.1kΩ resistor.
-- **Why This Breaks**: In an E-Marked active USB-C cable (standard on 60W, 100W, and 240W cables), the cable's internal e-marker chip is powered by $V_{conn}$ supplied on the second CC pin.
-- Tying CC1 and CC2 together shorts the $V_{conn}$ power supply to the CC detection line, violating the USB Type-C specification and causing smart chargers (Apple MacBook, Anker GaN, Baseus) to completely shut off power delivery ($0.0\,\text{V}$)!
+- **Why This Breaks**: In an E-Marked active USB-C cable (standard on 60W, 100W, and 240W cables), the cable's internal e-marker chip is powered by VCONN supplied on the second CC pin.
+- Tying CC1 and CC2 together shorts the VCONN power supply to the CC detection line, violating the USB Type-C specification and causing smart chargers (Apple MacBook, Anker GaN, Baseus) to completely shut off power delivery ($0.0\,\text{V}$)!
 
 </details>
 
@@ -380,75 +501,151 @@ Names come from the [usb.ids repository](http://www.linux-usb.org/usb.ids) (Step
     id: 'session-log',
     toolId: 'session-log',
     category: 'reference',
-    title: 'Session Log & Audit Report — Hardware Telemetry & Export',
-    summary: 'A running log of what the hardware tools did in this browser tab: devices you picked, confirmed or declined destructive actions, errors and tool log lines, filterable and exportable to Markdown or JSON.',
-    tags: ['Session Log', 'Audit Report', 'Export', 'Markdown', 'JSON', 'Device Picker', 'Notes'],
-    readTime: '12 min read',
+    title: 'Session Log & Report: Timeline, Notes and Export',
+    summary: 'A timeline of what the tools did in this tab, with devices seen, filters, notes and pins, and a Markdown, HTML or JSON report with secrets masked.',
+    tags: ['Session Log', 'Audit Report', 'Export', 'Markdown', 'HTML', 'JSON', 'Timeline', 'Notes'],
+    readTime: '7 min read',
     content: `
-# Session Log & Audit Report — Workspace Telemetry & Verification
+# Session Log and Report
 
-The **Session Log** panel keeps one chronological record of what the hardware tools did in this browser tab. It is meant for attaching to a ticket or keeping with a firmware dump. It is a plain log: entries are not signed or hashed, so it is not tamper-evident.
+The **Session Log** is the logbook of your bench session: a timeline of what the tools did in this browser tab, the devices you picked, your own notes, and a report you can attach to a ticket. It does the job of an activity log or engagement reporting tool. It is a plain log: entries are not signed or hashed, so it is **not tamper-evident**.
 
----
+## What you need
 
-### 1. What Gets Recorded?
+- Any modern browser. No hardware or driver is needed to read, annotate or export a log.
+- Device entries come from the browser's device choosers (WebUSB, WebHID, Web Serial, Web Bluetooth), so they need a browser that has them, such as Chrome or Edge on a desktop.
 
-The session logging module (\`src/utils/sessionLog.js\`) records:
+## What gets recorded
 
-| Event Category | Level | Example |
-| :--- | :--- | :--- |
-| **Device pickers** | \`device\` | Every USB, HID, serial or Bluetooth device you choose in the browser's picker is noted with its VID:PID and name (\`Selected USB ... (1a86:7523)\`), and USB/HID unplug events are noted too. |
-| **Confirmations** | \`action\` | Destructive actions that ask for confirmation log \`Confirmed: ...\` or \`Declined: ...\`. |
-| **Errors** | \`error\` | Errors shown by tools (and picker failures other than cancelling, as \`warn\`). |
-| **Tool log lines** | \`info\`, \`ok\`, \`warn\` | The lines tools write to the app log, attributed to the tool that was active. |
-| **Your notes** | \`info\` | Free text you add yourself, listed under the tool name \`Note\`. |
+| Level | What it is |
+| :--- | :--- |
+| \`device\` | A USB, HID, serial or Bluetooth device you chose, with VID:PID and name where the browser gives them, and USB/HID unplug events |
+| \`action\` | \`Confirmed: ...\` or \`Declined: ...\` for actions that ask first |
+| \`error\` | Errors shown by tools |
+| \`info\`, \`ok\`, \`warn\` | Lines the tools log, "Opened ..." lines, and your own notes (tool \`Note\`) |
 
-Repeats of the same line from the same tool within 2 seconds fold into one entry with a count. The log keeps the newest 2,000 entries, survives a page reload (it is held in the tab's session storage) and is lost when the tab is closed. It does not automatically capture every flash write, register read or decoder transaction; only what each tool chooses to log.
+Only what a tool chooses to log appears here. It is not a capture of every flash write or bus transaction.
 
----
+## Write notes as you work
 
-### 2. Using the Panel & Export Formats
+1. Open **Session Log & Report**. With nothing logged yet the lamp reads **Log empty**.
+
+![Empty log with Load example and a first-note box](/wiki/shots/session-log-start.png)
+
+2. Type a note and press Enter. It joins the timeline under the tool name \`Note\` and the lamp reads **Recording**. Add later ones in the box under the timeline.
+
+![Two typed notes on the timeline](/wiki/shots/session-log-first-note.png)
+
+## Look around with the example
+
+1. Press **Load example**. A made-up session appears with a **Simulated data** banner and the lamp reads **SAMPLE**. It is kept apart from your own log. **Exit example** takes you back.
+
+![Example session with summary strip, devices, timeline and details pane](/wiki/shots/session-log-example.png)
+
+The strip at the top gives duration, entries, tools, devices, errors and warnings. **Devices seen** shows each device with its first and last time and whether it was unplugged.
+
+## Read, annotate and pin an entry
+
+1. Click an entry. The details pane shows the full time, tool, level, device fields and text.
+
+![Selected error entry with its note](/wiki/shots/session-log-details.png)
+
+2. Type under **Note on this entry**, and press **Pin** to mark it. **Pinned / noted only** then lists just those. **Copy line** copies one entry as shown.
+
+![Pinned and annotated entries only](/wiki/shots/session-log-pinned.png)
+
+## Find what happened
+
+1. Press level buttons to hide levels. A struck-through button is hidden.
+
+![Info, ok and device levels hidden](/wiki/shots/session-log-filter-level.png)
+
+2. Type in the search box. It matches entry text, notes and tool names.
+
+![Search for mqtt](/wiki/shots/session-log-search.png)
+
+3. Choose a time range. **Last N min of log** counts back from the newest entry, so it also works on an old file. For any other span, select an entry and press **From here**, then another and press **Up to here**.
+
+![Last five minutes of the log](/wiki/shots/session-log-time-range.png)
+
+4. Click a tool under **Tools used** (or use the tool list above the timeline) to see one tool. Click it again to clear.
+
+![One tool selected and a device entry open](/wiki/shots/session-log-device-tool.png)
+
+## Build a report
+
+1. Press **Build report**. The preview is exactly what you will download or copy.
+
+![Report builder with a Markdown preview](/wiki/shots/session-log-report.png)
+
+2. Give it a title and tick the sections you want. Write **Session notes** in the timeline's right pane first if you want them included. By default the report holds the entries that match your filters; tick **Include entries hidden by filters** for everything.
+
+![Custom title and chosen sections](/wiki/shots/session-log-report-sections.png)
+
+3. Pick **HTML** for a self-contained page that opens anywhere and prints from the browser.
+
+![HTML report preview](/wiki/shots/session-log-report-html.png)
+
+4. Pick **JSON** to keep a copy this tool can open again, then press **Download**.
+
+![JSON report preview](/wiki/shots/session-log-report-json.png)
+
+## Open a log someone sent
+
+1. Press **Open JSON log** and choose the file. It is shown read-only, and your own log keeps recording; the status bar counts new entries. **Back to this session** returns.
+
+![An exported log opened read-only](/wiki/shots/session-log-open-log.png)
+
+2. A file that is not a session log, or is cut off, is refused with a message and nothing changes.
+
+![Error message for a damaged file](/wiki/shots/session-log-open-error.png)
+
+## Clear the log
+
+**Clear log** empties the timeline and session notes after a confirmation. Download a report first: there is no undo.
+
+## Secrets and privacy
+
+The screen and every export mask text that looks like a secret: Bearer and Basic credentials, \`password=\`, \`token=\`, \`secret=\`, \`api_key=\` and \`psk=\` style values (also prefixed, such as \`wifi_password\`), Wi-Fi QR and \`AT+CWJAP\` passwords, passwords inside URLs, JWTs, private key blocks, common service token prefixes, and long hex or base64 strings (which includes file hashes). The copy kept for page reloads is masked the same way, so after a reload the original text is gone.
+
+- **Also mask MAC addresses and SSIDs** is off by default; turn it on for wireless work.
+- **Include unredacted text** (off by default) shows and exports the text as logged, for entries made since the page loaded.
+- Note boxes show what you typed, so that you can edit it. Reports mask it.
+- Matching is by pattern. An unusual secret, or a password written in a plain sentence, can get through. Read the preview before you send anything.
+
+## Panels and controls
 
 | Control | Purpose |
 | :--- | :--- |
-| **REPORT (.MD)** | Downloads a Markdown report (redacted unless you tick the box below). |
-| **JSON** | Downloads the log as JSON (same redaction rule). |
-| **COPY REPORT** | Copies the Markdown report to the clipboard. |
-| **Include unredacted text in exports** | Off by default. Turn it on only when you need the raw text. |
-| **Preview export** / **Hide export preview** | Shows exactly what the report will contain, so you can check it before sharing. |
-| **OPEN JSON LOG** | Loads a previously exported JSON log for read-only viewing; **BACK TO THIS SESSION** returns. |
-| **CLEAR** | Empties the log after a confirmation (hidden while viewing an imported log). |
-| Tool selector, level buttons (\`info\`, \`ok\`, \`warn\`, \`error\`, \`action\`, \`device\`), **search** | Filter the table. Exports contain only the entries matching the current filters. |
-| Note box + **ADD** | Appends a note (for example "swapped to the 3.3 V supply"). |
+| **Timeline / Report** | Switch between reading the log and building a report |
+| **Load example / Exit example** | Made-up session, separate from yours |
+| **Open JSON log** | View an exported log |
+| **Clear log** | Empty your log (asks first) |
+| **Oldest first / Newest first** | Sort order |
+| Status lamp | Log empty, Recording, SAMPLE, Read-only file, or Not saved |
 
-#### Redaction
-Exports mask secret-shaped text: \`Bearer\` / \`Basic\` credentials, \`api_key=\`, \`token=\`, \`password=\`-style values, JWTs, private-key blocks, and long hex (32+ characters) or base64 (40+) strings. Ordinary text such as VID:PID pairs and hostnames is left alone. The report and JSON record whether redaction was on. MAC addresses and SSIDs are **not** masked by the panel's exports, so check the preview before sending a log taken during wireless work. Redaction is pattern-based and can miss unusual secrets; it is not a guarantee.
+On a narrow window the panes stack.
 
-#### Markdown report (\`.md\`)
-A title, a summary (time span, tools used, entry counts, browser, Web Serial / WebUSB / WebHID support, redaction state), a **Devices** list, an **Actions and errors** list, and a full **Timeline** code block with one line per entry.
+![Narrow window](/wiki/shots/session-log-narrow.png)
 
-#### JSON (\`.json\`)
-\`\`\`json
-{
-  "format": "skon-session-log",
-  "version": 1,
-  "exported": "2026-11-06T09:30:00.000Z",
-  "environment": { "userAgent": "...", "webSerial": true, "webUsb": true, "webHid": true },
-  "redacted": true,
-  "entries": [
-    { "seq": 1, "t": 1793957400000, "tool": "app", "level": "device", "text": "Selected USB CP2102 (10c4:ea60)", "data": { "kind": "usb", "vid": "10c4", "pid": "ea60" } }
-  ]
-}
-\`\`\`
-Entries use millisecond timestamps (\`t\`), an optional \`data\` object (device IDs) and an optional repeat \`count\`.
+## Limits
 
----
+- The log lives in this tab's session storage: it survives a reload and is lost when the tab closes.
+- The newest 2,000 entries are kept, and very long lines are cut at 2,000 characters.
+- The same line from the same tool within 2 seconds becomes one entry with a count.
+- Serial ports often report no product name, and built-in ports report no VID:PID.
 
-### 3. Implementation & Architecture
+## Troubleshooting
 
-- **Subsystem:** [\`src/utils/sessionLog.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/sessionLog.js) — in-memory entry list persisted to session storage, subscriber notify hooks, device-picker capture, and Markdown/JSON export and import.
-- **Component:** [\`src/components/tools/SessionLogPanel.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/SessionLogPanel.jsx) — filterable event table, level filters, notes, import/export controls.
-- **Tests:** [\`tests/sessionLog.test.js\`](https://github.com/olosnoks/usb-tool/blob/main/tests/sessionLog.test.js).
+- **The log is empty after reopening the site:** closing the tab discards it. Download reports you want to keep.
+- **No device listed:** a device is noted when you pick it in the browser's chooser, not when a port that was already permitted is reused.
+- **Lamp reads Not saved:** browser storage is full or blocked. Download the log before reloading.
+- **A value shows as [REDACTED]:** see Secrets and privacy above.
+- **Copy failed:** the browser blocked clipboard access; use Download instead.
+
+## For developers
+
+[\`sessionLog.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/sessionLog.js) records and masks, [\`sessionReport.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/sessionReport.js) filters and builds reports.
 `
   }
 ];

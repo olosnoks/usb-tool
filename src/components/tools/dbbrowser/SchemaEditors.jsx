@@ -76,14 +76,14 @@ export function TableEditor({ session, table, onClose }) {
   };
 
   const pkCount = model.columns.filter((c) => c.pk).length;
-  const th = 'px-1.5 py-1 text-left text-[10px] uppercase tracking-wide text-slate-500 font-normal whitespace-nowrap';
-  const cb = 'accent-cyan-500';
+  const th = 'px-1.5 py-1 text-left text-xs uppercase tracking-wide text-slate-400 font-normal whitespace-nowrap';
+  const cb = 'accent-teal-500';
 
   if (warnings) {
     return (
       <Modal title="Table modified" onClose={() => onClose(true, finalModel.name)} footer={<button className={btnPrimary} onClick={() => onClose(true, finalModel.name)}>OK</button>}>
         <div className="text-amber-300 mb-2 inline-flex items-center gap-1"><AlertTriangle size={14} /> The table was changed, with these side effects:</div>
-        <ul className="list-disc ml-5 text-gray-300">{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+        <ul className="list-disc ml-5 text-slate-200">{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
       </Modal>
     );
   }
@@ -121,13 +121,13 @@ export function TableEditor({ session, table, onClose }) {
           </thead>
           <tbody>
             {model.columns.map((c, i) => (
-              <tr key={c.key} onClick={() => setSel(i)} className={i === sel ? 'bg-cyan-950/40' : 'odd:bg-slate-900/30'}>
+              <tr key={c.key} onClick={() => setSel(i)} className={i === sel ? 'bg-teal-950/40' : 'odd:bg-slate-900/30'}>
                 <td className="px-1 py-0.5"><input value={c.name} onChange={(e) => setCol(i, { name: e.target.value })} className={input + ' w-36'} />
-                  {c.orig && c.orig !== c.name && <div className="text-[9px] text-amber-400/80">was {c.orig}</div>}
-                  {c.generated && <div className="text-[9px] text-violet-400/80">generated: {c.generated.expr}</div>}</td>
+                  {c.orig && c.orig !== c.name && <div className="text-xs text-amber-400/80">was {c.orig}</div>}
+                  {c.generated && <div className="text-xs text-violet-400/80">generated: {c.generated.expr}</div>}</td>
                 <td className="px-1 py-0.5"><input list="sqlb-types" value={c.type} onChange={(e) => setCol(i, { type: e.target.value })} className={input + ' w-28'} /></td>
                 <td className="px-1.5 text-center"><input type="checkbox" className={cb} checked={!!c.notnull} onChange={(e) => setCol(i, { notnull: e.target.checked })} /></td>
-                <td className="px-1.5 text-center whitespace-nowrap"><input type="checkbox" className={cb} checked={!!c.pk} onChange={(e) => setCol(i, { pk: e.target.checked ? -1 : 0, autoinc: e.target.checked ? c.autoinc : false })} />{pkCount > 1 && c.pk ? <sup className="text-slate-500 ml-0.5">{c.pk}</sup> : null}</td>
+                <td className="px-1.5 text-center whitespace-nowrap"><input type="checkbox" className={cb} checked={!!c.pk} onChange={(e) => setCol(i, { pk: e.target.checked ? -1 : 0, autoinc: e.target.checked ? c.autoinc : false })} />{pkCount > 1 && c.pk ? <sup className="text-slate-400 ml-0.5">{c.pk}</sup> : null}</td>
                 <td className="px-1.5 text-center"><input type="checkbox" className={cb} checked={!!c.autoinc} disabled={!c.pk || pkCount !== 1} onChange={(e) => setCol(i, { autoinc: e.target.checked, type: e.target.checked ? 'INTEGER' : c.type })} /></td>
                 <td className="px-1.5 text-center"><input type="checkbox" className={cb} checked={!!c.unique} onChange={(e) => setCol(i, { unique: e.target.checked })} /></td>
                 <td className="px-1 py-0.5"><input value={c.default} onChange={(e) => setCol(i, { default: e.target.value })} className={input + ' w-28'} placeholder="" /></td>
@@ -148,10 +148,10 @@ export function TableEditor({ session, table, onClose }) {
         </div>
         <div>
           <div className={label + ' mb-1'}>SQL</div>
-          <pre className="bg-slate-900 border border-slate-800 rounded p-2 text-[11px] text-emerald-200/90 whitespace-pre-wrap max-h-40 overflow-auto">{preview}</pre>
+          <pre className="bg-slate-900 border border-slate-800 rounded p-2 text-xs text-emerald-200/90 whitespace-pre-wrap max-h-40 overflow-auto">{preview}</pre>
         </div>
       </div>
-      {table && <div className="mt-2 text-[10px] text-slate-500">Renames use ALTER TABLE RENAME so indexes, triggers and views follow. Other changes rebuild the table (copy rows into a new definition) inside a savepoint — rolled back if anything fails.</div>}
+      {table && <div className="mt-2 text-xs text-slate-400">Renames use ALTER TABLE RENAME so indexes, triggers and views follow. Other changes rebuild the table (copy rows into a new definition) inside a savepoint — rolled back if anything fails.</div>}
       {error && <div className="mt-2 p-2 border border-red-900 rounded bg-red-950/30 text-red-300 font-mono">{error}</div>}
     </Modal>
   );
@@ -222,7 +222,7 @@ export function IndexEditor({ session, tables, defaultTable, onClose }) {
           <div className={label + ' mb-1'}>Table columns (click to add)</div>
           <div className="border border-slate-800 rounded max-h-48 overflow-auto">
             {available.map((c) => (
-              <button key={c} onClick={() => toggle(c)} className={`w-full text-left px-2 py-1 font-mono ${cols.some((x) => x.name === c) ? 'text-slate-600' : 'text-gray-200 hover:bg-slate-800'}`}>{c}</button>
+              <button key={c} onClick={() => toggle(c)} className={`w-full text-left px-2 py-1 font-mono ${cols.some((x) => x.name === c) ? 'text-slate-400' : 'text-slate-100 hover:bg-slate-800'}`}>{c}</button>
             ))}
           </div>
         </div>
@@ -237,12 +237,12 @@ export function IndexEditor({ session, tables, defaultTable, onClose }) {
                 <button className="text-slate-400 hover:text-red-300" onClick={() => toggle(c.name)}><Trash2 size={12} /></button>
               </div>
             ))}
-            {!cols.length && <div className="px-2 py-2 text-slate-600">None yet.</div>}
+            {!cols.length && <div className="px-2 py-2 text-slate-400">None yet.</div>}
           </div>
         </div>
       </div>
       <div className="mb-2"><div className={label + ' mb-1'}>Partial index WHERE clause (optional)</div><input value={where} onChange={(e) => setWhere(e.target.value)} className={input + ' w-full'} placeholder="e.g. deleted = 0" /></div>
-      {sql && <pre className="bg-slate-900 border border-slate-800 rounded p-2 text-[11px] text-emerald-200/90 whitespace-pre-wrap">{sql}</pre>}
+      {sql && <pre className="bg-slate-900 border border-slate-800 rounded p-2 text-xs text-emerald-200/90 whitespace-pre-wrap">{sql}</pre>}
       {error && <div className="mt-2 p-2 border border-red-900 rounded bg-red-950/30 text-red-300 font-mono">{error}</div>}
     </Modal>
   );

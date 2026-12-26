@@ -1,0 +1,51 @@
+{
+  "format": "skon-session-log",
+  "version": 1,
+  "title": "Ticket 1012",
+  "sessionNote": "Sent by a colleague: flash failed on the second board.",
+  "redacted": true,
+  "entries": [
+    {
+      "seq": 1,
+      "t": 1898759721000,
+      "tool": "Web Flasher",
+      "level": "info",
+      "text": "Opened Web Flasher"
+    },
+    {
+      "seq": 2,
+      "t": 1898759742000,
+      "tool": "Web Flasher",
+      "level": "device",
+      "text": "Selected SERIAL (1a86:7523)",
+      "data": {
+        "kind": "serial",
+        "vid": "1a86",
+        "pid": "7523"
+      }
+    },
+    {
+      "seq": 3,
+      "t": 1898759763000,
+      "tool": "Web Flasher",
+      "level": "action",
+      "text": "Confirmed: Write firmware.bin at 0x10000?"
+    },
+    {
+      "seq": 4,
+      "t": 1898759784000,
+      "tool": "Web Flasher",
+      "level": "error",
+      "text": "Failed to write compressed data to flash (example)",
+      "note": "Second board only.",
+      "pinned": true
+    },
+    {
+      "seq": 5,
+      "t": 1898759805000,
+      "tool": "Note",
+      "level": "info",
+      "text": "Retry at 115200 baud tomorrow"
+    }
+  ]
+}

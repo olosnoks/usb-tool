@@ -72,12 +72,12 @@ export function ImportCsvDialog({ session, onClose }) {
       footer={done ? <button className={btnPrimary} onClick={() => onClose(true, table.trim())}>Done</button> : <><button className={btn} onClick={() => onClose(false)}>Cancel</button><button className={btnPrimary} disabled={!parsed || parsed.err || !width || !table.trim()} onClick={run}>Import</button></>}>
       <div className="flex items-center gap-2 mb-3">
         <label className={btnPrimary + ' cursor-pointer'}><FileUp size={12} /> Choose CSV / TSV file<input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" className="hidden" onChange={choose} /></label>
-        {file && <span className="font-mono text-gray-400">{file.name} · {(file.size / 1024).toFixed(0)} KB · {parsed && !parsed.err ? `${(parsed.length - (header ? 1 : 0)).toLocaleString()} row(s), ${width} column(s)` : ''}</span>}
+        {file && <span className="font-mono text-slate-300">{file.name} · {(file.size / 1024).toFixed(0)} KB · {parsed && !parsed.err ? `${(parsed.length - (header ? 1 : 0)).toLocaleString()} row(s), ${width} column(s)` : ''}</span>}
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
         <div><div className={label}>Table name</div><input list="sqlb-import-tables" value={table} onChange={(e) => setTable(e.target.value)} className={input + ' w-full'} />
           <datalist id="sqlb-import-tables">{tables.map((t) => <option key={t} value={t} />)}</datalist>
-          {table.trim() && <div className={`text-[10px] mt-0.5 ${exists ? 'text-amber-300' : 'text-emerald-400'}`}>{exists ? 'Rows will be appended to the existing table' : 'A new table will be created'}</div>}</div>
+          {table.trim() && <div className={`text-xs mt-0.5 ${exists ? 'text-amber-300' : 'text-emerald-400'}`}>{exists ? 'Rows will be appended to the existing table' : 'A new table will be created'}</div>}</div>
         <div><div className={label}>Field separator</div>
           <div className="flex gap-1"><select value={sep} onChange={(e) => setSep(e.target.value)} className={input}>{SEPS.map(([v, l]) => <option key={l} value={v}>{l}</option>)}</select>
             {sep === 'other' && <input value={otherSep} onChange={(e) => setOtherSep(e.target.value)} className={input + ' w-12'} maxLength={4} />}</div></div>
@@ -142,7 +142,7 @@ export function ExportDialog({ session, initialFormat = 'sql', onClose }) {
     } catch (e) { setMsg(`Export failed: ${e.message}`); }
   };
 
-  const tabCls = (f) => `px-3 py-1 text-xs ${format === f ? 'bg-cyan-900/50 text-cyan-200' : 'bg-slate-900 text-gray-400 hover:text-gray-200'}`;
+  const tabCls = (f) => `px-3 py-1 text-xs ${format === f ? 'bg-teal-900/50 text-teal-200' : 'bg-slate-900 text-slate-300 hover:text-slate-100'}`;
   return (
     <Modal wide title="Export" onClose={onClose} footer={<>{msg && <span className="mr-auto text-emerald-400">{msg}</span>}<button className={btn} onClick={onClose}>Close</button><button className={btnPrimary} disabled={!chosen.length} onClick={run}><Download size={12} /> Export</button></>}>
       <div className="flex rounded overflow-hidden border border-slate-800 w-fit mb-3">
@@ -153,15 +153,15 @@ export function ExportDialog({ session, initialFormat = 'sql', onClose }) {
       <div className="grid grid-cols-[minmax(12rem,16rem)_1fr] gap-4">
         <div>
           <div className="flex items-center justify-between mb-1"><span className={label}>{format === 'sql' ? 'Tables' : 'Tables & views'}</span>
-            <span className="text-[10px]"><button className="text-cyan-400" onClick={() => setPicked(new Set(list.map((o) => o.name)))}>all</button> · <button className="text-cyan-400" onClick={() => setPicked(new Set())}>none</button></span></div>
+            <span className="text-xs"><button className="text-teal-400" onClick={() => setPicked(new Set(list.map((o) => o.name)))}>all</button> · <button className="text-teal-400" onClick={() => setPicked(new Set())}>none</button></span></div>
           <div className="border border-slate-800 rounded max-h-64 overflow-auto">
             {list.map((o) => (
               <label key={o.name} className="flex items-center gap-1.5 px-2 py-0.5 hover:bg-slate-800/50 cursor-pointer">
                 <input type="checkbox" checked={picked.has(o.name)} onChange={(e) => setPicked((s) => { const n = new Set(s); if (e.target.checked) n.add(o.name); else n.delete(o.name); return n; })} />
-                <span className="font-mono truncate">{o.name}</span>{o.type === 'view' && <span className="text-[9px] text-slate-500">view</span>}
+                <span className="font-mono truncate">{o.name}</span>{o.type === 'view' && <span className="text-xs text-slate-400">view</span>}
               </label>
             ))}
-            {!list.length && <div className="px-2 py-2 text-slate-600">Nothing to export.</div>}
+            {!list.length && <div className="px-2 py-2 text-slate-400">Nothing to export.</div>}
           </div>
         </div>
         <div className="space-y-2">
@@ -171,7 +171,7 @@ export function ExportDialog({ session, initialFormat = 'sql', onClose }) {
               <label className="flex items-center gap-1"><input type="checkbox" checked={colNames} onChange={(e) => setColNames(e.target.checked)} /> Keep column names in INSERT INTO</label>
               <label className="flex items-center gap-1"><input type="checkbox" checked={ifNotExists} onChange={(e) => setIfNotExists(e.target.checked)} /> Keep old schema (CREATE TABLE IF NOT EXISTS)</label>
               <label className="flex items-center gap-1"><input type="checkbox" checked={dropTables} onChange={(e) => setDropTables(e.target.checked)} /> Overwrite old schema (DROP TABLE, then CREATE TABLE)</label>
-              <div className="text-[10px] text-slate-500">{allTables ? 'All tables plus indexes, views, triggers and sqlite_sequence.' : 'Selected tables plus their indexes and triggers.'}</div>
+              <div className="text-xs text-slate-400">{allTables ? 'All tables plus indexes, views, triggers and sqlite_sequence.' : 'Selected tables plus their indexes and triggers.'}</div>
             </>
           )}
           {format === 'csv' && (
@@ -180,13 +180,13 @@ export function ExportDialog({ session, initialFormat = 'sql', onClose }) {
               <div className="flex items-center gap-2"><span className={label + ' w-28'}>Field separator</span><select value={sep} onChange={(e) => setSep(e.target.value)} className={input}>{SEPS.filter(([v]) => v !== 'other').map(([v, l]) => <option key={l} value={v}>{l}</option>)}</select></div>
               <div className="flex items-center gap-2"><span className={label + ' w-28'}>Quote character</span><select value={quote} onChange={(e) => setQuote(e.target.value)} className={input}>{QUOTES.map(([v, l]) => <option key={l} value={v}>{l}</option>)}</select></div>
               <div className="flex items-center gap-2"><span className={label + ' w-28'}>New line</span><select value={newline} onChange={(e) => setNewline(e.target.value)} className={input}><option value={'\r\n'}>Windows (CRLF)</option><option value={'\n'}>Unix (LF)</option></select></div>
-              <div className="text-[10px] text-slate-500">BLOBs are written as hex. Several tables are bundled into a .zip.</div>
+              <div className="text-xs text-slate-400">BLOBs are written as hex. Several tables are bundled into a .zip.</div>
             </>
           )}
           {format === 'json' && (
             <>
               <label className="flex items-center gap-1"><input type="checkbox" checked={pretty} onChange={(e) => setPretty(e.target.checked)} /> Pretty print</label>
-              <div className="text-[10px] text-slate-500">Each table becomes an array of objects; BLOBs are base64 strings. Several tables are bundled into a .zip.</div>
+              <div className="text-xs text-slate-400">Each table becomes an array of objects; BLOBs are base64 strings. Several tables are bundled into a .zip.</div>
             </>
           )}
         </div>

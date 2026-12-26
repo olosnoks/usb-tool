@@ -5,8 +5,12 @@ import HashCalculatorWorkbench from '../src/components/tools/HashCalculatorWorkb
 import { createHash, createHmac, getHashes } from 'node:crypto';
 import {
   digestHex, hmacHex, decodeKey, computeAll, detectAlgorithms, compareDigest, normalizeDigest,
-  formatSums, sumsFileName, crc32, adler32, ntlmHex, toHex,
+  formatSums, sumsFileName, crc32, adler32, ntlmHex, toHex, createHasher, ALGORITHMS,
 } from '../src/utils/hashSuite.js';
+import {
+  hashSource, formatDigest, parseExpected, parseSums, evaluateSums, buildSumsExport, algoFromFileName,
+} from '../src/utils/hashCalculatorEngine.js';
+import { EXAMPLE_FILES, EXAMPLE_SUMS, EXAMPLE_TEXT, EXAMPLE_TEXT_SHA256 } from '../src/data/samples/hash-calculatorSample.js';
 
 const enc = new TextEncoder();
 const abc = enc.encode('abc');
@@ -164,10 +168,138 @@ describe('SHA256SUMS', () => {
 });
 
 describe('component (no jsdom in this repo, so server render only)', () => {
+  const html = renderToString(React.createElement(HashCalculatorWorkbench, {}));
   it('renders the file picker as multiple and the expected-digest box', () => {
-    const html = renderToString(React.createElement(HashCalculatorWorkbench, {}));
     expect(html).toContain('multiple');
     expect(html).toContain('Expected digest');
     expect(html).toContain('HMAC mode');
+  });
+  it('opens with an empty state, an idle lamp and no example data', () => {
+    expect(html).toContain('data-empty-state');
+    expect(html).toContain('Drop files to checksum');
+    expect(html).toContain('No input');
+    expect(html).toContain('SUM-CHECK');
+    expect(html).not.toContain('Example input:');
+  });
+});
+
+describe('streaming hashers', () => {
+  const data = new Uint8Array(300_000);
+  for (let i = 0; i < data.length; i++) data[i] = (i * 17 + 3) & 0xff;
+
+  it('give the same digest for any chunking as the one-shot functions', async () => {
+    for (const { id } of ALGORITHMS) {
+      const h = createHasher(id);
+      let off = 0;
+      for (const n of [1, 63, 64, 65, 127, 128, 135, 137, 4096, 100_000]) { h.update(data.subarray(off, off + n)); off += n; }
+      h.update(data.subarray(off));
+      expect(toHex(h.finish()), id).toBe(await digestHex(id, data));
+    }
+  });
+
+  it('hashSource reads a File in chunks, reports progress and matches node:crypto', async () => {
+    const file = new File([data], 'big.bin');
+    for (const nativeLimit of [0, 1e9]) {
+      const seen = [];
+      const res = await hashSource(file, ['MD5', 'SHA-256', 'SHA3-256', 'CRC-32'], { chunkSize: 4096, nativeLimit, onProgress: (d, t) => seen.push([d, t]) });
+      expect(res.MD5.hex).toBe(createHash('md5').update(data).digest('hex'));
+      expect(res['SHA-256'].hex).toBe(createHash('sha256').update(data).digest('hex'));
+      expect(res['SHA3-256'].hex).toBe(createHash('sha3-256').update(data).digest('hex'));
+      expect(res['CRC-32'].hex).toBe(crc32(data).toString(16).padStart(8, '0'));
+      expect(seen.length).toBeGreaterThan(10);
+      expect(seen.at(-1)).toEqual([data.length, data.length]);
+    }
+  });
+
+  it('keys chunked HMAC, including long keys, and skips CRC', async () => {
+    const key = new Uint8Array(200).fill(7);
+    const res = await hashSource(data, ['MD5', 'SHA-256', 'SHA-512', 'CRC-32'], { keyBytes: key, chunkSize: 1000 });
+    for (const [id, n] of [['MD5', 'md5'], ['SHA-256', 'sha256'], ['SHA-512', 'sha512']]) {
+      expect(res[id].hex).toBe(createHmac(n, key).update(data).digest('hex'));
+    }
+    expect(res['CRC-32']).toBeUndefined();
+  });
+
+  it('cancels, and never returns a digest of a short read', async () => {
+    const ctl = new AbortController();
+    await expect(hashSource(data, ['MD5'], { chunkSize: 1000, signal: ctl.signal, onProgress: () => ctl.abort() }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    const short = { size: 100, slice: () => ({ arrayBuffer: async () => new ArrayBuffer(0) }) };
+    await expect(hashSource(short, ['MD5'])).rejects.toThrow(/stopped after 0 of 100/);
+  });
+});
+
+describe('verify box formats', () => {
+  const hex = VECTORS['SHA-256'][1];
+  const b64 = Buffer.from(hex, 'hex').toString('base64');
+  it('formats digests', () => {
+    expect(formatDigest(hex, 'upper')).toBe(hex.toUpperCase());
+    expect(formatDigest(hex, 'base64')).toBe(b64);
+  });
+  it('reads hex, base64, SRI, tagged and sums lines', () => {
+    for (const input of [hex, b64, `sha256-${b64}`, `sha256:${hex}`, `${hex.toUpperCase()} *abc.bin`, `SHA256 (abc.bin) = ${hex}`]) {
+      expect(parseExpected(input).hex, input).toBe(hex);
+      expect(parseExpected(input).algorithms, input).toContain('SHA-256');
+    }
+    expect(parseExpected(`sha256-${b64}`).algorithms).toEqual(['SHA-256']);
+    expect(parseExpected(`${hex}  abc.bin`).name).toBe('abc.bin');
+    expect(parseExpected(hex.match(/.{1,8}/g).join(' ')).name).toBe('');
+    expect(parseExpected('   ')).toBeNull();
+  });
+  it('says where unreadable input goes wrong', () => {
+    expect(parseExpected('12zz').error).toMatch(/Not a hex string.*"z" at position 3/);
+    expect(parseExpected('abc').error).toMatch(/odd number/);
+  });
+});
+
+describe('SHA256SUMS import and export', () => {
+  const a = createHash('sha256').update('a').digest('hex');
+  const b = createHash('sha256').update('b').digest('hex');
+  const files = [{ name: 'a.txt' }, { name: 'b.txt' }, { name: 'extra.txt' }];
+  const results = new Map([[files[0], { res: { 'SHA-256': { hex: a } } }], [files[1], { res: { 'SHA-256': { hex: a } } }]]);
+
+  it('parses GNU and BSD lines and numbers the bad ones', () => {
+    const p = parseSums(`# c\n${a}  a.txt\nSHA256 (b.txt) = ${b}\nnonsense\nabcd  x\n`, 'SHA256SUMS');
+    expect(p.entries.map((e) => [e.name, e.algorithms])).toEqual([['a.txt', ['SHA-256']], ['b.txt', ['SHA-256']]]);
+    expect(p.errors.map((e) => e.line)).toEqual([4, 5]);
+    expect(algoFromFileName('image.iso.sha512')).toBe('SHA-512');
+    expect(parseSums(`${a}  a.txt`, 'list.txt').entries[0].algorithms).toEqual(['SHA-256', 'SHA-512/256', 'SHA3-256']);
+  });
+
+  it('gives pass / fail / missing / pending per line and lists strangers', () => {
+    const { entries } = parseSums(`${a}  ./dir/a.txt\n${b}  b.txt\n${b}  gone.txt\n`, 'SHA256SUMS');
+    const report = evaluateSums(entries, files, (f) => results.get(f));
+    expect(report.rows.map((r) => r.status)).toEqual(['pass', 'fail', 'missing']);
+    expect(report.rows[1].actual).toBe(a);
+    expect(report.unlisted).toEqual([files[2]]);
+    expect(evaluateSums(entries, files, () => undefined).rows[0].status).toBe('pending');
+  });
+
+  it('will not guess between two paths that share a file name', () => {
+    const { entries } = parseSums(`${a}  x/a.txt\n${b}  y/a.txt\n`, 'SHA256SUMS');
+    expect(evaluateSums(entries, files, (f) => results.get(f)).rows.map((r) => r.status)).toEqual(['ambiguous', 'ambiguous']);
+  });
+
+  it('round-trips its own export, escaping odd names; HMAC lists are tagged', () => {
+    const list = [{ name: 'a.txt', hex: a }, { name: 'odd\\name', hex: b }];
+    const plain = buildSumsExport(list, 'SHA-256');
+    expect(plain.fileName).toBe('SHA256SUMS');
+    expect(parseSums(plain.text, plain.fileName).entries.map((e) => [e.name, e.hex])).toEqual(list.map((e) => [e.name, e.hex]));
+    const keyed = buildSumsExport(list.slice(0, 1), 'SHA-256', { hmac: true });
+    expect(keyed).toEqual({ fileName: 'HMAC-SHA256SUMS', text: `HMAC-SHA-256 (a.txt) = ${a}\n` });
+    const [entry] = parseSums(keyed.text).entries;
+    expect(entry.hmac).toBe(true);
+    expect(evaluateSums([entry], files, (f) => results.get(f)).rows[0].status).toBe('nokey');
+  });
+});
+
+describe('example input', () => {
+  it('yields two passes, one fail and one missing', async () => {
+    const files = EXAMPLE_FILES.map((f) => new File([f.text], f.name));
+    const res = new Map();
+    for (const f of files) res.set(f, { res: await hashSource(f, ['SHA-256']) });
+    const report = evaluateSums(parseSums(EXAMPLE_SUMS, 'SHA256SUMS').entries, files, (f) => res.get(f));
+    expect(report.rows.map((r) => r.status).sort()).toEqual(['fail', 'missing', 'pass', 'pass']);
+    expect(await digestHex('SHA-256', enc.encode(EXAMPLE_TEXT))).toBe(EXAMPLE_TEXT_SHA256);
   });
 });

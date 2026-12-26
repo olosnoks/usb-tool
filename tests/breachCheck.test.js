@@ -190,7 +190,8 @@ describe('range checking with a mocked API', () => {
     expect(dump).not.toContain(SECRET);
     expect(dump).not.toContain('"password"'.slice(1, -1) + '"'); // no plaintext field
     expect(results[0]).not.toHaveProperty('password');
-    expect(resultsToCsv(results)).toContain('example.com,alice,p•••(8),3861493,compromised,');
+    expect(resultsToCsv(results)).toContain('1,example.com,alice,3861493,compromised,');
+    expect(resultsToCsv(results)).not.toContain('•'); // not even the masked form is exported
   });
 
   it('Cancel stops further requests', async () => {
@@ -256,7 +257,7 @@ describe('report and catalog helpers', () => {
     const csv = resultsToCsv([{ site: '=HYPERLINK("x")', username: 'a,b', masked: 'p•••(3)', count: 0, reuse: 1 }]);
     expect(csv).toContain(`"'=HYPERLINK(""x"")"`);
     expect(csv).toContain('"a,b"');
-    expect(csv.split('\n')[0]).toBe('site,username,password_masked,breach_count,status,reused_in_entries');
+    expect(csv.split('\n')[0]).toBe('entry,site,username,breach_count,status,reused_in_entries,strength');
   });
   it('sorts the catalog newest first, undated last', () => {
     const l = [{ name: 'a', date: '2015-01-01' }, { name: 'b', date: '' }, { name: 'c', date: '2023-06-01' }, { name: 'd', date: '2015-01-01' }];

@@ -1,0 +1,5 @@
+sku,name,category,quantity,unit_price
+F-0603-1A,Fuse 1 A 0603,Protection,150,0.08
+F-1206-3A,"Fuse 3 A, slow blow",Protection,60,0.14
+J-RJ45,RJ45 jack with magnetics,Connectors,18,1.20
+U-REF-2V5,Voltage reference 2.5 V,ICs,25,0.66

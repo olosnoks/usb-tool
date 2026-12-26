@@ -1,0 +1,27 @@
+/* Printing an article: the text and figures only, ink on paper. */
+@media print {
+  @page { margin: 14mm; }
+
+  html,
+  body { background: white !important; }
+
+  [data-wiki] *,
+  [data-wiki] {
+    background: transparent !important;
+    color: black !important;
+    border-color: silver !important;
+    box-shadow: none !important;
+  }
+
+  .wiki-noprint { display: none !important; }
+
+  [data-wiki-article] { max-width: none !important; }
+  [data-wiki-article] pre { white-space: pre-wrap; overflow: visible; }
+  [data-wiki-article] figure,
+  [data-wiki-article] tr,
+  [data-wiki-article] li { break-inside: avoid; }
+  [data-wiki-article] h1,
+  [data-wiki-article] h2,
+  [data-wiki-article] h3 { break-after: avoid; }
+  [data-wiki-article] figure img { max-height: 120mm; width: auto !important; margin: 0 auto; border: 1px solid silver; }
+}

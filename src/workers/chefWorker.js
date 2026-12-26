@@ -42,6 +42,7 @@ self.onmessage = async function (event) {
       id,
       success: false,
       error: err && err.message ? err.message : String(err),
+      stepIndex: err && typeof err.stepIndex === 'number' ? err.stepIndex : null,
       durationMs: Math.round((performance.now() - startTime) * 100) / 100
     });
   }

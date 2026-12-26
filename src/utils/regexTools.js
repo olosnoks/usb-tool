@@ -6,8 +6,6 @@
 export const ENGINE_LABEL = 'JavaScript (ECMAScript)';
 export const DEFAULT_TIMEOUT_MS = 2000;
 export const MAX_MATCHES = 10000;
-/** Inputs this short are matched on the main thread (cannot hang in practice). */
-export const TINY_TEXT_LENGTH = 12;
 
 const FLAG_ORDER = 'dgimsuvy';
 
@@ -80,7 +78,9 @@ export function runMatch(req) {
 /**
  * Create a runner that matches inside a Web Worker with a timeout.
  * `createWorker` returns a Worker-like ({postMessage, terminate, onmessage, onerror}).
- * Without it (or for tiny inputs) the match runs synchronously.
+ * Without it (no Worker support, tests) the match runs synchronously. Short
+ * inputs also use the worker: a dozen characters are enough to hang a pattern
+ * such as (a|a|a|a|a|a)+b.
  */
 export function createRegexRunner({ createWorker, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   let worker = null;
@@ -108,7 +108,9 @@ export function createRegexRunner({ createWorker, timeoutMs = DEFAULT_TIMEOUT_MS
       clearTimeout(pending.timer);
       const { resolve } = pending;
       pending = null;
-      resolve({ matches: [], error: `Worker error: ${e?.message || 'unknown'}`, truncated: false });
+      try { worker?.terminate(); } catch { /* ignore */ }
+      worker = null;
+      resolve({ matches: [], error: `Worker error: ${e?.message || 'unknown'}`, truncated: false, workerFailed: true });
     };
     return worker;
   };
@@ -116,11 +118,7 @@ export function createRegexRunner({ createWorker, timeoutMs = DEFAULT_TIMEOUT_MS
   return {
     setTimeoutMs(ms) { limit = ms; },
     run(req) {
-      const tiny = (req.text || '').length <= TINY_TEXT_LENGTH;
-      if (!createWorker || tiny) {
-        if (pending) kill();
-        return Promise.resolve(runMatch(req));
-      }
+      if (!createWorker) return Promise.resolve(runMatch(req));
       kill();
       return new Promise((resolve) => {
         const id = nextId++;
@@ -201,18 +199,18 @@ export function explainPattern(pattern) {
   const src = String(pattern ?? '');
   let i = 0;
   let groupCount = 0;
-  const fail = (msg) => { const e = new Error(msg); e.explain = true; throw e; };
+  const fail = (msg, at = i) => { const e = new Error(msg); e.explain = true; e.pos = Math.max(0, Math.min(at, src.length - 1)); throw e; };
 
   function parseEscape(inClass) {
     const start = i;
     i++; // backslash
-    if (i >= src.length) fail('Pattern ends with a lone backslash');
+    if (i >= src.length) fail('Pattern ends with a lone backslash', start);
     const c = src[i++];
     let type = 'escape';
     let desc;
     if (c === 'k' && src[i] === '<') {
       const end = src.indexOf('>', i);
-      if (end < 0) fail('Unterminated \\k<name> reference');
+      if (end < 0) fail('Unterminated \\k<name> reference', start);
       const name = src.slice(i + 1, end);
       i = end + 1;
       type = 'backreference'; desc = `Backreference to the named group "${name}"`;
@@ -221,7 +219,7 @@ export function explainPattern(pattern) {
       type = 'backreference'; desc = `Backreference: the same text group ${src.slice(start + 1, i)} matched`;
     } else if (c === 'u' && src[i] === '{') {
       const end = src.indexOf('}', i);
-      if (end < 0) fail('Unterminated \\u{...} escape');
+      if (end < 0) fail('Unterminated \\u{...} escape', start);
       desc = `Unicode code point U+${src.slice(i + 1, end).toUpperCase()}`; i = end + 1;
     } else if (c === 'u') {
       desc = `Unicode character U+${src.slice(i, i + 4).toUpperCase()}`; i += 4;
@@ -229,7 +227,7 @@ export function explainPattern(pattern) {
       desc = `Character with hex code ${src.slice(i, i + 2).toUpperCase()}`; i += 2;
     } else if ((c === 'p' || c === 'P') && src[i] === '{') {
       const end = src.indexOf('}', i);
-      if (end < 0) fail('Unterminated \\p{...} escape');
+      if (end < 0) fail('Unterminated \\p{...} escape', start);
       desc = `Any character ${c === 'p' ? 'with' : 'without'} the Unicode property ${src.slice(i + 1, end)}`; i = end + 1;
     } else if (c === 'c' && /[A-Za-z]/.test(src[i] || '')) {
       desc = `Control character ^${src[i].toUpperCase()}`; i++;
@@ -267,7 +265,7 @@ export function explainPattern(pattern) {
         items.push({ text: `${a.text}-${b.text}`, desc: 'range' });
       } else items.push(a);
     }
-    if (src[i] !== ']') fail('Unterminated character class');
+    if (src[i] !== ']') fail('Unterminated character class', start);
     i++;
     const list = items.length
       ? items.map((it) => (it.desc && it.desc !== 'range' ? `${it.text} (${it.desc})` : it.text)).join(', ')
@@ -311,7 +309,7 @@ export function explainPattern(pattern) {
     else if (rest.startsWith('?<!')) { i += 3; node = { type: 'lookaround', kind: 'negative-lookbehind', desc: 'Negative lookbehind: what precedes must not match' }; }
     else if (rest.startsWith('?<')) {
       const end = src.indexOf('>', i);
-      if (end < 0) fail('Unterminated group name');
+      if (end < 0) fail('Unterminated group name', start);
       const name = src.slice(i + 2, end);
       i = end + 1;
       node = { type: 'group', kind: 'named', name, number: ++groupCount, desc: `Named capture group "${name}" (group ${groupCount})` };
@@ -322,7 +320,7 @@ export function explainPattern(pattern) {
     } else if (rest.startsWith('?')) fail('Unknown group syntax');
     else { node = { type: 'group', kind: 'capturing', number: ++groupCount, desc: `Capture group ${groupCount}` }; }
     node.children = parseAlternatives();
-    if (src[i] !== ')') fail('Unterminated group: missing )');
+    if (src[i] !== ')') fail('Unterminated group: missing )', start);
     i++;
     node.text = src.slice(start, i);
     return node;
@@ -368,10 +366,118 @@ export function explainPattern(pattern) {
     if (i < src.length) fail('Unmatched )');
     return { nodes, error: '' };
   } catch (e) {
-    if (e.explain) return { nodes: [], error: e.message };
+    if (e.explain) return { nodes: [], error: e.message, pos: e.pos };
+    if (e instanceof RangeError) return { nodes: [], error: 'Pattern is nested too deeply to explain' };
     throw e;
   }
 }
+
+// -------------------------------------------------------- error position ----
+
+const reasonOf = (message) => String(message).slice(String(message).lastIndexOf(': ') + 2);
+/** Longest pattern searched prefix by prefix (compiling never backtracks). */
+const LOCATE_LIMIT = 2000;
+
+function compileError(pattern, flags) {
+  try { new RegExp(pattern, flags); return ''; } catch (e) { return e.message; }
+}
+
+/**
+ * Where is a syntax error? The engine gives no position, so: for unclosed or
+ * stray brackets use the explainer's parser; otherwise find the shortest prefix
+ * of the pattern that fails for the same reason. Returns a 0-based index or null.
+ */
+export function locateError(pattern, flags = '') {
+  const src = String(pattern ?? '');
+  const f = normalizeFlags(flags);
+  const message = compileError(src, f);
+  if (!message) return null;
+  const reason = reasonOf(message);
+  const parsed = explainPattern(src);
+  const structural = /unterminated|unmatched|nothing to repeat|at end of|missing/i.test(reason);
+  if (structural && parsed.pos !== undefined) return parsed.pos;
+  for (let k = 1; k <= Math.min(src.length, LOCATE_LIMIT); k++) {
+    const e = compileError(src.slice(0, k), f);
+    if (e && reasonOf(e) === reason) return k - 1;
+  }
+  return parsed.pos ?? null;
+}
+
+// ---------------------------------------------------------- match table ----
+
+/** { groupNumber: name } from an explanation tree. */
+export function groupNames(nodes, out = {}) {
+  for (const n of nodes || []) {
+    if (n.kind === 'named') out[n.number] = n.name;
+    if (n.children) groupNames(n.children, out);
+  }
+  return out;
+}
+
+/**
+ * One row per match and one per capture group. `names` maps group numbers to
+ * names; named groups it cannot place are listed after the numbered ones.
+ */
+export function matchRows(matches, names = {}) {
+  const rows = [];
+  (matches || []).forEach((m, i) => {
+    rows.push({ key: `m${i}`, match: i, group: null, label: 'full match', value: m.text, start: m.index, end: m.index + m.length });
+    m.groups.forEach((value, k) => {
+      const span = m.indices?.[k + 1];
+      rows.push({
+        key: `m${i}g${k + 1}`, match: i, group: k + 1, name: names[k + 1], label: `group ${k + 1}`,
+        value: value ?? null, start: span ? span[0] : null, end: span ? span[1] : null,
+      });
+    });
+    const placed = new Set(Object.values(names));
+    Object.entries(m.named || {}).filter(([n]) => !placed.has(n)).forEach(([name, value]) => {
+      rows.push({ key: `m${i}n${name}`, match: i, group: name, name, label: 'named', value: value ?? null, start: null, end: null });
+    });
+  });
+  return rows;
+}
+
+// Spreadsheets run cells that start like a formula; a leading quote stops that.
+const csvCell = (v) => {
+  let s = v === null || v === undefined ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+export function matchesToCsv(rows) {
+  const lines = rows.map((r) => [r.match + 1, r.group ?? 0, r.name ?? '', r.start, r.end, r.value].map(csvCell).join(','));
+  return ['match,group,name,start,end,value', ...lines].join('\r\n');
+}
+
+export function matchesToJson(matches) {
+  return JSON.stringify((matches || []).map((m) => ({
+    match: m.text, start: m.index, end: m.index + m.length,
+    groups: m.groups.map((g) => g ?? null), named: m.named,
+  })), null, 2);
+}
+
+// -------------------------------------------------------------- example ----
+
+export const EXAMPLE = {
+  pattern: '^(?<date>\\d{4}-\\d{2}-\\d{2}) (?<level>ERROR|WARN) +\\[(\\w+)\\] (.+)$',
+  flags: 'gm',
+  text: [
+    '2026-03-01 INFO  [boot] Firmware 2.4.1 started',
+    '2026-03-01 WARN  [wifi] Signal weak on example-net (-82 dBm)',
+    '2026-03-02 ERROR [ota] Update failed: checksum mismatch',
+    '2026-03-02 INFO  [ota] Rolled back to 2.4.1',
+    '2026-03-03 ERROR [i2c] No ACK from sensor at 0x76',
+    '2026-03-03 WARN  [power] Brownout threshold reached',
+  ].join('\n'),
+  replacement: '$<level> $3 ($<date>): $4',
+  mode: 'matches',
+  cases: [
+    { text: '2026-04-10 ERROR [usb] Device reset', expect: 'match' },
+    { text: '2026-04-10 INFO  [usb] Device ready', expect: 'nomatch' },
+    { text: '10/04/2026 WARN [usb] Wrong date format', expect: 'nomatch' },
+    { text: '2026-04-11 WARN [fs] 91% full', expect: 'match' },
+  ],
+};
 
 const full = (n) => n.text + (n.quantifier ? n.quantifier.text : '');
 

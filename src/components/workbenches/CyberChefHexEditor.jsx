@@ -236,21 +236,21 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
 
   if (workingBytes.length === 0) {
     return (
-      <div className="py-16 text-center text-slate-500 bg-[#12141a] rounded-xl border border-[#282d3a] p-6 space-y-2">
-        <FileCode className="w-8 h-8 mx-auto text-slate-600 animate-pulse" />
+      <div className="py-16 text-center text-slate-400 bg-slate-950 rounded-xl border border-slate-800 p-6 space-y-2">
+        <FileCode className="w-8 h-8 mx-auto text-slate-400 animate-pulse" />
         <p className="text-xs font-mono">No data to display in Hex Editor.</p>
       </div>
     );
   }
 
   return (
-    <div className="bg-[#12141a] border border-[#282d3a] rounded-xl p-3 space-y-3">
+    <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-3">
       {/* Editor Top Controls & Search Bar */}
       <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
         {/* Search Input */}
         <div className="flex items-center gap-1.5 flex-1 min-w-[240px] max-w-md">
           <div className="relative flex-1">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
@@ -259,12 +259,12 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
                 setCurrentMatchIndex(0);
               }}
               placeholder="Search Hex (e.g. 1f 8b) or ASCII (e.g. HTTP)..."
-              className="w-full bg-[#171920] border border-[#282d3a] rounded-lg pl-8 pr-7 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400 font-mono"
+              className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-7 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400 font-mono"
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-300"
                 type="button"
               >
                 <X className="w-3.5 h-3.5" />
@@ -273,13 +273,13 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
           </div>
 
           {searchMatches.length > 0 && (
-            <div className="flex items-center gap-1 text-[11px] font-mono text-slate-400 shrink-0">
+            <div className="flex items-center gap-1 text-xs font-mono text-slate-400 shrink-0">
               <span className="text-amber-400 font-bold">
                 {currentMatchIndex + 1}/{searchMatches.length}
               </span>
               <button
                 onClick={() => goToMatch(currentMatchIndex - 1)}
-                className="p-1 hover:bg-[#1f232d] rounded text-slate-300"
+                className="p-1 hover:bg-slate-800 rounded text-slate-300"
                 title="Previous match"
                 type="button"
               >
@@ -287,7 +287,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
               </button>
               <button
                 onClick={() => goToMatch(currentMatchIndex + 1)}
-                className="p-1 hover:bg-[#1f232d] rounded text-slate-300"
+                className="p-1 hover:bg-slate-800 rounded text-slate-300"
                 title="Next match"
                 type="button"
               >
@@ -298,7 +298,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-1.5 text-[11px]">
+        <div className="flex items-center gap-1.5 text-xs">
           {modifiedOffsets.size > 0 && (
             <button
               onClick={handleReset}
@@ -325,7 +325,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
 
           <button
             onClick={handleCopyHex}
-            className="px-2 py-1 bg-[#1a1d26] hover:bg-[#232733] text-slate-300 border border-[#282d3a] rounded-lg flex items-center gap-1 font-mono transition"
+            className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-lg flex items-center gap-1 font-mono transition"
             type="button"
           >
             {copiedHex ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-400" />}
@@ -334,7 +334,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
 
           <button
             onClick={handleCopyText}
-            className="px-2 py-1 bg-[#1a1d26] hover:bg-[#232733] text-slate-300 border border-[#282d3a] rounded-lg flex items-center gap-1 font-mono transition"
+            className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-lg flex items-center gap-1 font-mono transition"
             type="button"
           >
             {copiedText ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-400" />}
@@ -343,7 +343,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
 
           <button
             onClick={handleDownloadBin}
-            className="px-2 py-1 bg-[#1a1d26] hover:bg-[#232733] text-slate-300 border border-[#282d3a] rounded-lg flex items-center gap-1 font-mono transition"
+            className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-lg flex items-center gap-1 font-mono transition"
             title="Download modified binary"
             type="button"
           >
@@ -354,25 +354,25 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
       </div>
 
       {/* Hex Grid Table */}
-      <div className="overflow-x-auto scrollbar-thin rounded-lg border border-[#1f232d] bg-[#0d0f14]">
-        <table className="w-full border-collapse font-mono text-[11px] select-text">
+      <div className="overflow-x-auto scrollbar-thin rounded-lg border border-slate-800 bg-slate-950">
+        <table className="w-full border-collapse font-mono text-xs select-text">
           <thead>
-            <tr className="bg-[#14161f] text-slate-500 border-b border-[#1f232d] text-left">
+            <tr className="bg-slate-950 text-slate-400 border-b border-slate-800 text-left">
               <th className="px-2.5 py-1 text-slate-400 w-24">Offset</th>
               <th className="px-2 py-1 text-center" colSpan={8}>
                 00 01 02 03 04 05 06 07
               </th>
-              <th className="px-2 py-1 text-center border-l border-[#1f232d]" colSpan={8}>
+              <th className="px-2 py-1 text-center border-l border-slate-800" colSpan={8}>
                 08 09 0A 0B 0C 0D 0E 0F
               </th>
-              <th className="px-3 py-1 text-slate-400 border-l border-[#1f232d]">ASCII Decode</th>
+              <th className="px-3 py-1 text-slate-400 border-l border-slate-800">ASCII Decode</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.globalOffset} className="hover:bg-[#161822] transition-colors border-b border-[#131620]">
+              <tr key={row.globalOffset} className="hover:bg-slate-800 transition-colors border-b border-slate-800">
                 {/* Offset Column */}
-                <td className="px-2.5 py-0.5 text-cyan-500/80 font-bold tracking-wider select-none bg-[#0e1017]">
+                <td className="px-2.5 py-0.5 text-cyan-500/80 font-bold tracking-wider select-none bg-slate-950">
                   {row.globalOffset.toString(16).padStart(8, '0').toUpperCase()}
                 </td>
 
@@ -389,7 +389,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
                     return (
                       <td
                         key={colIdx}
-                        className={`px-1 py-0.5 text-center text-slate-800 ${colIdx === 8 ? 'border-l border-[#1f232d]' : ''}`}
+                        className={`px-1 py-0.5 text-center text-slate-800 ${colIdx === 8 ? 'border-l border-slate-800' : ''}`}
                       >
                         ..
                       </td>
@@ -398,7 +398,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
 
                   let cellBg = '';
                   let textColor = 'text-slate-300';
-                  if (byteVal === 0) textColor = 'text-slate-600';
+                  if (byteVal === 0) textColor = 'text-slate-400';
                   else if (byteVal >= 32 && byteVal <= 126) textColor = 'text-emerald-300';
                   else if (byteVal >= 128) textColor = 'text-purple-300';
 
@@ -412,7 +412,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
                     <td
                       key={colIdx}
                       onClick={() => handleStartEdit(currentGlobalOffset, 'hex')}
-                      className={`px-1 py-0.5 text-center cursor-pointer transition ${colIdx === 8 ? 'border-l border-[#1f232d]' : ''} ${cellBg} hover:bg-cyan-500/20`}
+                      className={`px-1 py-0.5 text-center cursor-pointer transition ${colIdx === 8 ? 'border-l border-slate-800' : ''} ${cellBg} hover:bg-cyan-500/20`}
                     >
                       {isEditing ? (
                         <input
@@ -426,7 +426,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
                             if (e.key === 'Enter') commitEdit();
                             if (e.key === 'Escape') setEditingOffset(null);
                           }}
-                          className="w-6 bg-cyan-950 text-cyan-200 border border-cyan-400 rounded px-0.5 text-center text-[10px] font-mono outline-none"
+                          className="w-6 bg-cyan-950 text-cyan-200 border border-cyan-400 rounded px-0.5 text-center text-xs font-mono outline-none"
                         />
                       ) : (
                         <span className={textColor}>
@@ -438,7 +438,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
                 })}
 
                 {/* ASCII Column */}
-                <td className="px-3 py-0.5 border-l border-[#1f232d] select-text">
+                <td className="px-3 py-0.5 border-l border-slate-800 select-text">
                   <div className="flex items-center gap-[1px]">
                     {row.bytes.map((b, colIdx) => {
                       const currentGlobalOffset = row.globalOffset + colIdx;
@@ -447,7 +447,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
                       const isPrintable = b >= 32 && b <= 126;
                       const char = isPrintable ? String.fromCharCode(b) : '.';
 
-                      let charColor = isPrintable ? 'text-slate-300' : 'text-slate-600';
+                      let charColor = isPrintable ? 'text-slate-300' : 'text-slate-400';
                       if (isModified) charColor = 'text-rose-400 font-bold bg-rose-500/20';
                       else if (isMatch) charColor = 'text-amber-300 font-bold bg-amber-400/20';
 
@@ -479,7 +479,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
             <button
               onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
               disabled={currentPage === 0}
-              className="px-2 py-0.5 rounded bg-[#171920] border border-[#282d3a] hover:bg-[#202430] disabled:opacity-40"
+              className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:bg-slate-800 disabled:opacity-40"
               type="button"
             >
               Prev
@@ -490,7 +490,7 @@ export default function CyberChefHexEditor({ data, onApplyToInput, onDataChange 
             <button
               onClick={() => setCurrentPage((p) => Math.min(totalPages - 1, p + 1))}
               disabled={currentPage >= totalPages - 1}
-              className="px-2 py-0.5 rounded bg-[#171920] border border-[#282d3a] hover:bg-[#202430] disabled:opacity-40"
+              className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:bg-slate-800 disabled:opacity-40"
               type="button"
             >
               Next

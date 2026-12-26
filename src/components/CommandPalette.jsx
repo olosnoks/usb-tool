@@ -234,7 +234,7 @@ export default function CommandPalette({
         category: 'RF, WIRELESS & BADGES',
         icon: Cpu,
         toolId: 'warhog-pinouts',
-        desc: 'ESP32-2432S028R & Piglet board pin assignments, GPS UART wiring & SD pinouts',
+        desc: 'Warhog CYD (Freenove ESP32-S3) & Piglet board pin assignments, GPS UART wiring & SD pinouts',
         keywords: ['warhog', 'piglet', 'pinouts', 'wiring', 'gps pins', 'gpio', 'cyd'],
         action: () => onSelectTab('warhog-pinouts')
       },
