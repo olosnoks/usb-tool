@@ -1,0 +1,38 @@
+{
+  "app": "telemetry-layout",
+  "version": 1,
+  "layout": "cluster",
+  "historyLen": 100,
+  "channels": {
+    "temp": {
+      "label": "Air temp",
+      "unit": "°C",
+      "gauge": "dial",
+      "min": 0,
+      "max": 40,
+      "warnHigh": 27,
+      "alarmHigh": 32
+    },
+    "hum": {
+      "label": "Humidity",
+      "unit": "%",
+      "gauge": "dial",
+      "min": 0,
+      "max": 100,
+      "warnLow": 45,
+      "alarmLow": 30
+    },
+    "press": {
+      "label": "Pressure",
+      "unit": "hPa",
+      "gauge": "number"
+    },
+    "lux": {
+      "label": "Light",
+      "unit": "lx",
+      "gauge": "bar",
+      "min": 0,
+      "max": 800
+    }
+  }
+}
