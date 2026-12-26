@@ -37,6 +37,7 @@ export function gattToJson(device, tree, values = {}, opts = {}) {
     tool: BLE_EXPORT_TOOL,
     toolVersion: opts.toolVersion || BLE_EXPORT_VERSION,
     exportedAt: opts.exportedAt || new Date().toISOString(),
+    ...(opts.sample ? { sample: true } : {}),
     device: { name: device?.name || null, id: device?.id || null },
     services: (tree || []).map((s) => ({
       uuid: s.uuid,
@@ -67,6 +68,7 @@ export function gattToMarkdown(device, tree, values = {}, opts = {}) {
   lines.push(`- Device ID: \`${j.device.id || 'unknown'}\``);
   lines.push(`- Exported: ${j.exportedAt}`);
   lines.push(`- Tool: ${j.tool} v${j.toolVersion}`);
+  if (j.sample) lines.push('- Source: built-in sample data, not read from a device');
   lines.push('');
   for (const s of j.services) {
     lines.push(`## ${mdCell(s.name)}`);
