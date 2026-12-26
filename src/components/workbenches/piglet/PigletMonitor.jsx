@@ -29,20 +29,20 @@ function scanState(st) {
 
 function Bar({ frac, tone }) {
   const f = Math.max(0, Math.min(1, frac || 0));
-  const col = tone === 'bad' ? 'bg-rose-500' : tone === 'warn' ? 'bg-amber-500' : tone === 'ok' ? 'bg-emerald-500' : 'bg-cyan-500';
+  const col = tone === 'bad' ? 'bg-rose-500' : tone === 'warn' ? 'bg-orange-500' : tone === 'ok' ? 'bg-emerald-500' : 'bg-cyan-500';
   return <span className="block h-1.5 bg-slate-800 rounded overflow-hidden"><span className={`block h-full ${col}`} style={{ width: (f * 100).toFixed(1) + '%' }} /></span>;
 }
-const toneText = (t) => (t === 'bad' ? 'text-rose-400' : t === 'warn' ? 'text-amber-300' : t === 'ok' ? 'text-emerald-400' : t === 'accent' ? 'text-purple-300' : t === 'pink' ? 'text-pink-300' : t === 'dim' ? 'text-slate-500' : 'text-slate-200');
+const toneText = (t) => (t === 'bad' ? 'text-rose-400' : t === 'warn' ? 'text-orange-300' : t === 'ok' ? 'text-emerald-400' : t === 'accent' ? 'text-violet-300' : t === 'pink' ? 'text-pink-300' : t === 'dim' ? 'text-slate-400' : 'text-slate-200');
 
 function Gauge({ label, value, frac, tone, sub }) {
   return (
     <div className="p-2 bg-slate-950 border border-slate-800 rounded-lg space-y-1 min-w-0">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] uppercase font-bold text-slate-500">{label}</span>
-        <b className={`text-[11px] ${toneText(tone)}`}>{value}</b>
+        <span className="text-xs uppercase font-bold text-slate-400">{label}</span>
+        <b className={`text-xs ${toneText(tone)}`}>{value}</b>
       </div>
       <Bar frac={frac} tone={tone} />
-      {sub && <div className="text-[10px] text-slate-500 truncate" title={sub}>{sub}</div>}
+      {sub && <div className="text-xs text-slate-400 truncate" title={sub}>{sub}</div>}
     </div>
   );
 }
@@ -50,9 +50,9 @@ function Gauge({ label, value, frac, tone, sub }) {
 function Card({ label, value, tone, sub }) {
   return (
     <div className="p-2 bg-slate-950 border border-slate-800 rounded-lg space-y-0.5 min-w-0">
-      <div className="text-[10px] uppercase font-bold text-slate-500">{label}</div>
+      <div className="text-xs uppercase font-bold text-slate-400">{label}</div>
       <div className={`text-sm font-bold truncate ${toneText(tone)}`}>{value}</div>
-      {sub && <div className="text-[10px] text-slate-500 truncate" title={sub}>{sub}</div>}
+      {sub && <div className="text-xs text-slate-400 truncate" title={sub}>{sub}</div>}
     </div>
   );
 }
@@ -79,7 +79,7 @@ function Spark({ data, color, hi }) {
   return <canvas ref={ref} width={200} height={32} className="w-full" style={{ height: 32 }} />;
 }
 
-export default function PigletMonitor({ client, connected, info }) {
+export default function PigletMonitor({ client, connected, info, readOnlyReason = '' }) {
   const monRef = useRef(null);
   if (!monRef.current) monRef.current = createMonitor();
   const mon = monRef.current;
@@ -131,8 +131,8 @@ export default function PigletMonitor({ client, connected, info }) {
 
   if (!hasAny) {
     return (
-      <div className="bg-[#12151c] border border-slate-800 rounded-xl py-10 px-4 text-center text-xs text-slate-500 space-y-2">
-        <Activity className="w-7 h-7 mx-auto text-slate-600" />
+      <div className="bg-cyber-card border border-slate-800 rounded-xl py-10 px-4 text-center text-xs text-slate-400 space-y-2">
+        <Activity className="w-7 h-7 mx-auto text-slate-400" />
         <p>Connect a WarHog over USB to see live telemetry.</p>
       </div>
     );
@@ -140,14 +140,14 @@ export default function PigletMonitor({ client, connected, info }) {
 
   const Chip = ({ label, value, tone }) => (
     <div className="px-2 py-1 bg-slate-950 border border-slate-800 rounded flex flex-col min-w-0">
-      <span className="text-[9px] uppercase text-slate-500">{label}</span>
-      <b className={`text-[11px] truncate ${toneText(tone)}`}>{value}</b>
+      <span className="text-xs uppercase text-slate-400">{label}</span>
+      <b className={`text-xs truncate ${toneText(tone)}`}>{value}</b>
     </div>
   );
   const Stat = ({ label, value, bad }) => (
     <div className={`px-2 py-1 rounded border flex items-center justify-between gap-2 ${bad ? 'bg-rose-950/40 border-rose-500/40' : 'bg-slate-950 border-slate-800'}`}>
-      <span className="text-[10px] text-slate-400">{label}</span>
-      <b className={`text-[11px] ${bad ? 'text-rose-300' : 'text-slate-200'}`}>{value == null ? '--' : String(value)}</b>
+      <span className="text-xs text-slate-400">{label}</span>
+      <b className={`text-xs ${bad ? 'text-rose-300' : 'text-slate-200'}`}>{value == null ? '--' : String(value)}</b>
     </div>
   );
 
@@ -156,7 +156,7 @@ export default function PigletMonitor({ client, connected, info }) {
   return (
     <div className="space-y-4 font-mono">
       {/* status strip */}
-      <div className="grid grid-cols-2 @sm:grid-cols-4 @lg:grid-cols-8 gap-1.5">
+      <div className="grid grid-cols-2 @sm:grid-cols-4 gap-1.5">
         <Chip label="Board" value={info ? (helloField(info, 'model') || '?') : (connected ? '?' : 'offline')} tone={connected ? 'ok' : 'dim'} />
         <Chip label="Firmware" value={info ? (helloField(info, 'fw') || '?') : '--'} />
         <Chip label="GPS" value={gps || '--'} tone={gps === 'LOCKED' || gps === 'FIX' ? 'ok' : 'dim'} />
@@ -166,19 +166,19 @@ export default function PigletMonitor({ client, connected, info }) {
         <Chip label="Lines/s" value={mon.rate ? mon.rate.toFixed(0) : '0'} />
         <Chip label="Watching" value={watch ? Math.floor(watch / 60) + ':' + String(watch % 60).padStart(2, '0') : '0:00'} />
       </div>
-      {mon.build && <div className="text-[10px] text-slate-500 truncate">Build: {mon.build}</div>}
+      {mon.build && <div className="text-xs text-slate-400 truncate">Build: {mon.build}</div>}
 
       {/* RESOURCES: scan activity + system gauges */}
       <section className="space-y-2">
         <div className="flex items-center gap-2">
           <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-          <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Resources</h3>
-          {statUpdated && <span className="text-[10px] text-slate-600">updated {statUpdated.toLocaleTimeString()}</span>}
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">Resources</h3>
+          {statUpdated && <span className="text-xs text-slate-400">updated {statUpdated.toLocaleTimeString()}</span>}
         </div>
 
         {/* scan activity (from WT STAT — works on a scanning node) */}
         {stat ? (
-          <div className="grid grid-cols-2 @sm:grid-cols-3 @lg:grid-cols-6 gap-1.5">
+          <div className="grid grid-cols-2 @sm:grid-cols-3 @lg:grid-cols-3 gap-1.5">
             <Card label="Scanning" value={sc.value} tone={sc.tone} sub={sc.sub} />
             <Card label="Found 2.4G" value={(stat.found2g || 0).toLocaleString()} tone="accent" />
             <Card label="Found 5G" value={(stat.has5g || stat.c5Connected) ? (stat.found5g || 0).toLocaleString() : 'n/a'} tone="pink" />
@@ -187,7 +187,7 @@ export default function PigletMonitor({ client, connected, info }) {
             <Card label="Logging to" value={stat.logFile ? stat.logFile.split('/').pop() : 'none'} sub={stat.logFile || ''} />
           </div>
         ) : connected && !statUnsupported ? (
-          <p className="text-[11px] text-slate-500">Reading device status…</p>
+          <p className="text-xs text-slate-400">Reading device status…</p>
         ) : null}
 
         {/* system gauges (Core-mode [SYS]/[CORE-ISO] telemetry) */}
@@ -223,49 +223,49 @@ export default function PigletMonitor({ client, connected, info }) {
       {/* MESH: node roster + pair overlap + sparklines (Core only), under resources */}
       <section className="space-y-2">
         <div className="flex items-center gap-2">
-          <Network className="w-3.5 h-3.5 text-purple-400" />
-          <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Mesh</h3>
-          {mon.pair && <span className={`text-[10px] ${(mon.pair.pct ?? 0) > 40 ? 'text-rose-300' : 'text-slate-500'}`}>pair overlap {(mon.pair.pct ?? 0)}%</span>}
+          <Network className="w-3.5 h-3.5 text-violet-400" />
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">Mesh</h3>
+          {mon.pair && <span className={`text-xs ${(mon.pair.pct ?? 0) > 40 ? 'text-rose-300' : 'text-slate-400'}`}>pair overlap {(mon.pair.pct ?? 0)}%</span>}
         </div>
         {!mon.nodes.length ? (
-          <p className="text-[11px] text-slate-500">
+          <p className="text-xs text-slate-400">
             {iso || mon.nodes.length ? 'No nodes in the roster yet.' : 'Mesh roster appears when this board runs as a Core and nodes report in ([NODES] lines).'}
           </p>
         ) : (
           mon.nodes.slice().sort((a, b) => a.idx - b.idx).map((nd) => (
             <div key={nd.mac} className={`p-2 rounded-lg border ${nd.warn ? 'bg-rose-950/30 border-rose-500/30' : 'bg-slate-950 border-slate-800'}`}>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] text-slate-500">#{nd.idx}</span>
-                <span className="text-[11px] font-bold text-slate-200">{nd.mac}</span>
+                <span className="text-xs text-slate-400">#{nd.idx}</span>
+                <span className="text-xs font-bold text-slate-200">{nd.mac}</span>
                 <div className="flex items-center gap-1.5 flex-1 min-w-[120px]">
                   <div className="flex-1"><Bar frac={nd.hb / NODE_TIMEOUT_MS} tone={nd.hb > 60000 ? 'bad' : nd.hb > 30000 ? 'warn' : 'ok'} /></div>
-                  <span className="text-[10px] text-slate-400 w-12 text-right">{(nd.hb / 1000).toFixed(1)}s</span>
+                  <span className="text-xs text-slate-400 w-12 text-right">{(nd.hb / 1000).toFixed(1)}s</span>
                 </div>
-                <span className="text-[10px] text-slate-400">rx {nd.rx}{nd.drx ? ' +' + nd.drx : ''}</span>
-                {nd.chans ? <span className="text-[10px] text-slate-400">{nd.chans}ch/{dwellText(nd)}</span> : null}
-                <button type="button" onClick={() => connected && client.meshIdent(nd.mac)} disabled={!connected}
-                  title="Blink this node's LED" className="px-1.5 py-0.5 rounded text-[11px] bg-slate-900 border border-slate-700 text-amber-300 hover:text-amber-200 disabled:opacity-40">◎</button>
+                <span className="text-xs text-slate-400">rx {nd.rx}{nd.drx ? ' +' + nd.drx : ''}</span>
+                {nd.chans ? <span className="text-xs text-slate-400">{nd.chans}ch/{dwellText(nd)}</span> : null}
+                <button type="button" onClick={() => connected && client.meshIdent(nd.mac)} disabled={!connected || !!readOnlyReason}
+                  title={readOnlyReason || "Blink this node's LED"} className="px-1.5 py-0.5 rounded text-xs bg-slate-900 border border-slate-700 text-orange-300 hover:text-orange-200 disabled:opacity-40">◎</button>
                 {nd.group ? (
                   <div className="flex items-center gap-1">
-                    <span className="text-[9px] text-slate-500">clu</span>
-                    <button type="button" disabled={!connected || nd.group <= 1} onClick={() => client.meshGroup(nd.mac, nd.group - 1)}
-                      className="px-1.5 py-0.5 rounded text-[11px] bg-slate-900 border border-slate-700 text-slate-300 hover:text-white disabled:opacity-30">−</button>
-                    <b className="text-[11px] text-purple-300 w-3 text-center">{nd.group}</b>
-                    <button type="button" disabled={!connected || nd.group >= 9} onClick={() => client.meshGroup(nd.mac, nd.group + 1)}
-                      className="px-1.5 py-0.5 rounded text-[11px] bg-slate-900 border border-slate-700 text-slate-300 hover:text-white disabled:opacity-30">+</button>
+                    <span className="text-xs text-slate-400">clu</span>
+                    <button type="button" disabled={!connected || !!readOnlyReason || nd.group <= 1} onClick={() => client.meshGroup(nd.mac, nd.group - 1)}
+                      className="px-1.5 py-0.5 rounded text-xs bg-slate-900 border border-slate-700 text-slate-300 hover:text-white disabled:opacity-30">−</button>
+                    <b className="text-xs text-violet-300 w-3 text-center">{nd.group}</b>
+                    <button type="button" disabled={!connected || !!readOnlyReason || nd.group >= 9} onClick={() => client.meshGroup(nd.mac, nd.group + 1)}
+                      className="px-1.5 py-0.5 rounded text-xs bg-slate-900 border border-slate-700 text-slate-300 hover:text-white disabled:opacity-30">+</button>
                   </div>
                 ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-1 mt-1">
-                {nd.bands === '2.4' && <span className="px-1 rounded text-[9px] font-bold bg-cyan-500/20 text-cyan-300">2.4</span>}
-                {nd.bands === '5' && <span className="px-1 rounded text-[9px] font-bold bg-pink-500/20 text-pink-300">5 GHz</span>}
+                {nd.bands === '2.4' && <span className="px-1 rounded text-xs font-bold bg-cyan-500/20 text-cyan-300">2.4</span>}
+                {nd.bands === '5' && <span className="px-1 rounded text-xs font-bold bg-pink-500/20 text-pink-300">5 GHz</span>}
                 {nd.bands === '2.4+5' && <>
-                  <span className="px-1 rounded text-[9px] font-bold bg-cyan-500/20 text-cyan-300">2.4</span>
-                  <span className="px-1 rounded text-[9px] font-bold bg-pink-500/20 text-pink-300">5 GHz</span>
+                  <span className="px-1 rounded text-xs font-bold bg-cyan-500/20 text-cyan-300">2.4</span>
+                  <span className="px-1 rounded text-xs font-bold bg-pink-500/20 text-pink-300">5 GHz</span>
                 </>}
                 {nd.chlist && nd.chlist.length
-                  ? nd.chlist.map((c) => { const d = nd.plan && nd.plan[c]; return <span key={c} className="px-1 rounded text-[9px] bg-slate-800 text-slate-400">{d ? c + ':' + d : c}</span>; })
-                  : <span className="text-[9px] text-slate-600">(waiting for channel assignment)</span>}
+                  ? nd.chlist.map((c) => { const d = nd.plan && nd.plan[c]; return <span key={c} className="px-1 rounded text-xs bg-slate-800 text-slate-400">{d ? c + ':' + d : c}</span>; })
+                  : <span className="text-xs text-slate-400">(waiting for channel assignment)</span>}
               </div>
             </div>
           ))
@@ -274,16 +274,16 @@ export default function PigletMonitor({ client, connected, info }) {
         {(mon.hist.heap.length > 1 || mon.hist.loop.length > 1) && (
           <div className="grid grid-cols-1 @sm:grid-cols-3 gap-2 pt-1">
             <div className="p-2 bg-slate-950 border border-slate-800 rounded-lg">
-              <div className="flex items-center justify-between"><span className="text-[10px] text-slate-500">Free heap</span><b className="text-[10px] text-emerald-400">{mon.hist.heap.length ? fmtKb(mon.hist.heap[mon.hist.heap.length - 1]) : '--'}</b></div>
-              <Spark data={mon.hist.heap} color="#50fa7b" />
+              <div className="flex items-center justify-between"><span className="text-xs text-slate-400">Free heap</span><b className="text-xs text-emerald-400">{mon.hist.heap.length ? fmtKb(mon.hist.heap[mon.hist.heap.length - 1]) : '--'}</b></div>
+              <Spark data={mon.hist.heap} color="#34d399" />
             </div>
             <div className="p-2 bg-slate-950 border border-slate-800 rounded-lg">
-              <div className="flex items-center justify-between"><span className="text-[10px] text-slate-500">Loop max (ms)</span><b className="text-[10px] text-pink-400">{mon.hist.loop.length ? mon.hist.loop[mon.hist.loop.length - 1].toFixed(0) + ' ms' : '--'}</b></div>
-              <Spark data={mon.hist.loop} color="#ff79c6" hi={300} />
+              <div className="flex items-center justify-between"><span className="text-xs text-slate-400">Loop max (ms)</span><b className="text-xs text-pink-400">{mon.hist.loop.length ? mon.hist.loop[mon.hist.loop.length - 1].toFixed(0) + ' ms' : '--'}</b></div>
+              <Spark data={mon.hist.loop} color="#f472b6" hi={300} />
             </div>
             <div className="p-2 bg-slate-950 border border-slate-800 rounded-lg">
-              <div className="flex items-center justify-between"><span className="text-[10px] text-slate-500">Nodes</span><b className="text-[10px] text-cyan-400">{mon.hist.nodes.length ? mon.hist.nodes[mon.hist.nodes.length - 1] : '--'}</b></div>
-              <Spark data={mon.hist.nodes} color="#8be9fd" hi={12} />
+              <div className="flex items-center justify-between"><span className="text-xs text-slate-400">Nodes</span><b className="text-xs text-cyan-400">{mon.hist.nodes.length ? mon.hist.nodes[mon.hist.nodes.length - 1] : '--'}</b></div>
+              <Spark data={mon.hist.nodes} color="#22d3ee" hi={12} />
             </div>
           </div>
         )}

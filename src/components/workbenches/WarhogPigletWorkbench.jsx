@@ -1,29 +1,19 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  Wifi,
-  Usb,
-  Trash2,
-  Cpu,
-  HardDrive,
-  Terminal,
-  Search,
-  Sliders,
-  RefreshCw,
-  ExternalLink,
-  Flame,
-  Cable,
-  Monitor,
-  Gauge,
-  Copy,
-  Download,
-  Check
+  Usb, Cpu, Terminal, RefreshCw, ExternalLink, Cable, Copy, Download, Check, HardDrive, FlaskConical, ChevronDown, ChevronUp, PawPrint
 } from 'lucide-react';
+import { ProductShell, Toolbar, ToolbarButton, DataTable, EmptyState } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
 import { PigletToolkitClient } from '../../utils/pigletToolkit';
+import { helloField } from '../../utils/pigletMonitor';
+import { linkStatus } from '../../utils/pigletLink';
+import { SAMPLE_HELLO, SAMPLE_REASON, SAMPLE_CONSOLE, createSampleClient } from '../../data/samples/warhog-pigletSample';
 import PigletFileBrowser from './piglet/PigletFileBrowser';
 import PigletConfigEditor from './piglet/PigletConfigEditor';
+import PigletSessionView, { toSession } from './piglet/PigletSessionView';
 import PigletMonitor from './piglet/PigletMonitor';
 import PigletScreenMirror from './piglet/PigletScreenMirror';
-import WarhogBoardCarousel from './piglet/WarhogBoardCarousel';
+import WarhogBoardCarousel, { FlashProgress } from './piglet/WarhogBoardCarousel';
 
 export const DEFAULT_WARDRIVER_CFG = {
   // WiGLE & Upload Services
@@ -396,8 +386,22 @@ const HARDWARE_PINOUTS = [
 
 const FLASHER_URL = 'https://olosnoks.github.io/warhog/';
 
+const STEPS = [
+  { id: 'flasher', n: 1, step: 'Flash', label: 'Web Flasher' },
+  { id: 'config', n: 2, step: 'Configure', label: 'wardriver.cfg Editor' },
+  { id: 'sd', n: 3, step: 'Collect', label: 'SD Card File Explorer' }
+];
+
+const TEMPLATES = Object.values(HARDWARE_PRESETS).map((p) => ({ id: p.id, name: p.label.replace(/^[^\w]+\s*/, '').split('(')[0].trim() + (p.id === 'warhognode-c5' ? ' (node)' : '') }));
+const makeTemplate = (id) => serializeWardriverConfig(HARDWARE_PRESETS[id].patch);
+const KNOWN_KEYS = Object.keys(DEFAULT_WARDRIVER_CFG);
+const EMPTY = { real: { sessions: [], selected: 'all', log: '', serial: [] }, sample: { sessions: [], selected: 'all', log: '', serial: SAMPLE_CONSOLE } };
+
 export default function WarhogPigletWorkbench({ initialTab = 'sd' }) {
   const [activeTab, setActiveTab] = useState(initialTab); // 'sd' | 'config' | 'live' | 'flasher' | 'pinouts'
+  // The flasher stays mounted once opened, so a running install is not lost.
+  const [flasherSeen, setFlasherSeen] = useState(initialTab === 'flasher');
+  const [flash, setFlash] = useState(null);             // { label, st } of the latest install
 
   // Piglet Toolkit (WT protocol over USB): same client as the web flasher
   const [tkConnected, setTkConnected] = useState(false);
@@ -405,16 +409,29 @@ export default function WarhogPigletWorkbench({ initialTab = 'sd' }) {
   const [tkBusy, setTkBusyState] = useState(false);
   const [tkInfo, setTkInfo] = useState('');
   const [tkStatus, setTkStatus] = useState({ text: 'disconnected', tone: '' });
-  const [tkLog, setTkLog] = useState('');
+  const [linkLost, setLinkLost] = useState(false);
+  const userClosedRef = useRef(false);
+
+  // Sample mode keeps its own sessions and logs, so made-up rows never mix with real ones.
+  const [sample, setSample] = useState(false);
+  const [store, setStore] = useState(EMPTY);
+  const mode = sample ? 'sample' : 'real';
+  const patch = useCallback((m, fn) => setStore((s) => ({ ...s, [m]: { ...s[m], ...fn(s[m]) } })), []);
+  const { sessions, selected, log: tkLog, serial: serialLogs } = store[mode];
+
+  const [logOpen, setLogOpen] = useState(false);
   const tkLogRef = useRef(null);
+  const sampleRef = useRef(false);
+  sampleRef.current = sample;
   const setTkBusy = useCallback((b) => setTkBusyState(b), []);
   const setStatus = useCallback((text, tone = '') => setTkStatus({ text, tone }), []);
-  const log = useCallback((msg) => setTkLog((prev) => (prev + msg + '\n').slice(-20000)), []);
+  const log = useCallback((msg) => patch(sampleRef.current ? 'sample' : 'real', (d) => ({ log: (d.log + msg + '\n').slice(-20000) })), [patch]);
+  const addSerial = useCallback((m, line) => patch(m, (d) => ({ serial: [...d.serial.slice(-500), line] })), [patch]);
 
-  // Serial console (shares the toolkit's USB session)
-  const [serialLogs, setSerialLogs] = useState([]);
   const [serialInput, setSerialInput] = useState('');
   const logContainerRef = useRef(null);
+  const [stat, setStat] = useState(null);
+  const [hasConfig, setHasConfig] = useState(false);
 
   // Copy / save helpers for the log panels. `copied` tracks which button just
   // copied so it can flash a check mark for a moment.
@@ -460,17 +477,14 @@ export default function WarhogPigletWorkbench({ initialTab = 'sd' }) {
     URL.revokeObjectURL(url);
   }, []);
 
-  // Targets Captured
-  const [capturedTargets, setCapturedTargets] = useState([]);
-  const [bandFilter, setBandFilter] = useState('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-
   const clientRef = useRef(null);
   if (!clientRef.current) {
     clientRef.current = new PigletToolkitClient({
-      onLog: (m) => log(m),
-      onDebugLine: (line) => setSerialLogs((prev) => [...prev.slice(-500), line]),
-      onDisconnect: () => {
+      onLog: (m) => patch('real', (d) => ({ log: (d.log + m + '\n').slice(-20000) })),
+      onDebugLine: (line) => addSerial('real', line),
+      onDisconnect: (wasConnected) => {
+        if (wasConnected && !userClosedRef.current) setLinkLost(true);
+        userClosedRef.current = false;
         setTkConnected(false);
         setTkInfo('');
         setTkBusyState(false);
@@ -478,26 +492,43 @@ export default function WarhogPigletWorkbench({ initialTab = 'sd' }) {
       }
     });
   }
-  const client = clientRef.current;
+  const realClient = clientRef.current;
+  const sampleClient = useMemo(() => (sample ? createSampleClient() : null), [sample]);
+  const client = sample ? sampleClient : realClient;
+  const connected = sample || tkConnected;
+  const info = sample ? SAMPLE_HELLO : tkInfo;
+  const readOnlyReason = sample ? SAMPLE_REASON : '';
   const serialSupported = PigletToolkitClient.isSupported();
 
   // Close the session (WT BYE, so the Piglet resumes scanning) when leaving the page.
-  useEffect(() => () => { client.disconnect(); }, [client]);
+  useEffect(() => () => { userClosedRef.current = true; realClient.disconnect(); }, [realClient]);
+
+  // Device card figures: one WT STAT per session (it does not pause scanning).
+  const refreshStat = useCallback(async () => {
+    if (!client.connected) return;
+    try { setStat(await client.stat()); } catch (e) { setStat(null); }
+  }, [client]);
+  useEffect(() => { if (connected) refreshStat(); else setStat(null); }, [connected, refreshStat]);
 
   useEffect(() => {
     if (tkLogRef.current) tkLogRef.current.scrollTop = tkLogRef.current.scrollHeight;
-  }, [tkLog]);
+  }, [tkLog, logOpen]);
+
+  useEffect(() => {
+    if (logContainerRef.current) logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+  }, [serialLogs, activeTab]);
 
   const handleConnect = async () => {
-    if (tkConnecting) return;
-    if (tkConnected) { await client.disconnect(); return; }
+    if (tkConnecting || sample) return;
+    if (tkConnected) { userClosedRef.current = true; await realClient.disconnect(); return; }
     setTkConnecting(true);
+    setLinkLost(false);
     try {
       setStatus('waiting for the Piglet to answer…');
-      const info = await client.connect();
-      setTkInfo(info);
+      const hello = await realClient.connect();
+      setTkInfo(hello);
       setTkConnected(true);
-      setStatus('connected · ' + info, 'ok');
+      setStatus('connected · ' + hello, 'ok');
     } catch (e) {
       const msg = e && e.message ? e.message : String(e);
       const noPort = /No port/i.test(msg);
@@ -507,362 +538,233 @@ export default function WarhogPigletWorkbench({ initialTab = 'sd' }) {
     }
   };
 
-  // Rows from a WiGLE CSV opened in the SD explorer feed the Captured Targets table.
-  const handleCsvRows = useCallback((rows) => {
-    if (!rows?.length) return;
-    setCapturedTargets((prev) => {
-      const map = new Map(prev.map((n) => [n.bssid, n]));
-      for (const r of rows) {
-        const sec = r.auth.replace(/\[ESS\]/ig, '').replace(/^\[|\]$/g, '').trim();
-        map.set(r.mac, {
-          bssid: r.mac,
-          ssid: r.ssid,
-          rssi: r.rssi,
-          channel: r.ch,
-          type: r.type,
-          band: r.type === 'BLE' ? 'BLE' : (r.freq || 0) >= 4900 || (r.ch || 0) > 14 ? '5GHz' : '2.4GHz',
-          auth: r.type === 'BLE' ? 'BLE' : (!sec || /^open$/i.test(sec) ? 'OPEN' : sec.replace(/\]\[/g, ' ')),
-          lat: r.lat,
-          lon: r.lon,
-          time: r.seen
-        });
-      }
-      return Array.from(map.values());
-    });
-  }, []);
+  const toggleSample = () => {
+    if (tkConnected || tkConnecting) return;
+    setSample((v) => !v);
+    setHasConfig(false);
+    setTkBusyState(false);
+    setStatus(sample ? 'disconnected' : 'sample device: nothing here comes from hardware');
+  };
 
-  useEffect(() => {
-    if (logContainerRef.current) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
-    }
-  }, [serialLogs]);
+  const openLog = useCallback((entry) => {
+    const session = toSession(entry);
+    patch(sampleRef.current ? 'sample' : 'real', (d) => ({
+      sessions: [...d.sessions.filter((s) => s.id !== session.id), session],
+      selected: session.id
+    }));
+    setActiveTab('sd');
+  }, [patch]);
 
-  // Filtered captured targets
-  const filteredTargets = useMemo(() => {
-    return capturedTargets.filter(item => {
-      if (bandFilter === '2.4GHz' && item.band !== '2.4GHz') return false;
-      if (bandFilter === '5GHz' && item.band !== '5GHz') return false;
-      if (bandFilter === 'BLE' && item.band !== 'BLE' && item.type !== 'BLE') return false;
-      if (bandFilter === 'OPEN' && item.auth !== 'OPEN' && !item.auth?.includes('OPEN')) return false;
+  const go = (id) => { if (id === 'flasher') setFlasherSeen(true); setActiveTab(id); };
 
-      if (!searchQuery) return true;
-      const q = searchQuery.toLowerCase();
-      return (
-        (item.ssid && item.ssid.toLowerCase().includes(q)) ||
-        (item.bssid && item.bssid.toLowerCase().includes(q)) ||
-        (item.auth && item.auth.toLowerCase().includes(q))
-      );
-    });
-  }, [capturedTargets, bandFilter, searchQuery]);
+  const status = linkStatus({
+    sample, supported: serialSupported, connected: tkConnected, connecting: tkConnecting, busy: tkBusy,
+    lost: linkLost, error: tkStatus.tone === 'bad'
+  });
+  const hello = (k) => (connected && info ? helloField(info, k) : '');
+  const device = [
+    ['Board', hello('model')],
+    ['Firmware', hello('fw')],
+    ['Protocol', hello('proto') ? 'WT v' + hello('proto') : ''],
+    ['GPS', stat ? (stat.gpsFix ? 'fix' : 'searching') : ''],
+    ['SD card', stat ? (stat.sdOk ? 'ready' : 'missing') : ''],
+    ['Current log', stat?.logFile ? stat.logFile.split('/').pop() : '']
+  ];
+  const done = { flasher: connected, config: hasConfig, sd: sessions.length > 0 };
+  const headerPrimary = activeTab !== 'flasher';
 
-  const statusTone = tkStatus.tone === 'ok' ? 'text-emerald-300' : tkStatus.tone === 'bad' ? 'text-rose-300' : 'text-slate-400';
+  const actions = (
+    <Toolbar>
+      {sample ? (
+        <ToolbarButton icon={FlaskConical} label="Exit sample" variant="primary" onClick={toggleSample} />
+      ) : (
+        <>
+          <ToolbarButton
+            icon={Usb}
+            variant={tkConnected ? 'danger' : headerPrimary ? 'primary' : 'ghost'}
+            label={!serialSupported ? 'USB not supported' : tkConnected ? 'Disconnect' : tkConnecting ? 'Connecting…' : 'Connect over USB'}
+            disabled={!serialSupported || tkConnecting}
+            onClick={handleConnect}
+          />
+          <ToolbarButton icon={FlaskConical} label="Sample device" onClick={toggleSample} disabled={tkConnected || tkConnecting}
+            title={tkConnected ? 'Disconnect the board first' : 'Explore the suite with made-up data, no hardware'} />
+        </>
+      )}
+    </Toolbar>
+  );
+
+  const footer = (
+    <>
+      <span className={`flex min-w-0 items-center gap-2 ${tkStatus.tone === 'ok' ? 'text-emerald-300' : tkStatus.tone === 'bad' ? 'text-rose-300' : 'text-slate-300'}`}>
+        {(tkBusy || tkConnecting) && <RefreshCw className="h-3.5 w-3.5 animate-spin text-orange-300" />}
+        <span className="break-all">{tkStatus.text}</span>
+      </span>
+      {!serialSupported && <span className="text-rose-300">WebSerial needs Chrome or Edge on desktop.</span>}
+      <a href="https://github.com/olosnoks/warhog" target="_blank" rel="noreferrer" className="ml-auto inline-flex items-center gap-1 text-slate-300 hover:text-orange-300">
+        <ExternalLink className="h-3.5 w-3.5" />GitHub: olosnoks/warhog
+      </a>
+    </>
+  );
+
+  const tabBtn = (id) => `rounded border px-2.5 py-1 text-xs font-bold ${activeTab === id ? 'border-orange-500/60 bg-orange-500/20 text-orange-200' : 'border-slate-800 text-slate-300 hover:text-slate-50'}`;
+  const linkBtn = 'inline-flex items-center gap-1 text-xs text-slate-300 hover:text-slate-50 disabled:opacity-40';
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto p-2 @sm:p-4 text-slate-200">
-      {/* Header Banner */}
-      <div className="bg-[#10131a] border border-amber-500/30 rounded-xl p-4 @sm:p-5 shadow-2xl relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-80 h-40 bg-gradient-to-bl from-amber-500/10 to-transparent pointer-events-none" />
-        <div className="flex flex-col @md:flex-row items-start @md:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2.5">
-              <span className="text-2xl">🐗</span>
-              <h1 className="text-xl @sm:text-2xl font-black tracking-wider text-slate-100 uppercase">
-                WARHOG &amp; PIGLET TOOLSUITE
-              </h1>
-              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                WT Protocol v1
-              </span>
-            </div>
-            <p className="text-xs @sm:text-sm text-slate-400 max-w-2xl">
-              The Piglet Toolkit from the WarHog web flasher: connect your <strong className="text-amber-400">Piglet</strong> over USB to browse its SD card, view WiGLE logs, and edit <code className="text-cyan-300">wardriver.cfg</code> through the firmware&apos;s <code className="text-amber-300">SerialTool</code> WT protocol.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <a
-              href="https://github.com/olosnoks/warhog"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-amber-500/50 text-xs font-semibold text-slate-300 hover:text-amber-300 transition"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>GitHub: olosnoks/warhog</span>
-            </a>
-          </div>
-        </div>
-
-        {/* Tab Navigation */}
-        <div className="flex flex-wrap items-center gap-2 mt-5 pt-4 border-t border-slate-800">
-          <button
-            type="button"
-            onClick={() => setActiveTab('sd')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-              activeTab === 'sd'
-                ? 'bg-amber-500 text-slate-950 shadow-md'
-                : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
-            }`}
-          >
-            <Cable className="w-3.5 h-3.5" />
-            <span>SD Card File Explorer (USB)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('config')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-              activeTab === 'config'
-                ? 'bg-amber-500 text-slate-950 shadow-md'
-                : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>wardriver.cfg Editor</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('live')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-              activeTab === 'live'
-                ? 'bg-amber-500 text-slate-950 shadow-md'
-                : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
-            }`}
-          >
-            <Monitor className="w-3.5 h-3.5" />
-            <span>Live Console ({tkConnected ? 'Live' : 'Closed'})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('flasher')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-              activeTab === 'flasher'
-                ? 'bg-amber-500 text-slate-950 shadow-md'
-                : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
-            }`}
-          >
-            <Flame className="w-3.5 h-3.5" />
-            <span>Web Flasher</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('pinouts')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-              activeTab === 'pinouts'
-                ? 'bg-amber-500 text-slate-950 shadow-md'
-                : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
-            }`}
-          >
-            <Cpu className="w-3.5 h-3.5" />
-            <span>Hardware Pinouts</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Piglet Toolkit connection bar (shared by the SD, config and console tabs) */}
-      {(activeTab === 'sd' || activeTab === 'config' || activeTab === 'live') && (
-        <div className="bg-[#12151c] border border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={handleConnect}
-            disabled={!serialSupported || tkConnecting}
-            className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-bold text-xs transition shadow-md disabled:opacity-50 ${
-              tkConnected ? 'bg-rose-600/80 hover:bg-rose-600 text-white' : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-            }`}
-          >
-            <Usb className="w-4 h-4" />
-            <span>{!serialSupported ? 'USB not supported' : tkConnected ? 'Disconnect' : tkConnecting ? 'Connecting…' : 'Connect over USB'}</span>
-          </button>
-          <span className={`text-xs font-mono flex items-center gap-2 ${statusTone}`}>
-            {(tkBusy || tkConnecting) && <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-400" />}
-            {tkStatus.text}
-          </span>
-          {!serialSupported && (
-            <span className="text-xs text-rose-300">WebSerial needs Chrome or Edge on desktop.</span>
-          )}
-          {!tkConnected && serialSupported && (
-            <span className="text-[11px] text-slate-500 ml-auto">
-              Plug the Piglet in with the same USB cable you flash with. Scanning pauses while the toolkit is connected.
-            </span>
-          )}
-        </div>
+    <ProductShell title="WARHOG & PIGLET TOOLSUITE" subtitle="Companion app for Warhog CYD cores and Piglet nodes" icon={PawPrint}
+      accent="orange" surface="scanline" brand="WARHOG" status={status} actions={actions} footer={footer}>
+      {sample && (
+        <DemoBanner className="shrink-0">
+          Sample device: the board, SD card, logs and telemetry are made up (fictional SSIDs, open-ocean coordinates). Anything that would write to or control a board is off.
+        </DemoBanner>
       )}
 
-      {/* TAB 1: SD CARD FILE EXPLORER (Piglet Toolkit over USB) */}
-      <div className={activeTab === 'sd' ? 'space-y-4' : 'hidden'}>
-        {tkConnected ? (
-          <PigletFileBrowser
-            client={client}
-            connected={tkConnected}
-            busy={tkBusy}
-            setBusy={setTkBusy}
-            setStatus={setStatus}
-            log={log}
-            onCsvRows={handleCsvRows}
-          />
-        ) : (
-          <div className="bg-[#12151c] border border-slate-800 rounded-xl py-14 px-4 text-center text-xs text-slate-500 space-y-2">
-            <HardDrive className="w-8 h-8 mx-auto text-slate-600" />
-            <p>Connect the Piglet over USB to browse its SD card.</p>
-            <p className="text-[11px] text-slate-600">
-              Talks to the firmware&apos;s <code>SerialTool.cpp</code> WT protocol, exactly like the Piglet Toolkit in the web flasher.
-              Flash the latest firmware if the Piglet doesn&apos;t answer.
-            </p>
-          </div>
-        )}
-        <div className="bg-[#12151c] border border-slate-800 rounded-xl p-3 space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Toolkit log</span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => copyLog(tkLog, 'toolkit')}
-                disabled={!tkLog}
-                title="Copy the toolkit log to the clipboard"
-                className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-300 disabled:opacity-40 disabled:hover:text-slate-500"
-              >
-                {copied === 'toolkit' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                <span>{copied === 'toolkit' ? 'Copied' : 'Copy'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => saveLog(tkLog, 'warhog-toolkit')}
-                disabled={!tkLog}
-                title="Save the toolkit log to a .log file"
-                className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-300 disabled:opacity-40 disabled:hover:text-slate-500"
-              >
-                <Download className="w-3 h-3" />
-                <span>Save</span>
-              </button>
-              <button type="button" onClick={() => setTkLog('')} className="text-[11px] text-slate-500 hover:text-slate-300">Clear</button>
+      {/* Device card */}
+      <div data-testid="piglet-device-card" className="shrink-0 rounded-lg border border-slate-800 bg-slate-950/80">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-3 py-2">
+          <div className="flex items-center gap-2">
+            <Cpu className={`h-8 w-8 ${connected ? 'text-orange-300' : 'text-slate-600'}`} />
+            <div>
+              <div className="text-sm font-bold text-slate-50">{sample ? 'Sample Core' : tkConnected ? 'Warhog / Piglet' : 'No board linked'}</div>
+              <div className="text-xs text-slate-400">{sample ? 'sample data' : tkConnected ? 'linked over USB' : 'plug in the USB data cable'}</div>
             </div>
           </div>
-          <pre ref={tkLogRef} className="h-28 overflow-y-auto bg-slate-950 border border-slate-800 rounded p-2 text-[11px] font-mono text-slate-400 whitespace-pre-wrap">{tkLog}</pre>
+          {device.map(([label, value]) => (
+            <div key={label} className="min-w-0">
+              <div className="text-xs uppercase tracking-wider text-slate-400">{label}</div>
+              <div className={`break-all text-sm font-bold ${value ? 'text-slate-50' : 'text-slate-600'}`}>{value || '--'}</div>
+            </div>
+          ))}
+          {connected && (
+            <button type="button" className={`${linkBtn} ml-auto`} onClick={refreshStat} disabled={tkBusy}>
+              <RefreshCw className="h-3.5 w-3.5" />Read status
+            </button>
+          )}
         </div>
       </div>
 
-      {/* TAB 2: WARDRIVER.CFG EDITOR */}
-      <div className={activeTab === 'config' ? '' : 'hidden'}>
+      {/* Setup rail: Flash -> Configure -> Collect */}
+      <nav aria-label="Setup steps" className="flex shrink-0 flex-col gap-2 @md:flex-row @md:items-stretch">
+        <ol className="grid flex-1 grid-cols-1 gap-1 @sm:grid-cols-3">
+          {STEPS.map((s) => (
+            <li key={s.id} className="min-w-0">
+              <button type="button" aria-current={activeTab === s.id ? 'step' : undefined} onClick={() => go(s.id)}
+                className={`flex h-full w-full items-center gap-2 border-b-2 px-2 py-1.5 text-left ${activeTab === s.id ? 'border-orange-400 bg-orange-500/10' : 'border-slate-800 hover:bg-slate-900'}`}>
+                <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-sm font-bold ${activeTab === s.id ? 'border-orange-400 bg-orange-400 text-slate-950' : done[s.id] ? 'border-emerald-400 text-emerald-300' : 'border-slate-600 text-slate-300'}`}>
+                  {done[s.id] && activeTab !== s.id ? <Check className="h-4 w-4" /> : s.n}
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-bold uppercase tracking-wider text-slate-50">{s.step}</span>
+                  <span className="block text-xs text-slate-400">{s.label}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ol>
+        <div className="flex flex-wrap items-center gap-1">
+          <button type="button" className={tabBtn('live')} onClick={() => go('live')}>Live Console ({sample ? 'Sample' : tkConnected ? 'Live' : 'Closed'})</button>
+          <button type="button" className={tabBtn('pinouts')} onClick={() => go('pinouts')}>Hardware Pinouts</button>
+        </div>
+      </nav>
+
+      {/* STEP 3: collect */}
+      <div className={activeTab === 'sd' ? 'flex shrink-0 flex-col gap-4' : 'hidden'}>
+        <div className="grid grid-cols-1 gap-3 @lg:grid-cols-[minmax(0,25rem)_minmax(0,1fr)] @lg:items-start">
+          {connected ? (
+            <PigletFileBrowser
+              key={mode}
+              client={client}
+              connected={connected}
+              busy={tkBusy}
+              setBusy={setTkBusy}
+              setStatus={setStatus}
+              log={log}
+              onOpenLog={openLog}
+              readOnlyReason={readOnlyReason}
+            />
+          ) : (
+            <div className="flex min-w-0 flex-col">
+              <EmptyState icon={HardDrive} title="No SD card"
+                body={<>Connect the Piglet over USB to browse its SD card. Use the USB data cable you flash with; scanning pauses while the toolkit is connected. No board? Open log files on the right, or try the sample device.</>} />
+            </div>
+          )}
+          <PigletSessionView
+            key={mode}
+            sample={sample}
+            sessions={sessions}
+            selectedId={selected}
+            onSelect={(id) => patch(mode, () => ({ selected: id }))}
+            onOpen={openLog}
+            onClear={() => patch(mode, () => ({ sessions: [], selected: 'all' }))}
+          />
+        </div>
+      </div>
+
+      {/* STEP 2: configure */}
+      <div className={activeTab === 'config' ? 'shrink-0' : 'hidden'}>
         <PigletConfigEditor
+          key={mode}
           client={client}
-          connected={tkConnected}
+          connected={connected}
           busy={tkBusy}
           setBusy={setTkBusy}
           setStatus={setStatus}
           log={log}
+          readOnlyReason={readOnlyReason}
+          onConfigText={() => setHasConfig(true)}
+          knownKeys={KNOWN_KEYS}
+          templates={TEMPLATES}
+          makeTemplate={makeTemplate}
         />
       </div>
 
-      {/* TAB: LIVE CONSOLE — screen mirror, Core monitor and serial console together */}
+      {/* Live console: screen mirror, Core monitor and serial console together */}
       {activeTab === 'live' && (
-        <div className="space-y-4">
-          {/* Screen mirror + Core monitor, side by side on wide windows */}
-          <div className="grid grid-cols-1 @lg:grid-cols-[minmax(0,620px)_1fr] gap-4 items-start">
-            <PigletScreenMirror client={client} connected={tkConnected} log={log} />
-            <div className="bg-[#12151c] border border-slate-800 rounded-xl p-4 @sm:p-5">
-              <div className="flex items-center gap-2 pb-3 mb-3 border-b border-slate-800">
-                <Gauge className="w-4 h-4 text-amber-400" />
-                <h2 className="font-bold text-slate-100 text-sm">WarHog Core Monitor</h2>
-                <span className="text-[11px] text-slate-500 hidden @md:inline">live dashboard from the Core&apos;s debug telemetry</span>
-              </div>
-              <PigletMonitor client={client} connected={tkConnected} info={tkInfo} />
+        <div className="flex shrink-0 flex-col gap-3">
+          <div className="grid grid-cols-1 items-start gap-3 @lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+            <PigletScreenMirror key={mode} client={client} connected={connected} log={log} readOnlyReason={readOnlyReason} />
+            <div className="min-w-0 space-y-2">
+              <h3 className="border-b border-slate-800 pb-1 text-xs font-bold uppercase tracking-wider text-slate-100">WarHog Core Monitor</h3>
+              <PigletMonitor key={mode} client={client} connected={connected} info={info} readOnlyReason={readOnlyReason} />
             </div>
           </div>
 
-          {/* Serial console, full width beneath */}
-          <div className="bg-[#12151c] border border-slate-800 rounded-xl p-4 @sm:p-5 space-y-4">
-            <div className="flex flex-col @sm:flex-row items-start @sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <Terminal className="w-4 h-4 text-emerald-400" />
-                  <h2 className="font-bold text-slate-100 text-sm">Serial Console</h2>
-                  {tkInfo && (
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                      {tkInfo}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-slate-400">
-                  Firmware debug output from the toolkit&apos;s USB session. Lines you send go straight to the Piglet; WT replies that no file operation is waiting for show up here.
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => copyLog(serialLogs.join('\n'), 'serial')}
-                  disabled={serialLogs.length === 0}
-                  title="Copy the console to the clipboard"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-xs text-slate-400 hover:text-slate-200 border border-slate-800 disabled:opacity-40 disabled:hover:bg-slate-900 disabled:hover:text-slate-400"
-                >
-                  {copied === 'serial' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied === 'serial' ? 'Copied' : 'Copy'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => saveLog(serialLogs.join('\n'), 'warhog-serial')}
-                  disabled={serialLogs.length === 0}
-                  title="Save the console to a .log file"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-xs text-slate-400 hover:text-slate-200 border border-slate-800 disabled:opacity-40 disabled:hover:bg-slate-900 disabled:hover:text-slate-400"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Save</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSerialLogs([])}
-                  className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-xs text-slate-400 hover:text-slate-200 border border-slate-800"
-                >
-                  Clear Logs
-                </button>
-              </div>
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-3 border-b border-slate-800 pb-1">
+              <h3 className="mr-auto flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-100"><Terminal className="h-4 w-4 text-emerald-300" />Serial Console</h3>
+              <button type="button" className={linkBtn} disabled={!serialLogs.length} onClick={() => copyLog(serialLogs.join('\n'), 'serial')} title="Copy the console to the clipboard">
+                {copied === 'serial' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}{copied === 'serial' ? 'Copied' : 'Copy'}
+              </button>
+              <button type="button" className={linkBtn} disabled={!serialLogs.length} onClick={() => saveLog(serialLogs.join('\n'), 'warhog-serial')} title="Save the console to a .log file">
+                <Download className="h-3.5 w-3.5" />Save
+              </button>
+              <button type="button" className={linkBtn} onClick={() => patch(mode, () => ({ serial: [] }))}>Clear Logs</button>
             </div>
-
-            <div
-              ref={logContainerRef}
-              className="w-full h-72 bg-slate-950 border border-slate-800 rounded-lg p-3 overflow-y-auto font-mono text-[11px] leading-relaxed text-slate-300 space-y-0.5"
-            >
+            <div ref={logContainerRef} className="h-56 w-full overflow-y-auto rounded-lg border border-slate-800 bg-slate-950 p-2 text-xs leading-relaxed text-slate-200">
               {serialLogs.length === 0 ? (
-                <div className="py-12 text-center text-slate-600">
-                  {tkConnected ? 'Waiting for firmware output…' : 'Connect over USB to see the Piglet’s serial output.'}
-                </div>
-              ) : (
-                serialLogs.map((l, i) => (
-                  <div key={i} className="break-all whitespace-pre-wrap">
-                    {l}
-                  </div>
-                ))
-              )}
+                <div className="py-10 text-center text-slate-400">{connected ? 'Waiting for firmware output…' : 'Connect over USB to see the Piglet’s serial output.'}</div>
+              ) : serialLogs.map((l, i) => <div key={i} className="whitespace-pre-wrap break-all">{l}</div>)}
             </div>
-
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
                 const line = serialInput.trim();
                 if (!line || !tkConnected) return;
                 try {
-                  await client.writeLine(line);
-                  setSerialLogs((prev) => [...prev, `> ${line}`]);
+                  await realClient.writeLine(line);
+                  addSerial('real', `> ${line}`);
                   setSerialInput('');
                 } catch (err) {
-                  setSerialLogs((prev) => [...prev, `[ERROR] ${err.message}`]);
+                  addSerial('real', `[ERROR] ${err.message}`);
                 }
               }}
               className="flex items-center gap-2"
             >
-              <input
-                type="text"
-                value={serialInput}
-                onChange={(e) => setSerialInput(e.target.value)}
-                placeholder={tkBusy ? 'Waiting for the current file operation…' : 'Send a line to the Piglet (e.g. WT HELLO)'}
+              <input type="text" value={serialInput} onChange={(e) => setSerialInput(e.target.value)} aria-label="Line to send"
+                placeholder={sample ? SAMPLE_REASON : tkBusy ? 'Waiting for the current file operation…' : 'Send a line to the Piglet (e.g. WT HELLO)'}
                 disabled={!tkConnected || tkBusy}
-                className="flex-1 bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-amber-500/50 disabled:opacity-50"
-              />
-              <button
-                type="submit"
-                disabled={!tkConnected || tkBusy || !serialInput.trim()}
-                className="px-4 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs transition"
-              >
+                className="min-w-0 flex-1 rounded border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-orange-500/50 disabled:opacity-50" />
+              <button type="submit" disabled={!tkConnected || tkBusy || !serialInput.trim()}
+                className="rounded border border-slate-700 px-4 py-1.5 text-xs font-bold text-slate-100 hover:bg-slate-800 disabled:opacity-40">
                 Send
               </button>
             </form>
@@ -870,199 +772,82 @@ export default function WarhogPigletWorkbench({ initialTab = 'sd' }) {
         </div>
       )}
 
-      {/* TAB 5: WEB FLASHER */}
-      {activeTab === 'flasher' && (
-        <div className="bg-[#12151c] border border-slate-800 rounded-xl p-4 @sm:p-5 space-y-5">
-          <div className="flex flex-col @sm:flex-row items-start @sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <Flame className="w-4 h-4 text-amber-400" />
-                <h2 className="font-bold text-slate-100 text-sm">WarHog Web Flasher</h2>
-              </div>
-              <p className="text-xs text-slate-400">
-                Firmware is flashed from the hosted WarHog web flasher (ESP Web Tools, plus a patched esptool-js for ESP32-C5 over native USB).
-              </p>
+      {/* STEP 1: flash */}
+      {flasherSeen && (
+        <div className={activeTab === 'flasher' ? 'flex shrink-0 flex-col gap-3' : 'hidden'}>
+          <div data-testid="piglet-update-panel" className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/80 p-3">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-100">Firmware update</h3>
+              <span className="text-xs text-slate-300">Installed: <b className="text-slate-50">{hello('fw') ? `${hello('fw')} on ${hello('model') || 'unknown board'}` : 'connect the board to read it'}</b></span>
+              <a href={FLASHER_URL} target="_blank" rel="noreferrer" className="ml-auto inline-flex items-center gap-1.5 rounded border border-slate-700 px-2.5 py-1 text-xs font-bold text-slate-200 hover:bg-slate-800">
+                <ExternalLink className="h-3.5 w-3.5" />Open the web flasher
+              </a>
             </div>
-            <a
-              href={FLASHER_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Open the web flasher</span>
-            </a>
+            <p className="text-xs text-slate-400">
+              Pick your board below and press Install. Images come from the hosted WarHog web flasher.
+              {tkConnected && <span className="text-amber-200"> Disconnect the toolkit first: only one connection can use the port.</span>}
+              {sample && <span className="text-amber-200"> Install is off in sample mode.</span>}
+            </p>
+            {flash ? (
+              <div className="space-y-1"><div className="text-xs font-bold text-orange-300">{flash.label.replace(/^[^\w]+\s*/, '')}</div><FlashProgress st={flash.st} /></div>
+            ) : (
+              <p className="text-xs text-slate-300">No install has run in this window.</p>
+            )}
           </div>
 
-          <WarhogBoardCarousel presets={HARDWARE_PRESETS} flasherUrl={FLASHER_URL} />
+          <WarhogBoardCarousel presets={HARDWARE_PRESETS} flasherUrl={FLASHER_URL} blockedReason={readOnlyReason} onFlash={setFlash} />
 
-          <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-xl space-y-2">
-            <h3 className="font-bold text-xs text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-              <Terminal className="w-3.5 h-3.5 text-cyan-400" />
-              <span>PlatformIO CLI Flashing (Direct Toolchain)</span>
-            </h3>
-            <p className="text-xs text-slate-400">
-              Each hardware project in the repository contains its own pinned PlatformIO configuration:
-            </p>
-            <div className="p-2.5 bg-slate-900 border border-slate-800 rounded font-mono text-xs text-cyan-300 space-y-1">
+          <details className="rounded-lg border border-slate-800 bg-slate-950/80 p-3">
+            <summary className="cursor-pointer text-xs font-bold uppercase tracking-wider text-slate-100">PlatformIO CLI Flashing (Direct Toolchain)</summary>
+            <p className="mt-1 text-xs text-slate-400">Each hardware project in the repository contains its own pinned PlatformIO configuration:</p>
+            <div className="mt-2 space-y-1 rounded border border-slate-800 bg-slate-900 p-2.5 text-xs text-slate-300">
               <div># Flash Freenove S3 CYD (2.8" Capacitive Touch):</div>
-              <div className="text-slate-100 font-bold">cd WarHog_Freenove_S3_CYD_HAM_UI4 &amp;&amp; pio run -e freenove-s3-cyd-ham-ui4 -t upload</div>
+              <div className="font-bold text-slate-100">cd WarHog_Freenove_S3_CYD_HAM_UI4 &amp;&amp; pio run -e freenove-s3-cyd-ham-ui4 -t upload</div>
               <div className="pt-1"># Flash XIAO C5 Core:</div>
-              <div className="text-slate-100 font-bold">cd warhog_fork &amp;&amp; pio run -t upload</div>
+              <div className="font-bold text-slate-100">cd warhog_fork &amp;&amp; pio run -t upload</div>
               <div className="pt-1"># Flash WarHogNode C3 (0.42" OLED):</div>
-              <div className="text-slate-100 font-bold">cd c3_node &amp;&amp; pio run -t upload</div>
+              <div className="font-bold text-slate-100">cd c3_node &amp;&amp; pio run -t upload</div>
             </div>
-          </div>
+          </details>
         </div>
       )}
 
-      {/* TAB 6: HARDWARE PINOUTS */}
       {activeTab === 'pinouts' && (
-        <div className="bg-[#12151c] border border-slate-800 rounded-xl p-4 @sm:p-5 space-y-4">
-          <div className="space-y-1 pb-3 border-b border-slate-800">
-            <div className="flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-emerald-400" />
-              <h2 className="font-bold text-slate-100 text-sm">Official WarHog Hardware Pinouts</h2>
-            </div>
-            <p className="text-xs text-slate-400">
-              Accurate pin assignments verified from <code className="text-amber-300">PinMapDefs.h</code> and <code className="text-cyan-300">BoardPins.h</code> in the WarHog repository.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 @md:grid-cols-2 @lg:grid-cols-3 gap-3">
-            {HARDWARE_PINOUTS.map((h, i) => (
-              <div key={i} className="p-3.5 bg-slate-950 border border-slate-800 rounded-xl space-y-2">
-                <div className="font-bold text-xs text-amber-300">{h.board}</div>
-                <div className="text-xs space-y-1 text-slate-300">
-                  <div>
-                    <span className="text-slate-500 font-semibold">GPS: </span>
-                    <span className="font-mono text-cyan-300">{h.gps}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 font-semibold">Storage: </span>
-                    <span className="font-mono text-emerald-300">{h.storage}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 font-semibold">Display: </span>
-                    <span className="font-mono text-pink-300">{h.display}</span>
-                  </div>
-                </div>
-                <div className="text-[11px] text-slate-400 pt-1 border-t border-slate-900">
-                  {h.notes}
-                </div>
-              </div>
-            ))}
+        <div className="shrink-0 space-y-2">
+          <p className="text-xs text-slate-300">
+            Official WarHog hardware pinouts, from <code className="text-orange-300">PinMapDefs.h</code> and <code className="text-orange-300">BoardPins.h</code> in the WarHog repository.
+          </p>
+          <div className="rounded-lg border border-slate-800 bg-slate-950/70">
+            <DataTable rowKey="board" rows={HARDWARE_PINOUTS} columns={[
+              { key: 'board', label: 'Board', render: (h) => <b className="text-orange-300">{h.board}</b> },
+              { key: 'gps', label: 'GPS' },
+              { key: 'storage', label: 'Storage' },
+              { key: 'display', label: 'Display' },
+              { key: 'notes', label: 'Notes' }
+            ]} />
           </div>
         </div>
       )}
 
-      {/* Captured Targets Table (Always Available) */}
-      <div className="bg-[#12151c] border border-slate-800 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Wifi className="w-4 h-4 text-amber-400" />
-            <h3 className="font-bold text-slate-100 text-sm">
-              Captured Targets ({filteredTargets.length})
-            </h3>
-            <div className="flex items-center gap-1 ml-2">
-              {['ALL', '2.4GHz', '5GHz', 'BLE', 'OPEN'].map(b => (
-                <button
-                  key={b}
-                  type="button"
-                  onClick={() => setBandFilter(b)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-bold border transition ${
-                    bandFilter === b
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
-                  }`}
-                >
-                  {b}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
-              <input
-                type="text"
-                placeholder="Filter SSID, BSSID, Auth..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1 text-xs text-slate-200 outline-none w-52 focus:border-amber-500/50"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setCapturedTargets([])}
-              className="p-1.5 rounded-lg bg-slate-950 text-slate-400 hover:text-rose-400 border border-slate-800"
-              title="Clear targets"
-            >
-              <Trash2 className="w-4 h-4" />
+      {/* Toolkit log drawer */}
+      {(activeTab === 'sd' || activeTab === 'config' || activeTab === 'live') && (
+        <div className="mt-auto shrink-0 border-t border-slate-800 pt-1.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" aria-expanded={logOpen} onClick={() => setLogOpen((v) => !v)} className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-slate-200">
+              {logOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}<Cable className="h-3.5 w-3.5" />Toolkit log
             </button>
+            <span className="min-w-0 flex-1 truncate text-xs text-slate-400">{logOpen ? '' : tkLog.trim().split('\n').pop()}</span>
+            <button type="button" className={linkBtn} onClick={() => copyLog(tkLog, 'toolkit')} disabled={!tkLog} title="Copy the toolkit log to the clipboard">
+              {copied === 'toolkit' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}{copied === 'toolkit' ? 'Copied' : 'Copy'}
+            </button>
+            <button type="button" className={linkBtn} onClick={() => saveLog(tkLog, 'warhog-toolkit')} disabled={!tkLog} title="Save the toolkit log to a .log file">
+              <Download className="h-3.5 w-3.5" />Save
+            </button>
+            <button type="button" className={linkBtn} onClick={() => patch(mode, () => ({ log: '' }))}>Clear</button>
           </div>
+          {logOpen && <pre ref={tkLogRef} className="mt-1 h-28 overflow-y-auto whitespace-pre-wrap rounded border border-slate-800 bg-slate-950 p-2 text-xs text-slate-300">{tkLog}</pre>}
         </div>
-
-        <div className="max-h-72 overflow-y-auto border border-slate-800 rounded-lg">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-900/90 text-slate-400 uppercase text-[10px] sticky top-0">
-              <tr>
-                <th className="py-2 px-3">Signal</th>
-                <th className="py-2 px-3">SSID / Name</th>
-                <th className="py-2 px-3">BSSID / MAC</th>
-                <th className="py-2 px-3">Band / CH</th>
-                <th className="py-2 px-3">Auth</th>
-                <th className="py-2 px-3">GPS Fix</th>
-                <th className="py-2 px-3 text-right">Time</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70">
-              {filteredTargets.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-500">
-                    No targets loaded. Connect the Piglet over USB and open a <code className="text-cyan-300">.csv</code> log in the SD Card File Explorer.
-                  </td>
-                </tr>
-              ) : (
-                filteredTargets.map((item, idx) => (
-                  <tr key={`${item.bssid || idx}-${idx}`} className="hover:bg-slate-800/40 transition">
-                    <td className="py-2 px-3 font-mono font-bold text-amber-400">
-                      {item.rssi ? `${item.rssi} dBm` : '--'}
-                    </td>
-                    <td className="py-2 px-3 font-bold text-slate-200 truncate max-w-xs">
-                      {item.ssid || '<Hidden SSID>'}
-                    </td>
-                    <td className="py-2 px-3 font-mono text-[11px] text-slate-400">
-                      {item.bssid}
-                    </td>
-                    <td className="py-2 px-3">
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300">
-                        {item.channel ? `CH ${item.channel}` : item.band || '2.4G'}
-                      </span>
-                    </td>
-                    <td className="py-2 px-3">
-                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                        item.auth?.includes('OPEN')
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                          : 'bg-slate-800 text-slate-300'
-                      }`}>
-                        {item.auth || 'WPA2'}
-                      </span>
-                    </td>
-                    <td className="py-2 px-3 font-mono text-[11px] text-emerald-400">
-                      {item.lat && item.lon ? `${Number(item.lat).toFixed(4)}, ${Number(item.lon).toFixed(4)}` : 'None'}
-                    </td>
-                    <td className="py-2 px-3 text-right text-slate-500 text-[11px]">
-                      {item.time || item.firstSeen || '--'}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+      )}
+    </ProductShell>
   );
 }

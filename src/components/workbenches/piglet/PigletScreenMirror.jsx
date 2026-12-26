@@ -22,7 +22,7 @@ function saveCanvasPng(canvas) {
   }, 'image/png');
 }
 
-export default function PigletScreenMirror({ client, connected, log }) {
+export default function PigletScreenMirror({ client, connected, log, readOnlyReason = '' }) {
   const canvasRef = useRef(null);
   const ctxRef = useRef(null);
   const decoderRef = useRef(null);
@@ -64,6 +64,14 @@ export default function PigletScreenMirror({ client, connected, log }) {
 
   // Route frame lines from the client into the decoder while mounted.
   useEffect(() => client.onFrameLine((line) => decoderRef.current.feed(line)), [client]);
+
+  // Leaving the console stops the stream instead of leaving it to time out.
+  useEffect(() => () => {
+    clearTimeout(keepTimerRef.current);
+    if (!wantRef.current) return;
+    wantRef.current = false;
+    if (client.connected) client.screenOff().catch(() => {});
+  }, [client]);
 
   const scheduleKeepalive = useCallback(() => {
     clearTimeout(keepTimerRef.current);
@@ -141,28 +149,30 @@ export default function PigletScreenMirror({ client, connected, log }) {
     sendTouch('UP');
   };
 
-  const statusText = unsupported
+  const blocked = !connected || unsupported || !!readOnlyReason;
+  const statusText = readOnlyReason ? readOnlyReason
+    : unsupported
     ? 'This firmware has no screen mirror: flash the latest CYD / W550 build.'
     : !connected ? 'Connect over USB first.'
       : !on ? (dims.w ? 'Screen disconnected.' : 'Start the mirror to view and control the device screen.')
         : `${dims.w}×${dims.h} · ${stats.fps.toFixed(1)} fps · ${stats.kbps.toFixed(0)} KB/s`;
 
   return (
-    <div className="bg-[#12151c] border border-slate-800 rounded-xl p-4 @sm:p-5 space-y-4" data-pane="screen">
+    <div className="bg-cyber-card border border-slate-800 rounded-xl p-4 @sm:p-5 space-y-4" data-pane="screen">
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
         <div className="flex items-center gap-2">
-          <Monitor className="w-4 h-4 text-purple-400" />
+          <Monitor className="w-4 h-4 text-violet-300" />
           <h2 className="font-bold text-slate-100 text-sm">Screen Mirror &amp; Remote Touch</h2>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="text-[11px] text-slate-400 flex items-center gap-1">FPS
-            <select value={fpsSetting} onChange={(e) => setFpsSetting(parseInt(e.target.value, 10))} disabled={!connected || unsupported}
+          <label className="text-xs text-slate-400 flex items-center gap-1">FPS
+            <select value={fpsSetting} onChange={(e) => setFpsSetting(parseInt(e.target.value, 10))} disabled={blocked}
               className="bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-slate-200 disabled:opacity-40">
               {FPS_OPTIONS.map((f) => <option key={f} value={f}>{f}</option>)}
             </select>
           </label>
-          <button type="button" onClick={() => (on ? stopMirror() : startMirror())} disabled={!connected || unsupported}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition disabled:opacity-40 ${on ? 'bg-rose-600/80 hover:bg-rose-600 text-white' : 'bg-purple-600 hover:bg-purple-500 text-white'}`}>
+          <button type="button" onClick={() => (on ? stopMirror() : startMirror())} disabled={blocked}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition disabled:opacity-40 ${on ? 'bg-rose-600/80 hover:bg-rose-600 text-white' : 'border border-violet-500/50 bg-violet-500/15 text-violet-200 hover:bg-violet-500/30'}`}>
             {on ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
             {on ? 'Stop' : 'Start mirror'}
           </button>
@@ -178,7 +188,7 @@ export default function PigletScreenMirror({ client, connected, log }) {
       </div>
 
       <div className="flex justify-center">
-        <div className="relative bg-black rounded-lg overflow-hidden border border-slate-800 w-full" style={{ maxWidth: dims.w ? Math.min(dims.w * 3, 560) + 'px' : '420px' }}>
+        <div className="relative bg-black rounded-lg overflow-hidden border border-slate-800 w-full" style={{ maxWidth: dims.w ? Math.min(dims.w * 3, 560) + 'px' : '260px' }}>
           <canvas
             ref={canvasRef} width={dims.w || 240} height={dims.h || 320}
             className="block w-full h-auto select-none touch-none"
@@ -186,15 +196,15 @@ export default function PigletScreenMirror({ client, connected, log }) {
             onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
           />
           {!dims.w && (
-            <div className="absolute inset-0 flex items-center justify-center text-[11px] text-slate-600 pointer-events-none px-4 text-center">
+            <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-400 pointer-events-none px-4 text-center">
               {connected ? 'Start the mirror to see the device screen.' : 'Connect over USB first.'}
             </div>
           )}
         </div>
       </div>
 
-      <p className="text-[11px] text-slate-400 text-center">{statusText}</p>
-      {on && <p className="text-[10px] text-slate-600 text-center">Click or drag the screen to navigate the device.</p>}
+      <p className="text-xs text-slate-400 text-center">{statusText}</p>
+      {on && <p className="text-xs text-slate-400 text-center">Click or drag the screen to navigate the device.</p>}
     </div>
   );
 }
