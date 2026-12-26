@@ -1,0 +1,6 @@
+{"format":"skons-console-macros","version":1,"macros":[
+{"name":"help","text":"help","ending":"\r\n"},
+{"name":"sensors","text":"sensors","ending":"\r\n"},
+{"name":"reboot","text":"reboot","ending":"\r\n"},
+{"name":"AT ping","text":"AT","ending":"\r\n"}
+]}
