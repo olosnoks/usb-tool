@@ -24,7 +24,7 @@
 
 
 export const USBTMC_CLASS = { classCode: 0xfe, subclassCode: 0x03 }; // Application / Test & Measurement
-export const MSGID = { DEV_DEP_MSG_OUT: 1, REQUEST_DEV_DEP_MSG_IN: 2, DEV_DEP_MSG_IN: 2 };
+export const MSGID = { DEV_DEP_MSG_OUT: 1, REQUEST_DEV_DEP_MSG_IN: 2, DEV_DEP_MSG_IN: 2, TRIGGER: 128 };
 
 /** Class-specific control request codes (USBTMC 1.0 table 15, USB488 table 9). */
 export const TMC_REQUEST = {
@@ -94,6 +94,15 @@ export function buildRequestIn(bTag, maxLen, termChar = null) {
   dv.setUint32(4, maxLen, true);       // TransferSize (max we will accept)
   buf[8] = termChar != null ? 0x02 : 0x00; // bmTransferAttributes: TermChar used
   buf[9] = termChar != null ? termChar : 0;
+  return buf;
+}
+
+/** Build a USB488 TRIGGER bulk-OUT message (header only, no payload). */
+export function buildTrigger(bTag) {
+  const buf = new Uint8Array(12);
+  buf[0] = MSGID.TRIGGER;
+  buf[1] = bTag;
+  buf[2] = (~bTag) & 0xff;
   return buf;
 }
 
@@ -397,6 +406,15 @@ export class UsbTmcDevice {
     });
   }
 
+  /** USB488 TRIGGER message; only for instruments whose capabilities report trigger support. */
+  trigger({ timeoutMs } = {}) {
+    return this._op('write', timeoutMs, async () => {
+      const tag = this._nextTag();
+      this.lastOutTag = tag;
+      await this.transport.write(buildTrigger(tag));
+    });
+  }
+
   /** Send a query and return its text response (e.g. "*IDN?"). */
   async query(command, opts) {
     await this.write(command, opts);
@@ -501,4 +519,15 @@ export async function requestUsbTmcDevice() {
   if (typeof navigator === 'undefined' || !navigator.usb) throw new UsbTmcError('WebUSB needs Chrome or Edge over HTTPS.');
   const device = await navigator.usb.requestDevice({ filters: USBTMC_USB_FILTERS });
   return new UsbTmcUsbTransport(device);
+}
+
+/**
+ * Call `onLost` when the given USBDevice is unplugged. Returns an unsubscribe
+ * function; does nothing when there is no WebUSB or no device.
+ */
+export function watchUnplug(usb, device, onLost) {
+  if (!usb?.addEventListener || !device) return () => {};
+  const handler = (event) => { if (event.device === device) onLost(); };
+  usb.addEventListener('disconnect', handler);
+  return () => usb.removeEventListener('disconnect', handler);
 }

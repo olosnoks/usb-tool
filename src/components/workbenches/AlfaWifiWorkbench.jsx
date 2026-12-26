@@ -17,15 +17,12 @@ import {
   Table,
   Filter,
   Search,
-  CheckCircle2,
   HardDrive,
   Layers,
   Zap,
-  Users,
   FileCode,
   X,
   Smartphone,
-  ArrowUpDown,
   ChevronDown,
   Clock,
   Lock,
@@ -39,24 +36,22 @@ import {
   MapPin,
   Fingerprint,
   Database,
-  FileText,
   Globe,
   Star,
   Bell,
-  BellOff,
   GitCompare,
   Tag,
   Edit3,
   ArrowRightLeft,
   Upload,
-  Gauge,
   SlidersHorizontal,
   Apple,
   Laptop,
   Monitor,
   HelpCircle,
   Usb,
-  Navigation
+  Navigation,
+  FlaskConical
 } from 'lucide-react';
 import {
   connectAlfaDevice,
@@ -128,7 +123,11 @@ import { mergeFix, createPacketRing, buildSurveyExport, parseSurveyExport, merge
 
 
 import { POPULAR_CHANNELS, ALL_SPECTRUM_CHANNELS, HOP_CHANNELS, PCAP_MAX_CAPACITY, ROWS_PER_PAGE, MAX_TRACKED_NODES, pruneOldestEntries, Sparkline } from './alfa/shared';
-import ApsTab from './alfa/ApsTab';
+import { ProductShell, Toolbar, ToolbarButton, ToolbarSeparator, Readout, EmptyState } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
+import { NetworkTable, HopStrip, ChannelOccupancy, SignalStrip, BeaconElements } from './alfa/AirViews';
+import { alfaLamp, isSameUsbDevice, sortNetworks, matchesFilters, SECURITY_FILTERS, buildNetworkCsv, apDescriptorFields, isDescriptorFrame, transmittedByAp, appendSignal } from '../../utils/alfaView';
+import { createSampleSurvey } from '../../data/samples/alfa-wifiSample';
 import ClientsTab from './alfa/ClientsTab';
 import WatchlistTab from './alfa/WatchlistTab';
 import ProbingTab from './alfa/ProbingTab';
@@ -141,7 +140,20 @@ import HeuristicsTab from './alfa/HeuristicsTab';
 import Layer3Tab from './alfa/Layer3Tab';
 import RulesTab from './alfa/RulesTab';
 
-export default function AlfaWifiWorkbench() {
+const VIEW_TABS = [
+  ['aps', 'Networks', Table], ['clients', 'Clients', Smartphone], ['signalMap', 'Map', MapPin], ['spectrum', 'Spectrum', BarChart2],
+  ['interference', 'Interference', Zap], ['waterfall', 'Waterfall', Activity], ['probing', 'Probing', Radar], ['roaming', 'Roaming', ArrowRightLeft],
+  ['watchlist', 'Watchlist', Star], ['topology', 'Topology', Network], ['anomalies', 'Anomalies', Fingerprint], ['heuristics', 'Heuristics', ShieldAlert],
+  ['frames', 'Live Frames', Radio], ['hex', 'Raw Hex', Terminal], ['cleartext', 'Cleartext', Globe], ['layer3', 'Layer 3', Network], ['rules', 'Rules', Bell]
+];
+
+export default function AlfaWifiWorkbench({ initialSample = false }) {
+  const [sampleData] = useState(() => (initialSample ? createSampleSurvey() : null));
+  const [sample, setSample] = useState(initialSample);
+  const sampleRef = useRef(initialSample);
+  sampleRef.current = sample;
+  const [bandFilter, setBandFilter] = useState('all');
+  const [securityFilter, setSecurityFilter] = useState('all');
   const [device, setDevice] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
   const [isMonitoring, setIsMonitoring] = useState(false);
@@ -181,11 +193,11 @@ export default function AlfaWifiWorkbench() {
   const [chipsetStatus, setChipsetStatus] = useState('Idle / Disconnected');
 
   // Aggregated data
-  const [devices, setDevices] = useState({}); // APs keyed by BSSID
-  const [clients, setClients] = useState({}); // Stations keyed by Client MAC
-  const [frames, setFrames] = useState([]);
-  const [rawHexLogs, setRawHexLogs] = useState([]);
-  const [channelStats, setChannelStats] = useState({}); // Channel -> Packet Count
+  const [devices, setDevices] = useState(() => sampleData?.devices || {}); // APs keyed by BSSID
+  const [clients, setClients] = useState(() => sampleData?.clients || {}); // Stations keyed by Client MAC
+  const [frames, setFrames] = useState(() => sampleData?.frames || []);
+  const [rawHexLogs, setRawHexLogs] = useState(() => sampleData?.hexLog || []);
+  const [channelStats, setChannelStats] = useState(() => sampleData?.channelStats || {}); // Channel -> Packet Count
 
   // WIDS, EAPOL Handshake & Rogue AP state
   const [deauthAlert, setDeauthAlert] = useState(null);
@@ -197,7 +209,10 @@ export default function AlfaWifiWorkbench() {
   const [activeTab, setActiveTab] = useState('aps'); // 'aps' | 'clients' | 'watchlist' | 'probing' | 'spectrum' | 'topology' | 'frames' | 'hex'
   const [searchQuery, setSearchQuery] = useState('');
   const [tablePage, setTablePage] = useState(1);
-  const [selectedItem, setSelectedItem] = useState(null); // Item in detail panel
+  const [selectedItem, setSelectedItem] = useState(() => {
+    const first = sampleData && Object.values(sampleData.devices)[0];
+    return first ? { type: 'ap', data: first } : null;
+  }); // Item in detail panel
   const [statusMessage, setStatusMessage] = useState(null);
   const [statusLevel, setStatusLevel] = useState('info');
 
@@ -206,14 +221,7 @@ export default function AlfaWifiWorkbench() {
   const simAirtimeTrackerRef = useRef(new AirtimeTracker(1000));
 
   // Hardware Endpoint Introspection State
-  const [hardwareStatus, setHardwareStatus] = useState({
-    adapterMac: '00:C0:CA:98:76:54',
-    firmwareVersion: 'v2.4.1 (rtl8812au_fw)',
-    chipsetModel: 'Realtek RTL8812AU (Alfa AWUS036ACH)',
-    temperatureC: null,
-    status: 'Idle / Disconnected',
-    isIntrospected: false
-  });
+  const [hardwareStatus, setHardwareStatus] = useState({ chipsetModel: null, temperatureC: null });
   const [isHardwarePanelOpen, setIsHardwarePanelOpen] = useState(false);
 
   // Dynamic Pre-Worker Telemetry Filtering Pipeline State
@@ -344,7 +352,6 @@ export default function AlfaWifiWorkbench() {
 
   // Throughput Telemetry: Rolling PPS / BPS
   const [bytesPerSec, setBytesPerSec] = useState(0);
-  const [ppsHistory, setPpsHistory] = useState(() => new Array(60).fill(0));
   const [nowTick, setNowTick] = useState(Date.now());
   const byteCountRef = useRef(0);
   const parserWorkerRef = useRef(null);
@@ -536,7 +543,7 @@ export default function AlfaWifiWorkbench() {
   // Helper: SNR Badge Styling (Green >25 dB, Yellow 15-25 dB, Red <15 dB)
   const getSnrBadge = (snr) => {
     if (snr === null || snr === undefined || isNaN(snr)) {
-      return 'bg-slate-800 text-slate-500 border-slate-700';
+      return 'bg-slate-800 text-slate-300 border-slate-700';
     }
     if (snr > 25) {
       return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
@@ -808,6 +815,8 @@ export default function AlfaWifiWorkbench() {
         return;
       }
 
+      if (sampleRef.current) exitSample();
+
       // If active monitoring is on, pause/stop it
       if (isMonitoring) {
         handleStopMonitor();
@@ -935,7 +944,7 @@ export default function AlfaWifiWorkbench() {
 
   // Periodic Watchlist Missing Device Monitor (>60s Inactivity)
   useEffect(() => {
-    if (!isDesktopAlerts || watchlist.length === 0) return;
+    if (sample || !isDesktopAlerts || watchlist.length === 0) return;
     const now = Date.now();
 
     for (const mac of watchlist) {
@@ -1077,11 +1086,16 @@ export default function AlfaWifiWorkbench() {
             }
             const existing = nextDevices[frame.bssid];
             const hasHs = handshakeTrackerRef.current.hasHandshake(frame.bssid);
-            const currentRssi = frame.rssi || existing?.rssi || -60;
+            // A station's frame carries the station's signal, not the AP's
+            const fromAp = transmittedByAp(frame);
+            const heard = fromAp && frame.rssi ? frame.rssi : null;
+            const currentRssi = heard ?? existing?.rssi ?? null;
             const existingHistory = existing?.rssiHistory || [];
-            const nextHistory = [...existingHistory, currentRssi].slice(-15);
+            const nextHistory = heard === null ? existingHistory : [...existingHistory, heard].slice(-15);
+            const signalSeries = appendSignal(existing?.signalSeries, Date.now(), heard);
 
-            const isFrameHidden = !frame.ssid || frame.ssid === '<Hidden SSID>' || frame.ssid === '<Unknown>';
+            const isDescriptor = isDescriptorFrame(frame);
+            const isFrameHidden = isDescriptor && (!frame.ssid || frame.ssid === '<Hidden SSID>' || frame.ssid === '<Unknown>');
             const currentGps = gpsCoordsRef.current;
             const resolvedIp = frame.ipAddress || (frame.l3Metadata?.mac === frame.bssid ? frame.l3Metadata.ip : (existing?.ipAddress || null));
 
@@ -1093,7 +1107,8 @@ export default function AlfaWifiWorkbench() {
               nextDevices[frame.bssid] = {
                 ...existing,
                 ssid: keepSsid,
-                security: frame.security || existing.security,
+                ...apDescriptorFields(existing, frame),
+                signalSeries,
                 isMixedMode: Boolean(existing.isMixedMode || frame.isMixedMode),
                 roaming: {
                   k: Boolean(existing.roaming?.k || frame.roaming?.k),
@@ -1111,16 +1126,16 @@ export default function AlfaWifiWorkbench() {
                 noiseFloor: (frame.noiseFloor !== null && frame.noiseFloor !== undefined) ? frame.noiseFloor : existing.noiseFloor,
                 snr: (frame.snr !== null && frame.snr !== undefined) ? frame.snr : (existing.snr !== undefined ? existing.snr : (currentRssi != null && existing.noiseFloor != null ? currentRssi - existing.noiseFloor : null)),
                 rssiHistory: nextHistory,
-                channel: frame.channel || existing.channel,
+                channel: isDescriptor ? frame.channel || existing.channel : existing.channel || frame.channel,
                 firstSeenTimestamp: existing.firstSeenTimestamp || Date.now(),
                 lastSeen: frame.lastSeen || frame.timestamp || existing.lastSeen,
                 lastSeenTimestamp: Date.now(),
                 packetCount: (existing.packetCount || 1) + 1,
-                vendor: frame.vendor || existing.vendor,
+                vendor: existing.vendor || getVendor(frame.bssid),
                 type: frame.type || existing.type,
                 hasHandshake: existing.hasHandshake || hasHs,
                 originalHidden: Boolean(existing.originalHidden || (isFrameHidden && !existing.unmaskedSsid)),
-                ...mergeFix(existing, { rssi: frame.rssi, fix: currentGps }),
+                ...(fromAp ? mergeFix(existing, { rssi: frame.rssi, fix: currentGps }) : {}),
                 ipAddress: resolvedIp
               };
             } else {
@@ -1128,7 +1143,8 @@ export default function AlfaWifiWorkbench() {
                 bssid: frame.bssid,
                 sourceMac: frame.sourceMac || frame.source,
                 ssid: frame.ssid || '<Unknown>',
-                security: frame.security || 'Open',
+                ...apDescriptorFields(null, frame),
+                signalSeries,
                 isMixedMode: Boolean(frame.isMixedMode),
                 isWifi6: Boolean(frame.isWifi6),
                 heCapabilities: frame.heCapabilities || null,
@@ -1141,18 +1157,18 @@ export default function AlfaWifiWorkbench() {
                 rssi: currentRssi,
                 noiseFloor: (frame.noiseFloor !== null && frame.noiseFloor !== undefined) ? frame.noiseFloor : null,
                 snr: (frame.snr !== null && frame.snr !== undefined) ? frame.snr : null,
-                rssiHistory: [currentRssi],
+                rssiHistory: nextHistory,
                 channel: frame.channel || channelRef.current,
                 firstSeen: frame.timestamp,
                 firstSeenTimestamp: Date.now(),
                 lastSeen: frame.lastSeen || frame.timestamp,
                 lastSeenTimestamp: Date.now(),
                 packetCount: 1,
-                vendor: frame.vendor || getVendor(frame.bssid),
+                vendor: getVendor(frame.bssid),
                 type: frame.type || 'Management',
                 hasHandshake: hasHs,
                 originalHidden: isFrameHidden,
-                ...mergeFix(null, { rssi: frame.rssi, fix: currentGps }),
+                ...(fromAp ? mergeFix(null, { rssi: frame.rssi, fix: currentGps }) : {}),
                 ipAddress: resolvedIp
               };
               evaluateAndExecuteRules(rulesRef.current, newAp, RULE_EVENT_TYPES.DEVICE_CONNECTED);
@@ -1228,6 +1244,7 @@ export default function AlfaWifiWorkbench() {
                 noiseFloor: (frame.noiseFloor !== null && frame.noiseFloor !== undefined) ? frame.noiseFloor : existing.noiseFloor,
                 snr: (frame.snr !== null && frame.snr !== undefined) ? frame.snr : (existing.snr !== undefined ? existing.snr : (currentRssi != null && existing.noiseFloor != null ? currentRssi - existing.noiseFloor : null)),
                 rssiHistory: nextHistory,
+                signalSeries: appendSignal(existing.signalSeries, Date.now(), frame.sourceMac && frame.sourceMac !== frame.stationMac ? null : frame.rssi),
                 channel: frame.channel || existing.channel,
                 firstSeenTimestamp: existing.firstSeenTimestamp || Date.now(),
                 lastSeen: frame.lastSeen || frame.timestamp || existing.lastSeen,
@@ -1366,7 +1383,6 @@ export default function AlfaWifiWorkbench() {
 
       setPacketsPerSec(currentPps);
       setBytesPerSec(currentBps);
-      setPpsHistory(prev => [...prev.slice(1), currentPps]);
       setNowTick(Date.now());
     }, 1000);
 
@@ -1530,14 +1546,7 @@ export default function AlfaWifiWorkbench() {
     if (!isConnected) {
       const isPau09 = preset === 'pau09';
       setActiveDeviceProfile(isPau09 ? getDeviceProfile(0x148F, 0x5572) : (preset === 'alfa' ? getDeviceProfile(0x0BDA, 0x8812) : null));
-      setHardwareStatus({
-        adapterMac: isPau09 ? '9C:EF:D5:98:76:54' : '00:C0:CA:98:76:54',
-        firmwareVersion: isPau09 ? 'v0.36 (rt2870.bin / rt2800usb)' : 'v2.4.1 (rtl8812au_fw)',
-        chipsetModel: isPau09 ? 'Ralink RT5572 (Panda Wireless PAU09)' : 'Realtek RTL8812AU (Alfa AWUS036ACH)',
-        temperatureC: null,
-        status: 'Idle / Disconnected',
-        isIntrospected: false
-      });
+      setHardwareStatus({ chipsetModel: null, temperatureC: null });
       setStatusLevel('info');
       setStatusMessage(
         isPau09
@@ -1553,6 +1562,7 @@ export default function AlfaWifiWorkbench() {
 
   // 6. Connect Hardware via WebUSB
   const handleConnect = async () => {
+    if (sampleRef.current) return;
     setStatusMessage(null);
     setAdapterDisconnectedAlert(false);
 
@@ -1667,17 +1677,26 @@ export default function AlfaWifiWorkbench() {
     setIsConnected(false);
     setChipsetStatus('Disconnected');
     setAirtimePercent(0);
-    setHardwareStatus({
-      adapterMac: '00:C0:CA:98:76:54',
-      firmwareVersion: 'v2.4.1 (rtl8812au_fw)',
-      chipsetModel: 'Realtek RTL8812AU (Alfa AWUS036ACH)',
-      temperatureC: null,
-      status: 'Disconnected',
-      isIntrospected: false
-    });
+    setHardwareStatus({ chipsetModel: null, temperatureC: null });
     setStatusLevel('info');
     setStatusMessage('Adapter disconnected.');
   };
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.usb?.addEventListener) return undefined;
+    const onUnplug = async (event) => {
+      if (!isSameUsbDevice(deviceRef.current, event.device)) return;
+      isCapturingRef.current = false;
+      await disconnectRef.current?.();
+      setAdapterDisconnectedAlert(true);
+      setStatusLevel('error');
+      setStatusMessage('Adapter disconnected. Please reconnect.');
+    };
+    navigator.usb.addEventListener('disconnect', onUnplug);
+    return () => navigator.usb.removeEventListener('disconnect', onUnplug);
+  }, []);
+  const disconnectRef = useRef(null);
+  disconnectRef.current = handleDisconnect;
 
   // Full teardown on unmount. The workbench is conditionally mounted, so switching
   // tools mid-capture unmounts it — if we only killed the worker the RX loop would
@@ -1952,6 +1971,8 @@ export default function AlfaWifiWorkbench() {
 
   // 13. Clear State
   const handleClear = () => {
+    sampleRef.current = false;
+    setSample(false);
     setDevices({});
     setClients({});
     setFrames([]);
@@ -1984,13 +2005,49 @@ export default function AlfaWifiWorkbench() {
   };
 
 
+  // Sample survey: made-up data, never mixed with a real one, never persisted
+  const loadSample = () => {
+    if (isConnected) return;
+    const hasData = Object.keys(devices).length > 0 || Object.keys(clients).length > 0;
+    if (hasData && !confirmAction('Replace the current survey with the sample survey?\nExport or save it first if you need it.', 'alfa-wifi')) return;
+    handleClear();
+    const s = createSampleSurvey();
+    sampleRef.current = true;
+    setSample(true);
+    setDevices(s.devices);
+    setClients(s.clients);
+    setFrames(s.frames);
+    setRawHexLogs(s.hexLog);
+    setChannelStats(s.channelStats);
+    channelStatsRef.current = { ...s.channelStats };
+    deviceCountRef.current = Object.keys(s.devices).length;
+    setSelectedItem({ type: 'ap', data: Object.values(s.devices)[0] });
+    setActiveTab('aps');
+    setStatusMessage(null);
+  };
+
+  const exitSample = () => {
+    sampleRef.current = false;
+    handleClear();
+    setStatusMessage(null);
+  };
+
+  const fileStamp = () => `${sample ? 'SAMPLE_' : ''}${new Date().toISOString().replace(/[:.]/g, '-')}`;
+
+  const handleExportNetworkCsv = () => {
+    const list = sortNetworks(Object.values(devices), sortBy);
+    downloadFile(buildNetworkCsv(list), `wifi_networks_${fileStamp()}.csv`, 'text/csv;charset=utf-8;');
+    setStatusLevel('success');
+    setStatusMessage(`Exported ${list.length} network(s) to CSV.`);
+  };
+
   // 14. Export JSON
   const handleExportJson = () => {
-    const exportData = buildSurveyExport(devices, clients, { monitorChannel: channel });
+    const exportData = buildSurveyExport(devices, clients, { monitorChannel: channel, sample });
     const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(exportData, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `wifi_recon_${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+    downloadAnchor.setAttribute('download', `wifi_recon_${fileStamp()}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -2006,8 +2063,14 @@ export default function AlfaWifiWorkbench() {
       if (file.size > 25 * 1024 * 1024) throw new Error('File is too large to import.');
       const parsed = parseSurveyExport(await file.text());
       if (!parsed.ok) throw new Error(parsed.error);
-      const apRes = mergeSurveyInto(devices, parsed.devices);
-      const clRes = mergeSurveyInto(clients, parsed.clients);
+      const hasData = Object.keys(devices).length > 0 || Object.keys(clients).length > 0;
+      if (parsed.sample && hasData && !sample) throw new Error('This is a sample export; clear the real survey before importing it.');
+      const replace = sample !== parsed.sample;
+      if (replace && sample) handleClear();
+      const apRes = mergeSurveyInto(replace ? {} : devices, parsed.devices);
+      const clRes = mergeSurveyInto(replace ? {} : clients, parsed.clients);
+      sampleRef.current = parsed.sample;
+      setSample(parsed.sample);
       setDevices(apRes.merged);
       setClients(clRes.merged);
       deviceCountRef.current = Object.keys(apRes.merged).length;
@@ -2034,6 +2097,7 @@ export default function AlfaWifiWorkbench() {
 
   // 16. Export Wigle CSV (Wardriving)
   const handleExportWigle = () => {
+    if (sample) return;
     if (Object.keys(devices).length === 0) {
       setStatusLevel('error');
       setStatusMessage('No access points captured yet to export to Wigle CSV.');
@@ -2172,6 +2236,8 @@ export default function AlfaWifiWorkbench() {
         setStatusLevel('error');
         return;
       }
+      sampleRef.current = false;
+      setSample(false);
       if (session.devices) setDevices(session.devices);
       if (session.clients) setClients(session.clients);
       if (session.channelStats) {
@@ -2288,21 +2354,10 @@ export default function AlfaWifiWorkbench() {
       );
     }
 
-    return list.sort((a, b) => {
-      switch (sortBy) {
-        case 'rssi-asc':
-          return (a.rssi || -100) - (b.rssi || -100);
-        case 'rssi-desc':
-          return (b.rssi || -100) - (a.rssi || -100);
-        case 'seen-desc':
-          return (b.lastSeen || '').localeCompare(a.lastSeen || '');
-        case 'ssid-asc':
-          return (a.ssid || '').localeCompare(b.ssid || '');
-        default:
-          return (b.rssi || -100) - (a.rssi || -100);
-      }
-    });
-  }, [devices, searchQuery, sortBy, showNewSinceBaseline, baselineSnapshot, isTimelineActive, timelineRange, currentSliderTime, rfSensitivity]);
+    list = list.filter(d => matchesFilters(d, { band: bandFilter, security: securityFilter }));
+
+    return sortNetworks(list, sortBy);
+  }, [devices, searchQuery, sortBy, showNewSinceBaseline, baselineSnapshot, isTimelineActive, timelineRange, currentSliderTime, rfSensitivity, bandFilter, securityFilter]);
 
   // Windowed visible slice for APs (prevents DOM freeze when APs > 100)
   const visibleApList = useMemo(() => {
@@ -2484,7 +2539,7 @@ export default function AlfaWifiWorkbench() {
 
   // Signal Badges
   const getRssiBadge = (rssi) => {
-    if (rssi == null) return 'bg-slate-800 text-slate-500 border-slate-700';
+    if (rssi == null) return 'bg-slate-800 text-slate-300 border-slate-700';
     if (rssi > -60) {
       return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
     } else if (rssi > -75) {
@@ -2609,13 +2664,621 @@ export default function AlfaWifiWorkbench() {
     return { totalPkts, maxPkts, maxCh, recommendedCh };
   }, [channelStats, spectrumChannels, spectrumBand]);
 
+  const apRows = isGroupByCluster
+    ? clusteredApDisplayList.flatMap((entry) => {
+      if (!entry.isCluster) return entry.devices || [entry];
+      return expandedClusters[entry.id] ? [entry, ...entry.devices.map((d) => ({ ...d, member: true }))] : [entry];
+    })
+    : visibleApList;
+
+  const lamp = alfaLamp({
+    sample,
+    lost: adapterDisconnectedAlert,
+    replaying: Boolean(replayingPcapState?.active),
+    connected: isConnected,
+    monitoring: isMonitoring,
+    paused: isPaused
+  });
+  const adapterName = adapterPreset === 'pau09' ? 'Panda Wireless PAU09 (RT5572)' : adapterPreset === 'alfa' ? 'Alfa AWUS036ACH (RTL8812AU)' : 'Any supported USB adapter';
+  const hopChannels = [...new Set([...HOP_CHANNELS, Number(channel), ...Object.values(devices).map((d) => Number(d.channel))])]
+    .filter(Boolean)
+    .sort((a, b) => a - b);
+  const apCount = Object.keys(devices).length;
+  const stationCount = Object.keys(clients).length;
+  const tabCounts = {
+    aps: apCount, clients: stationCount, roaming: roamHistory.length, watchlist: watchlist.length, anomalies: anomalies.length,
+    cleartext: cleartextMetadata.length, heuristics: heuristicReport.totalVulnerabilities, layer3: layer3Mappings.length, rules: rules.length
+  };
+  const selectedNode = selectedItem
+    ? (selectedItem.type === 'ap' ? devices[selectedItem.data.bssid] : clients[selectedItem.data.clientMac]) || selectedItem.data
+    : null;
+  const selectedKey = selectedItem?.type === 'ap' ? selectedItem.data.bssid : null;
+  const selectAp = (ap) => setSelectedItem({ type: 'ap', data: ap });
+  const filtersActive = filterIgnoreData || filterIgnoreManagement || filterIgnoreControl || filterMac.trim();
+
+  // Exactly one primary action per state
+  let primary;
+  if (sample) primary = <ToolbarButton variant="primary" icon={X} label="Exit sample" onClick={exitSample} />;
+  else if (!isConnected) primary = <ToolbarButton variant="primary" icon={Wifi} label={adapterPreset === 'pau09' ? 'Connect PAU09 via WebUSB' : 'Connect via WebUSB'} onClick={handleConnect} disabled={Boolean(replayingPcapState?.active)} title={replayingPcapState?.active ? 'Disabled during offline PCAP replay' : 'Choose the adapter in the browser prompt'} />;
+  else if (!isMonitoring) primary = <ToolbarButton variant="primary" icon={Play} label="Start monitor" onClick={handleStartMonitor} />;
+  else primary = <ToolbarButton variant="primary" icon={Square} label="Stop" onClick={handleStopMonitor} />;
+
+  const actions = (
+    <>
+      {primary}
+      {isMonitoring && <ToolbarButton icon={isPaused ? Play : Pause} label={isPaused ? 'Resume' : 'Pause'} onClick={handleTogglePause} />}
+      {isConnected && <ToolbarButton label="Disconnect" variant="danger" onClick={handleDisconnect} />}
+      {!sample && <ToolbarButton icon={FlaskConical} label="Sample device" onClick={loadSample} disabled={isConnected} title={isConnected ? 'Disconnect the adapter to load the sample survey' : 'Explore every panel with a made-up survey, no hardware needed'} />}
+    </>
+  );
+
+  const toolbar = (
+    <Toolbar>
+      <label className="flex items-center gap-1.5 text-slate-300">
+        <Usb className="h-3.5 w-3.5 text-cyan-300" />
+        <span className="sr-only">Adapter</span>
+        <select aria-label="Adapter" value={adapterPreset} onChange={(e) => handleSelectAdapterPreset(e.target.value)} className="rounded border border-slate-700 bg-slate-950 px-1.5 py-1 font-bold text-slate-100">
+          <option value="pau09">Panda PAU09 (RT5572)</option>
+          <option value="alfa">Alfa RTL8812AU</option>
+          <option value="auto">All Supported USB</option>
+        </select>
+      </label>
+      <label className="flex items-center gap-1.5 text-slate-300">
+        Channel
+        <select aria-label="Channel" value={channel} disabled={isAutoHop} onChange={(e) => handleChannelChange(e.target.value)} className="rounded border border-slate-700 bg-slate-950 px-1.5 py-1 font-bold text-slate-100 disabled:opacity-60">
+          {POPULAR_CHANNELS.map(c => (
+            <option key={c.ch} value={c.ch}>CH {c.ch} ({c.freq})</option>
+          ))}
+          {Array.from({ length: 165 }, (_, i) => i + 1)
+            .filter(ch => !POPULAR_CHANNELS.some(c => c.ch === ch))
+            .map(ch => (
+              <option key={ch} value={ch}>CH {ch}</option>
+            ))}
+        </select>
+      </label>
+      <ToolbarButton label="Auto-Hop" icon={ArrowRightLeft} active={isAutoHop} onClick={() => setIsAutoHop(!isAutoHop)} title="Cycle channels 1, 6, 11, 36, 40, 44, 48 every half second" />
+      <ToolbarButton
+        icon={Navigation}
+        label="Wardriving Mode"
+        active={isGpsTagging && isAutoHop}
+        title="Toggle GPS tagging and auto-hop together"
+        onClick={() => {
+          const next = !(isGpsTagging && isAutoHop);
+          setIsGpsTagging(next);
+          setIsAutoHop(next);
+          setStatusLevel('info');
+          setStatusMessage(next ? 'Wardriving Mode active: GPS + Channel Hopping enabled.' : 'Wardriving Mode paused.');
+        }}
+      />
+      <ToolbarSeparator />
+          {/* Dynamic Pre-Worker Telemetry Filtering Popover */}
+          <div className="relative">
+            <button
+              onClick={() => setIsFilterPopoverOpen(prev => !prev)}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                (filterIgnoreData || filterIgnoreManagement || filterIgnoreControl || filterMac.trim())
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+              }`}
+              title="Configure Dynamic Pre-Worker Telemetry Filtering Pipeline"
+            >
+              <Filter className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Filtering</span>
+              {(filterIgnoreData || filterIgnoreManagement || filterIgnoreControl || filterMac.trim()) && (
+                <span className="px-1.5 py-0.2 bg-amber-500 text-slate-950 font-bold rounded-full text-xs">Active</span>
+              )}
+            </button>
+
+            {isFilterPopoverOpen && (
+              <div className="absolute left-0 mt-2 w-80 bg-slate-900 border border-slate-800 rounded-xl shadow-2xl p-4 z-50 text-xs text-slate-300 backdrop-blur-md">
+                <div className="flex items-center justify-between pb-2 mb-3 border-b border-slate-800">
+                  <div className="flex items-center gap-1.5 font-bold text-slate-200">
+                    <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
+                    <span>Telemetry Filtering Pipeline</span>
+                  </div>
+                  <button 
+                    onClick={() => setIsFilterPopoverOpen(false)}
+                    className="p-1 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-slate-800"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-3.5">
+                  {/* RSSI Threshold */}
+                  <div>
+                    <div className="flex justify-between items-center mb-1">
+                      <span className="text-xs font-semibold text-slate-300">Min RSSI Cutoff:</span>
+                      <span className={`text-xs font-mono font-bold px-1.5 py-0.5 rounded ${
+                        rfSensitivity >= -65 ? 'text-emerald-400 bg-emerald-950/40' :
+                        rfSensitivity >= -80 ? 'text-cyan-300 bg-cyan-950/40' :
+                        'text-amber-300 bg-amber-950/40'
+                      }`}>
+                        {rfSensitivity} dBm
+                      </span>
+                    </div>
+                    <input 
+                      type="range"
+                      min="-100"
+                      max="-50"
+                      step="1"
+                      value={rfSensitivity}
+                      onChange={(e) => handleRfSensitivityChange(e.target.value)}
+                      className="w-full accent-cyan-500 cursor-pointer"
+                    />
+                    <div className="flex justify-between text-xs text-slate-400 mt-0.5 font-mono">
+                      <span>-100 (All)</span>
+                      <span>-85</span>
+                      <span>-50 (Strong)</span>
+                    </div>
+                  </div>
+
+                  {/* Frame Types to Ignore */}
+                  <div className="border-t border-slate-800/80 pt-2.5">
+                    <span className="text-xs font-semibold text-slate-300 block mb-2">Frame Types to Discard:</span>
+                    <div className="space-y-2">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={filterIgnoreData}
+                          onChange={(e) => setFilterIgnoreData(e.target.checked)}
+                          className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-0 w-3.5 h-3.5"
+                        />
+                        <span className="text-slate-300">Ignore Data Frames (save worker CPU)</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={filterIgnoreManagement}
+                          onChange={(e) => setFilterIgnoreManagement(e.target.checked)}
+                          className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-0 w-3.5 h-3.5"
+                        />
+                        <span className="text-slate-300">Ignore Management Frames (Beacons, Probes)</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={filterIgnoreControl}
+                          onChange={(e) => setFilterIgnoreControl(e.target.checked)}
+                          className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-0 w-3.5 h-3.5"
+                        />
+                        <span className="text-slate-300">Ignore Control Frames (ACKs, RTS/CTS)</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Specific MAC Filter */}
+                  <div className="border-t border-slate-800/80 pt-2.5">
+                    <span className="text-xs font-semibold text-slate-300 block mb-1">Target MAC Filter:</span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        placeholder="e.g. AA:BB:CC:DD:EE:FF"
+                        value={filterMac}
+                        onChange={(e) => setFilterMac(e.target.value)}
+                        className="flex-1 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-cyan-300 font-mono text-xs focus:border-cyan-500 outline-none"
+                      />
+                      {filterMac && (
+                        <button
+                          onClick={() => setFilterMac('')}
+                          className="p-1 text-slate-400 hover:text-slate-300"
+                          title="Clear MAC filter"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Only processes packets where BSSID, Src, or Dst matches this MAC.
+                    </p>
+                  </div>
+
+                  {/* Reset button */}
+                  {(filterIgnoreData || filterIgnoreManagement || filterIgnoreControl || filterMac.trim()) && (
+                    <div className="pt-1 flex justify-end">
+                      <button
+                        onClick={() => {
+                          setFilterIgnoreData(false);
+                          setFilterIgnoreManagement(false);
+                          setFilterIgnoreControl(false);
+                          setFilterMac('');
+                        }}
+                        className="text-xs text-rose-400 hover:text-rose-300 hover:underline"
+                      >
+                        Reset All Filters
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+          {/* Quick RF Sensitivity Threshold Slider */}
+          <div 
+            className="flex items-center gap-2 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800"
+            title={`RF Sensitivity Threshold: ${rfSensitivity} dBm\nPackets with RSSI < ${rfSensitivity} dBm are filtered out to improve clarity in dense RF environments.`}
+          >
+            <Sliders className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span className="text-xs font-semibold text-slate-300 whitespace-nowrap">Sensitivity:</span>
+            <input 
+              type="range"
+              min="-100"
+              max="-50"
+              step="1"
+              value={rfSensitivity}
+              onChange={(e) => handleRfSensitivityChange(e.target.value)}
+              className="w-20 @sm:w-24 accent-cyan-500 cursor-pointer"
+            />
+            <span className={`text-xs font-mono font-bold px-1.5 py-0.5 rounded ${
+              rfSensitivity >= -65 ? 'text-emerald-400 bg-emerald-950/40' :
+              rfSensitivity >= -80 ? 'text-cyan-300 bg-cyan-950/40' :
+              'text-amber-300 bg-amber-950/40'
+            }`}>
+              {rfSensitivity} dBm
+            </span>
+          </div>
+          {/* Sleek RF Modes, Simulation, Gain & Guides Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setIsSettingsDropdownOpen(prev => !prev)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                isDesktopAlerts
+                  ? 'bg-slate-900 text-cyan-300 border-cyan-500/40 shadow-sm'
+                  : 'bg-slate-900/90 text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white'
+              }`}
+              title="Configure GPS tagging, RX gain, simulation, and driver guide"
+            >
+              <Sliders className="w-3.5 h-3.5 text-cyan-400" />
+              <span>RF Options</span>
+              {isDesktopAlerts && (
+                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+              )}
+              <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isSettingsDropdownOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {isSettingsDropdownOpen && (
+              <div
+                className="absolute right-0 mt-2 w-72 bg-slate-950 rounded-xl border border-slate-700 shadow-2xl p-3 z-50 text-xs space-y-2.5 font-mono text-slate-200"
+                onMouseLeave={() => setIsSettingsDropdownOpen(false)}
+              >
+                <div className="flex items-center justify-between pb-1.5 border-b border-slate-800 text-xs font-bold text-slate-300">
+                  <span>RF MODES & CONFIG</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsSettingsDropdownOpen(false)}
+                    className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* GPS Tagging */}
+                <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg border border-slate-700/60 cursor-pointer select-none">
+                  <div className="flex items-center gap-2 text-slate-300">
+                    <Compass className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>GPS Coordinate Tagging</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={isGpsTagging}
+                    onChange={(e) => {
+                      setIsGpsTagging(e.target.checked);
+                      try { localStorage.setItem('alfa_wifi_gps_tagging', String(e.target.checked)); } catch {}
+                    }}
+                    className="accent-cyan-500 w-3.5 h-3.5 rounded"
+                  />
+                </label>
+
+                {/* Desktop Alerts */}
+                <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg border border-slate-700/60 cursor-pointer select-none">
+                  <div className="flex items-center gap-2 text-slate-300">
+                    <Bell className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Desktop Alerts (WIDS)</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={isDesktopAlerts}
+                    onChange={handleToggleDesktopAlerts}
+                    className="accent-amber-500 w-3.5 h-3.5 rounded"
+                  />
+                </label>
+
+
+                {/* RX Gain Slider */}
+                <div className="p-2.5 rounded-lg border border-slate-700/60 space-y-1.5">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="font-semibold text-slate-300">Physical RX Gain:</span>
+                    <span className="font-bold text-cyan-300 px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700">{rxGain}/10</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="1"
+                    max="10"
+                    step="1"
+                    value={rxGain}
+                    onChange={(e) => handleRxGainChange(e.target.value)}
+                    className="w-full accent-cyan-500 cursor-pointer"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSetupGuideError(null);
+                      setIsSetupGuideOpen(true);
+                      setIsSettingsDropdownOpen(false);
+                    }}
+                    className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border border-slate-700 text-slate-300 hover:text-white hover:brightness-125 text-xs font-semibold"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Driver Guide</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsHardwarePanelOpen(!isHardwarePanelOpen);
+                      setIsSettingsDropdownOpen(false);
+                    }}
+                    className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border border-slate-700 text-slate-300 hover:text-white hover:brightness-125 text-xs font-semibold"
+                  >
+                    <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>HW Status</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+      <ToolbarSeparator />
+          {/* Export Dropdown Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setIsExportDropdownOpen(prev => !prev)}
+              disabled={Object.keys(devices).length === 0 && Object.keys(clients).length === 0}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 text-xs transition font-bold disabled:opacity-40 disabled:cursor-not-allowed"
+              title="Export captured APs and clients (JSON, Wigle CSV, HTML report, GeoJSON, KML)"
+              aria-haspopup="menu"
+              aria-expanded={isExportDropdownOpen}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export</span>
+              <ChevronDown className={`w-3 h-3 transition-transform ${isExportDropdownOpen ? 'rotate-180' : ''}`} />
+            </button>
+            {isExportDropdownOpen && (
+              <div
+                role="menu"
+                className="absolute left-0 mt-2 w-60 bg-slate-950 rounded-xl border border-slate-700 shadow-2xl p-2 z-50 text-xs font-mono space-y-1 text-slate-200"
+                onMouseLeave={() => setIsExportDropdownOpen(false)}
+              >
+                {[
+                  ['Export JSON', handleExportJson],
+                  ['Export Network CSV', handleExportNetworkCsv],
+                  ['Export Wigle CSV', handleExportWigle, 'Not offered for the sample survey'],
+                  ['Export Executive Report', handleExportExecutiveReport, 'Not offered for the sample survey'],
+                  ['Export GeoJSON', handleExportGeoJson],
+                  ['Export KML', handleExportKml]
+                ].map(([label, fn, sampleReason]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="menuitem"
+                    disabled={sample && Boolean(sampleReason)}
+                    title={sample ? sampleReason : undefined}
+                    onClick={() => {
+                      setIsExportDropdownOpen(false);
+                      fn();
+                    }}
+                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 text-slate-200 hover:text-cyan-300 transition font-semibold disabled:opacity-40"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+      <input ref={surveyImportInputRef} data-testid="alfa-import-file" type="file" accept=".json,application/json" className="hidden" onChange={handleImportSurveyFile} />
+      <ToolbarButton icon={FolderOpen} label="Import survey JSON" onClick={() => surveyImportInputRef.current?.click()} title="Merge a survey JSON exported from this tool into the current one" />
+      <input type="file" data-testid="alfa-pcap-file" ref={pcapFileInputRef} accept=".pcap" onChange={handlePcapFileUpload} className="hidden" />
+      <ToolbarButton icon={Upload} label="Upload PCAP" onClick={() => pcapFileInputRef.current?.click()} disabled={Boolean(replayingPcapState?.active)} title="Analyse a saved .pcap offline" />
+          {/* Session & Forensics Actions Dropdown Menu */}
+          <div className="relative">
+            <button
+              onClick={() => setIsSessionDropdownOpen(prev => !prev)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 text-xs transition font-bold"
+              title="Forensic captures, IndexedDB session storage, timeline replay, and PCAP replay"
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>Session & Actions</span>
+              <ChevronDown className={`w-3 h-3 transition-transform ${isSessionDropdownOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {isSessionDropdownOpen && (
+              <div
+                className="absolute right-0 mt-2 w-64 max-h-[60vh] overflow-y-auto bg-slate-950 rounded-xl border border-slate-700 shadow-2xl p-2 z-50 text-xs font-mono space-y-1 text-slate-200"
+                onMouseLeave={() => setIsSessionDropdownOpen(false)}
+              >
+                {/* Save Session */}
+                <button
+                  onClick={() => {
+                    setIsSessionDropdownOpen(false);
+                    handleSaveSession();
+                  }}
+                  disabled={sample || isSavingSession || Object.keys(devices).length === 0}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-cyan-300 transition disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Save className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <div>
+                    <div className="font-semibold">{isSavingSession ? 'Saving Session...' : 'Save Current Session'}</div>
+                    <div className="text-xs text-slate-400">Persist to local IndexedDB</div>
+                  </div>
+                </button>
+
+                {/* Load Session */}
+                <button
+                  onClick={() => {
+                    setIsSessionDropdownOpen(false);
+                    handleOpenSessionModal();
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-cyan-300 transition"
+                >
+                  <FolderOpen className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <div>
+                    <div className="font-semibold">Load Saved Session</div>
+                    <div className="text-xs text-slate-400">Browse historical captures</div>
+                  </div>
+                </button>
+
+                <div className="border-t border-slate-800 my-1" />
+
+                {/* Timeline Replay Toggle */}
+                <button
+                  onClick={() => {
+                    setIsSessionDropdownOpen(false);
+                    if (isTimelineActive) {
+                      setIsTimelineActive(false);
+                      setIsTimelinePlaying(false);
+                    } else {
+                      const allLoaded = [...Object.values(devices), ...Object.values(clients)];
+                      if (allLoaded.length === 0) {
+                        setStatusMessage('No device timestamps available for timeline replay.');
+                        setStatusLevel('info');
+                        return;
+                      }
+                      let globalStart = Infinity;
+                      let globalEnd = -Infinity;
+                      for (const entity of allLoaded) {
+                        const { start, end } = getDeviceTimeRange(entity);
+                        if (start < globalStart) globalStart = start;
+                        if (end > globalEnd) globalEnd = end;
+                      }
+                      if (globalStart !== Infinity && globalEnd !== -Infinity) {
+                        if (globalEnd <= globalStart) globalEnd = globalStart + 10000;
+                        setTimelineRange({ start: globalStart, end: globalEnd });
+                        setCurrentSliderTime(globalEnd);
+                        setIsTimelineActive(true);
+                        setIsTimelinePlaying(false);
+                      }
+                    }
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-cyan-300 transition"
+                >
+                  <Clock className={`w-4 h-4 shrink-0 ${isTimelineActive ? 'text-cyan-300 animate-pulse' : 'text-cyan-400'}`} />
+                  <div>
+                    <div className="font-semibold">{isTimelineActive ? 'Exit Timeline Replay' : 'Timeline Replay Scrubber'}</div>
+                    <div className="text-xs text-slate-400">{isTimelineActive ? 'Scrubber is active' : 'Rewind RF telemetry'}</div>
+                  </div>
+                </button>
+
+                {/* Save Baseline Snapshot */}
+                <button
+                  onClick={() => {
+                    setIsSessionDropdownOpen(false);
+                    handleSaveBaseline();
+                  }}
+                  disabled={sample || (Object.keys(devices).length === 0 && Object.keys(clients).length === 0)}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-purple-300 transition disabled:opacity-40"
+                >
+                  <GitCompare className="w-4 h-4 text-purple-400 shrink-0" />
+                  <div>
+                    <div className="font-semibold">Save Baseline Snapshot</div>
+                    <div className="text-xs text-slate-400">{baselineSnapshot ? `Saved (${baselineSnapshot.deviceCount} APs)` : 'Diff against future scans'}</div>
+                  </div>
+                </button>
+
+                {/* Stream to Disk Toggle */}
+                <button
+                  onClick={() => {
+                    setIsSessionDropdownOpen(false);
+                    handleToggleStreamToDisk();
+                  }}
+                  disabled={sample}
+                  title={sample ? 'Sample survey: there are no frames to stream' : undefined}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-rose-300 transition disabled:opacity-40"
+                >
+                  <HardDrive className={`w-4 h-4 shrink-0 ${isStreamingToDisk ? 'text-rose-400 animate-pulse' : 'text-cyan-400'}`} />
+                  <div>
+                    <div className="font-semibold">{isStreamingToDisk ? 'Stop Disk Stream' : 'Stream Live to Disk'}</div>
+                    <div className="text-xs text-slate-400">{isStreamingToDisk ? `${diskStreamStats.packetCount} pkts captured` : 'File System Access API'}</div>
+                  </div>
+                </button>
+
+                {/* Upload PCAP File */}
+                <button
+                  onClick={() => {
+                    setIsSessionDropdownOpen(false);
+                    pcapFileInputRef.current?.click();
+                  }}
+                  disabled={Boolean(replayingPcapState?.active)}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-blue-300 transition disabled:opacity-40"
+                >
+                  <Upload className="w-4 h-4 text-blue-400 shrink-0" />
+                  <div>
+                    <div className="font-semibold">Upload .pcap File</div>
+                    <div className="text-xs text-slate-400">Offline forensic analysis</div>
+                  </div>
+                </button>
+
+                <div className="border-t border-slate-800 my-1" />
+
+                {/* Clear Buffer */}
+                <button
+                  onClick={() => {
+                    setIsSessionDropdownOpen(false);
+                    handleClear();
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-rose-300 hover:text-rose-200 transition"
+                >
+                  <Trash2 className="w-4 h-4 text-rose-400 shrink-0" />
+                  <div>
+                    <div className="font-semibold">Clear Telemetry Buffer</div>
+                    <div className="text-xs text-slate-400">Reset devices, clients & packets</div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
+      <ToolbarButton icon={Trash2} label="Clear" onClick={handleClear} title="Clear captured devices, clients and packets" />
+    </Toolbar>
+  );
+
+  const footer = (
+    <>
+      <span>{apCount} APs · {stationCount} stations</span>
+      <span>{apsWithoutFix} AP{apsWithoutFix === 1 ? '' : 's'} without GPS fix</span>
+      <span>{bytesPerSec > 1024 ? `${(bytesPerSec / 1024).toFixed(1)} KB/s` : `${bytesPerSec} B/s`}</span>
+      {apCount > 0 && (
+        <>
+          <span title={channelRecommendations.recommended24.reason}>Quietest 2.4 GHz: <button type="button" className="font-bold text-cyan-300 underline" onClick={() => handleChannelChange(channelRecommendations.recommended24.channel)}>ch {channelRecommendations.recommended24.channel}</button></span>
+          <span title={channelRecommendations.reason5}>5 GHz: <span className="font-bold text-slate-100">{channelRecommendations.recommended5.map(c => c.channel).join(', ')}</span></span>
+          <span title={postureEvaluation.penalties.map(p => p.description).join('\n') || 'No penalties'}>Posture {postureEvaluation.score}/100 (grade {postureEvaluation.grade})</span>
+        </>
+      )}
+      <span className="ml-auto text-slate-400">{chipsetStatus}</span>
+    </>
+  );
+
   return (
-    <div className="w-full space-y-4 font-mono text-slate-200">
+    <div className="w-full font-mono text-slate-200">
+      <ProductShell
+        title="Wi-Fi Monitor"
+        subtitle={`Passive 802.11 survey · ${sample ? 'sample survey' : adapterName}`}
+        icon={Wifi}
+        accent="cyan"
+        surface="grid"
+        brand="AIR-SURVEY"
+        status={lamp}
+        actions={actions}
+        toolbar={toolbar}
+        footer={footer}
+      >
+        {sample && <DemoBanner>Sample survey: every network, station and position is made up. Nothing is heard from a radio; hardware actions are off.</DemoBanner>}
       {/* Hardware Disconnect Notice Banner */}
       {adapterDisconnectedAlert && (
-        <div className="p-4 rounded-xl bg-rose-950/90 border-2 border-rose-500 text-rose-200 flex items-center justify-between shadow-rose-glow animate-pulse">
+        <div className="p-2.5 rounded-lg bg-rose-950/90 border-2 border-rose-500 text-rose-200 flex items-center justify-between shadow-rose-glow">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-rose-600/30 text-rose-300 border border-rose-500/50">
+            <div className="hidden rounded-lg p-1.5 @md:block bg-rose-600/30 text-rose-300 border border-rose-500/50">
               <AlertTriangle className="w-6 h-6 text-rose-400" />
             </div>
             <div>
@@ -2646,15 +3309,15 @@ export default function AlfaWifiWorkbench() {
 
       {/* Windows Driver Setup Required Banner */}
       {!isConnected && showWindowsBanner && (
-        <div className="p-3.5 rounded-xl bg-amber-950/60 border border-amber-500/50 text-amber-200 flex flex-col @sm:flex-row items-start @sm:items-center justify-between gap-3 shadow-lg animate-fade-in">
+        <div className="p-2.5 rounded-lg bg-amber-950/60 border border-amber-500/50 text-amber-200 flex flex-col @sm:flex-row items-start @sm:items-center justify-between gap-3 shadow-lg animate-fade-in">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
+            <div className="hidden rounded-lg p-1.5 @md:block bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
               <Cpu className="w-5 h-5 text-amber-400" />
             </div>
             <div>
               <div className="font-bold text-sm text-amber-100 flex items-center gap-2">
                 <span>Hardware Setup Required (Windows)</span>
-                <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold uppercase">
+                <span className="px-1.5 py-0.5 rounded text-xs bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold uppercase">
                   WinUSB
                 </span>
               </div>
@@ -2684,7 +3347,7 @@ export default function AlfaWifiWorkbench() {
 
       {/* Offline PCAP Replay Banner */}
       {replayingPcapState && (
-        <div className={`p-3.5 rounded-xl border flex flex-col @sm:flex-row items-start @sm:items-center justify-between gap-3 shadow-lg ${
+        <div className={`p-2.5 rounded-lg border flex flex-col @sm:flex-row items-start @sm:items-center justify-between gap-3 shadow-lg ${
           replayingPcapState.finished
             ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-200'
             : 'bg-blue-950/80 border-blue-500/60 text-blue-200'
@@ -2696,7 +3359,7 @@ export default function AlfaWifiWorkbench() {
             <div>
               <div className="font-bold text-sm flex items-center gap-2">
                 <span>{replayingPcapState.finished ? 'Offline Capture Analysis Complete' : 'Replaying Offline Capture'}</span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-blue-900/80 text-blue-200 border border-blue-700/60">
+                <span className="px-2 py-0.5 rounded text-xs font-mono bg-blue-900/80 text-blue-200 border border-blue-700/60">
                   {replayingPcapState.fileName}
                 </span>
               </div>
@@ -2738,7 +3401,7 @@ export default function AlfaWifiWorkbench() {
 
       {/* PCAP Ring Buffer Full Warning Banner */}
       {pcapBufferFull && (
-        <div className="p-3.5 rounded-xl bg-amber-950/80 border border-amber-500/60 text-amber-200 flex items-center justify-between shadow-lg">
+        <div className="p-2.5 rounded-lg bg-amber-950/80 border border-amber-500/60 text-amber-200 flex items-center justify-between shadow-lg">
           <div className="flex items-center gap-2.5">
             <HardDrive className="w-5 h-5 text-amber-400 shrink-0" />
             <div className="text-xs">
@@ -2775,9 +3438,9 @@ export default function AlfaWifiWorkbench() {
 
       {/* WIDS Attack Alert Banner */}
       {deauthAlert && (
-        <div className="p-4 rounded-xl bg-rose-950/80 border-2 border-rose-500 text-rose-200 flex items-center justify-between shadow-rose-glow animate-pulse">
+        <div className="p-2.5 rounded-lg bg-rose-950/80 border-2 border-rose-500 text-rose-200 flex items-center justify-between shadow-rose-glow">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-rose-600/30 text-rose-300 border border-rose-500/50">
+            <div className="hidden rounded-lg p-1.5 @md:block bg-rose-600/30 text-rose-300 border border-rose-500/50">
               <ShieldAlert className="w-6 h-6 text-rose-400" />
             </div>
             <div>
@@ -2785,7 +3448,7 @@ export default function AlfaWifiWorkbench() {
                 <span className="font-bold text-sm tracking-wide text-rose-100 uppercase">
                   ⚠️ Wireless Intrusion Detection: Deauth Attack Detected!
                 </span>
-                <span className="px-2 py-0.5 rounded text-[10px] bg-rose-600 text-white font-bold">
+                <span className="px-2 py-0.5 rounded text-xs bg-rose-600 text-white font-bold">
                   {deauthAlert.count} frames in 5s
                 </span>
               </div>
@@ -2805,9 +3468,9 @@ export default function AlfaWifiWorkbench() {
 
       {/* WPA Handshake Captured Alert Banner */}
       {handshakeAlert && (
-        <div className="p-4 rounded-xl bg-emerald-950/80 border-2 border-emerald-500 text-emerald-200 flex items-center justify-between shadow-emerald-glow animate-pulse">
+        <div className="p-2.5 rounded-lg bg-emerald-950/80 border-2 border-emerald-500 text-emerald-200 flex items-center justify-between shadow-emerald-glow">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-emerald-600/30 text-emerald-300 border border-emerald-500/50">
+            <div className="hidden rounded-lg p-1.5 @md:block bg-emerald-600/30 text-emerald-300 border border-emerald-500/50">
               <Lock className="w-6 h-6 text-emerald-400" />
             </div>
             <div>
@@ -2815,7 +3478,7 @@ export default function AlfaWifiWorkbench() {
                 <span className="font-bold text-sm tracking-wide text-emerald-100 uppercase">
                   🔒 Complete WPA 4-Way Handshake Captured!
                 </span>
-                <span className="px-2 py-0.5 rounded text-[10px] bg-emerald-600 text-white font-bold">
+                <span className="px-2 py-0.5 rounded text-xs bg-emerald-600 text-white font-bold">
                   EAPOL-Key M1/M2 Verified
                 </span>
               </div>
@@ -2835,9 +3498,9 @@ export default function AlfaWifiWorkbench() {
 
       {/* Rogue AP (Evil Twin) Alert Banner */}
       {rogueSuspects.length > 0 && (
-        <div className="p-4 rounded-xl bg-amber-950/90 border-2 border-amber-500 text-amber-200 flex items-center justify-between shadow-amber-glow animate-pulse">
+        <div className="p-2.5 rounded-lg bg-amber-950/90 border-2 border-amber-500 text-amber-200 flex items-center justify-between shadow-amber-glow">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-amber-600/30 text-amber-300 border border-amber-500/50">
+            <div className="hidden rounded-lg p-1.5 @md:block bg-amber-600/30 text-amber-300 border border-amber-500/50">
               <ShieldAlert className="w-6 h-6 text-amber-400" />
             </div>
             <div>
@@ -2845,7 +3508,7 @@ export default function AlfaWifiWorkbench() {
                 <span className="font-bold text-sm tracking-wide text-amber-100 uppercase">
                   ⚠️ Wireless Intrusion Detection: Rogue AP (Evil Twin) Suspect Detected!
                 </span>
-                <span className="px-2 py-0.5 rounded text-[10px] bg-amber-600 text-white font-bold">
+                <span className="px-2 py-0.5 rounded text-xs bg-amber-600 text-white font-bold">
                   {rogueSuspects.length} Suspect SSID{rogueSuspects.length > 1 ? 's' : ''}
                 </span>
               </div>
@@ -2867,1294 +3530,56 @@ export default function AlfaWifiWorkbench() {
         </div>
       )}
 
-
-      {/* Header Card */}
-      <div className="bg-[#171920] border border-slate-800/80 rounded-xl p-4 @sm:p-5 shadow-lg flex flex-col @md:flex-row @md:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
-              <Wifi className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-lg font-bold text-slate-100 tracking-wide">
-                  {adapterPreset === 'pau09' ? 'Panda Wireless PAU09 (RT5572)' : 'Alfa Wi-Fi Adapter (RTL8812AU)'}
-                </h1>
-                <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/40">
-                  RF / Hardware
-                </span>
-                <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
-                  WebUSB + WASM
-                </span>
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                802.11 monitor mode reconnaissance, STA tracking, WIDS intrusion alert & Wireshark PCAP export
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Action Controls */}
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Environment Posture Score Gauge */}
-          <div 
-            className="flex items-center gap-2.5 bg-slate-900/90 px-3 py-1.5 rounded-xl border border-slate-800 shadow-md cursor-help"
-            title={`Environment Posture Score: ${postureEvaluation.score}/100 (Grade ${postureEvaluation.grade})\n${postureEvaluation.penalties.map(p => `• ${p.description}`).join('\n') || 'Zero security penalties'}`}
-          >
-            <div className="relative flex items-center justify-center w-8 h-8">
-              <svg className="w-8 h-8 -rotate-90" viewBox="0 0 36 36">
-                <path
-                  className="text-slate-800"
-                  strokeWidth="3.5"
-                  stroke="currentColor"
-                  fill="none"
-                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                />
-                <path
-                  className={
-                    postureEvaluation.level === 'secure' ? 'text-emerald-400' :
-                    postureEvaluation.level === 'warning' ? 'text-amber-400' : 'text-rose-500'
-                  }
-                  strokeDasharray={`${postureEvaluation.score}, 100`}
-                  strokeWidth="3.5"
-                  strokeLinecap="round"
-                  stroke="currentColor"
-                  fill="none"
-                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                />
-              </svg>
-              <span className={`absolute text-[10px] font-black ${
-                postureEvaluation.level === 'secure' ? 'text-emerald-400' :
-                postureEvaluation.level === 'warning' ? 'text-amber-300' : 'text-rose-400'
-              }`}>
-                {postureEvaluation.score}
-              </span>
-            </div>
-            <div className="text-left font-mono">
-              <div className="text-[9px] uppercase tracking-wider text-slate-400 font-semibold">Posture Score</div>
-              <div className="text-[11px] font-bold flex items-center gap-1">
-                <span className={
-                  postureEvaluation.level === 'secure' ? 'text-emerald-400' :
-                  postureEvaluation.level === 'warning' ? 'text-amber-300' : 'text-rose-400'
-                }>
-                  Grade {postureEvaluation.grade}
-                </span>
-                <span className="text-[9px] text-slate-500 font-normal">
-                  ({postureEvaluation.level === 'secure' ? 'Optimal' : postureEvaluation.level === 'warning' ? 'Degraded' : 'Critical'})
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Secondary toggles (GPS / Alerts / Simulation) grouped into one segment */}
-          {/* Sleek Hardware Adapter Profile Dropdown */}
-          <div className="flex items-center gap-1.5 bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-1.5 shadow-sm">
-            <Usb className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Adapter:</span>
-            <select
-              value={adapterPreset}
-              onChange={(e) => handleSelectAdapterPreset(e.target.value)}
-              className="bg-transparent text-xs font-bold text-cyan-300 outline-none cursor-pointer"
-            >
-              <option value="pau09" className="bg-slate-900 text-slate-100">Panda PAU09 (RT5572)</option>
-              <option value="alfa" className="bg-slate-900 text-slate-100">Alfa RTL8812AU</option>
-              <option value="auto" className="bg-slate-900 text-slate-100">All Supported USB</option>
-            </select>
-          </div>
-
-          {/* Quick Wardriving Mode Toggle Button */}
-          <button
-            type="button"
-            onClick={() => {
-              const next = !(isGpsTagging && isAutoHop);
-              setIsGpsTagging(next);
-              setIsAutoHop(next);
-              try { localStorage.setItem('alfa_wifi_gps_tagging', String(next)); } catch {}
-              setStatusMessage(next ? 'Wardriving Mode active: GPS + Channel Hopping enabled.' : 'Wardriving Mode paused.');
-            }}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
-              isGpsTagging && isAutoHop
-                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-sm'
-                : 'bg-slate-900/90 text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-200'
-            }`}
-            title="Toggle Wardriving Mode (GPS coordinate tagging + dual-band auto-hop)"
-          >
-            <Navigation className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Wardriving Mode</span>
-            {isGpsTagging && isAutoHop && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse ml-0.5" />}
-          </button>
-
-          {/* Sleek RF Modes, Simulation, Gain & Guides Dropdown */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setIsSettingsDropdownOpen(prev => !prev)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
-                isDesktopAlerts
-                  ? 'bg-slate-900 text-cyan-300 border-cyan-500/40 shadow-sm'
-                  : 'bg-slate-900/90 text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white'
-              }`}
-              title="Configure GPS tagging, RX gain, simulation, and driver guide"
-            >
-              <Sliders className="w-3.5 h-3.5 text-cyan-400" />
-              <span>RF Options</span>
-              {isDesktopAlerts && (
-                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-              )}
-              <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isSettingsDropdownOpen ? 'rotate-180' : ''}`} />
-            </button>
-
-            {isSettingsDropdownOpen && (
-              <div
-                style={{ backgroundColor: '#0a0f1d' }}
-                className="absolute right-0 mt-2 w-72 rounded-xl border border-slate-700 shadow-2xl p-3 z-50 text-xs space-y-2.5 font-mono text-slate-200"
-                onMouseLeave={() => setIsSettingsDropdownOpen(false)}
-              >
-                <div className="flex items-center justify-between pb-1.5 border-b border-slate-800 text-[11px] font-bold text-slate-300">
-                  <span>RF MODES & CONFIG</span>
-                  <button
-                    type="button"
-                    onClick={() => setIsSettingsDropdownOpen(false)}
-                    className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {/* GPS Tagging */}
-                <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg border border-slate-700/60 cursor-pointer select-none" style={{ backgroundColor: '#131c31' }}>
-                  <div className="flex items-center gap-2 text-slate-300">
-                    <Compass className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>GPS Coordinate Tagging</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={isGpsTagging}
-                    onChange={(e) => {
-                      setIsGpsTagging(e.target.checked);
-                      try { localStorage.setItem('alfa_wifi_gps_tagging', String(e.target.checked)); } catch {}
-                    }}
-                    className="accent-cyan-500 w-3.5 h-3.5 rounded"
-                  />
-                </label>
-
-                {/* Desktop Alerts */}
-                <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg border border-slate-700/60 cursor-pointer select-none" style={{ backgroundColor: '#131c31' }}>
-                  <div className="flex items-center gap-2 text-slate-300">
-                    <Bell className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Desktop Alerts (WIDS)</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={isDesktopAlerts}
-                    onChange={handleToggleDesktopAlerts}
-                    className="accent-amber-500 w-3.5 h-3.5 rounded"
-                  />
-                </label>
-
-
-                {/* RX Gain Slider */}
-                <div className="p-2.5 rounded-lg border border-slate-700/60 space-y-1.5" style={{ backgroundColor: '#131c31' }}>
-                  <div className="flex justify-between items-center text-[11px]">
-                    <span className="font-semibold text-slate-300">Physical RX Gain:</span>
-                    <span className="font-bold text-cyan-300 px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700">{rxGain}/10</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="1"
-                    max="10"
-                    step="1"
-                    value={rxGain}
-                    onChange={(e) => handleRxGainChange(e.target.value)}
-                    className="w-full accent-cyan-500 cursor-pointer"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSetupGuideError(null);
-                      setIsSetupGuideOpen(true);
-                      setIsSettingsDropdownOpen(false);
-                    }}
-                    className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border border-slate-700 text-slate-300 hover:text-white hover:brightness-125 text-xs font-semibold"
-                    style={{ backgroundColor: '#162238' }}
-                  >
-                    <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Driver Guide</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsHardwarePanelOpen(!isHardwarePanelOpen);
-                      setIsSettingsDropdownOpen(false);
-                    }}
-                    className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border border-slate-700 text-slate-300 hover:text-white hover:brightness-125 text-xs font-semibold"
-                    style={{ backgroundColor: '#162238' }}
-                  >
-                    <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>HW Status</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="h-6 w-px bg-slate-800 mx-0.5 hidden @sm:block" />
-
-          {/* Connect / Disconnect */}
-          {!isConnected ? (
-            <button
-              onClick={handleConnect}
-              disabled={Boolean(replayingPcapState?.active)}
-              title={replayingPcapState?.active ? "Disabled during offline PCAP replay" : "Connect Alfa wireless network adapter via WebUSB"}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs transition shadow-cyan-glow disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Wifi className="w-4 h-4" />
-              <span>{adapterPreset === 'pau09' ? 'Connect PAU09 via WebUSB' : 'Connect via WebUSB'}</span>
-            </button>
-          ) : (
-            <button
-              onClick={handleDisconnect}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 text-xs transition"
-            >
-              <span>Disconnect</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Hardware Status Introspection Panel */}
       {isHardwarePanelOpen && (
-        <div className="bg-[#171920] border border-cyan-500/40 rounded-xl p-4 shadow-xl animate-fade-in">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-3">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded-lg bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
-                <Cpu className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-xs font-bold text-slate-200 tracking-wide uppercase">
-                  Hardware Endpoint Introspection
-                </h3>
-                <p className="text-[10px] text-slate-400">
-                  Direct USB/WASM endpoint query verification for physical NIC
-                </p>
-              </div>
-            </div>
-            <button
-              onClick={() => setIsHardwarePanelOpen(false)}
-              className="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 text-xs font-bold"
-            >
-              ✕
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 @sm:grid-cols-4 gap-3 text-xs font-mono">
-            <div className="bg-slate-900/80 p-2.5 rounded-lg border border-slate-800">
-              <div className="text-[10px] text-slate-500 uppercase font-semibold">Adapter MAC</div>
-              <div className="text-cyan-300 font-bold mt-0.5 select-all text-[13px]">
-                {hardwareStatus.adapterMac || '00:C0:CA:98:76:54'}
-              </div>
-              <div className="text-[9px] text-slate-500 mt-0.5">Physical Burned-In Address</div>
-            </div>
-
-            <div className="bg-slate-900/80 p-2.5 rounded-lg border border-slate-800">
-              <div className="text-[10px] text-slate-500 uppercase font-semibold">Firmware Version</div>
-              <div className="text-emerald-300 font-bold mt-0.5 text-[13px] truncate" title={hardwareStatus.firmwareVersion}>
-                {hardwareStatus.firmwareVersion || 'v2.4.1 (rtl8812au_fw)'}
-              </div>
-              <div className="text-[9px] text-slate-500 mt-0.5">{activeDeviceProfile?.driverType === 'ralink' ? 'Ralink MCU / rt2800usb Revision' : 'Realtek Microcode Revision'}</div>
-            </div>
-
-            <div className="bg-slate-900/80 p-2.5 rounded-lg border border-slate-800">
-              <div className="text-[10px] text-slate-500 uppercase font-semibold">Chipset Model</div>
-              <div className="text-purple-300 font-bold mt-0.5 text-[13px] truncate" title={hardwareStatus.chipsetModel}>
-                {hardwareStatus.chipsetModel || 'Realtek RTL8812AU'}
-              </div>
-              <div className="text-[9px] text-slate-500 mt-0.5">{activeDeviceProfile ? `${activeDeviceProfile.maxMimo || '2x2:2'} ${activeDeviceProfile.standard || '802.11 PHY'}` : '2T2R 802.11a/b/g/n/ac PHY'}</div>
-            </div>
-
-            <div className="bg-slate-900/80 p-2.5 rounded-lg border border-slate-800">
-              <div className="text-[10px] text-slate-500 uppercase font-semibold">Endpoint Status</div>
-              <div className="text-slate-200 font-bold mt-0.5 text-[13px] flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`} />
-                <span>{isConnected ? 'USB EP Active' : 'Idle / Disconnected'}</span>
-                {hardwareStatus.temperatureC && (
-                  <span className="text-amber-300 text-xs ml-auto">
-                    {hardwareStatus.temperatureC}°C
-                  </span>
-                )}
-              </div>
-              <div className="text-[9px] text-slate-500 mt-0.5">Low-Level Query Verified</div>
-            </div>
-          </div>
+        <div className="flex flex-wrap items-end gap-x-8 gap-y-2 rounded-lg border border-cyan-500/40 bg-slate-950 p-3">
+          <Readout size="sm" label="Chipset" value={isConnected ? activeDeviceProfile?.chipsetName || hardwareStatus.chipsetModel || '—' : 'No adapter'} />
+          <Readout size="sm" label="USB ID" value={isConnected && device?.vendorId ? `${device.vendorId.toString(16).padStart(4, '0')}:${device.productId.toString(16).padStart(4, '0')}` : '—'} />
+          <Readout size="sm" label="PHY" value={isConnected ? `${activeDeviceProfile?.maxMimo || '—'} ${activeDeviceProfile?.standard || ''}` : '—'} />
+          <ToolbarButton icon={X} label="Close" onClick={() => setIsHardwarePanelOpen(false)} />
         </div>
       )}
 
-      {/* Status Notice Banner if present */}
       {statusMessage && (
-        <div className={`p-3 rounded-lg text-xs flex items-center justify-between border ${
-          statusLevel === 'error'
-            ? 'bg-rose-950/40 border-rose-800/80 text-rose-300'
-            : statusLevel === 'success'
-            ? 'bg-emerald-950/40 border-emerald-800/80 text-emerald-300'
-            : 'bg-cyan-950/40 border-cyan-800/80 text-cyan-300'
+        <div role="status" className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-1.5 ${
+          statusLevel === 'error' ? 'border-rose-500/50 bg-rose-500/10 text-rose-200'
+            : statusLevel === 'success' ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200'
+              : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200'
         }`}>
-          <div className="flex items-center gap-2">
-            {statusLevel === 'error' ? (
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-            ) : statusLevel === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            ) : (
-              <Radio className="w-4 h-4 shrink-0" />
-            )}
-            <span>{statusMessage}</span>
-          </div>
-          <button 
-            onClick={() => setStatusMessage(null)} 
-            className="text-slate-400 hover:text-slate-200 ml-4 font-bold"
-          >
-            ✕
-          </button>
+          <span>{statusMessage}</span>
+          <button type="button" aria-label="Dismiss" onClick={() => setStatusMessage(null)} className="text-slate-300 hover:text-slate-50"><X className="h-3.5 w-3.5" /></button>
         </div>
       )}
 
-      {/* Telemetry KPI Strip */}
-      <div className="grid grid-cols-1 @sm:grid-cols-2 @lg:grid-cols-5 gap-3">
-        {/* Metric 1: Monitor Channel */}
-        <div className="bg-[#171920] border border-slate-800/80 rounded-xl p-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-[11px] text-slate-400 uppercase font-semibold">Monitor Channel</div>
-            <div className="text-xl font-bold text-cyan-400 mt-0.5">
-              CH {channel}
-            </div>
-            <div className="text-[10px] text-slate-500">
-              {isAutoHop ? 'Auto-Hopping Active' : (channel <= 14 ? '2.4 GHz Band' : '5 GHz UNII Band')}
-            </div>
-          </div>
-          <div className="p-2.5 rounded-lg bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
-            <Radio className="w-5 h-5" />
-          </div>
-        </div>
-
-        {/* Metric 2: Packets/sec with 60s Live SVG Line Chart */}
-        <div className="bg-[#171920] border border-slate-800/80 rounded-xl p-3.5 flex flex-col justify-between gap-1.5">
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="text-[11px] text-slate-400 uppercase font-semibold">Throughput / PPS</div>
-              <div className="text-xl font-bold text-purple-400 mt-0.5">
-                {packetsPerSec} <span className="text-xs font-normal text-slate-400">pkts/s</span>
-              </div>
-            </div>
-            <div className="p-2 rounded-lg bg-purple-500/10 text-purple-400 border border-purple-500/20">
-              <Activity className="w-4 h-4" />
-            </div>
-          </div>
-
-          {/* Live SVG Line Chart (Last 60 Seconds) */}
-          <div className="w-full h-8 pt-1">
-            {(() => {
-              const maxPps = Math.max(10, ...ppsHistory);
-              const w = 180;
-              const h = 26;
-              const points = ppsHistory.map((val, idx) => {
-                const x = (idx / (ppsHistory.length - 1)) * w;
-                const y = h - (val / maxPps) * (h - 4) - 2;
-                return `${x.toFixed(1)},${y.toFixed(1)}`;
-              }).join(' ');
-
-              return (
-                <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-full overflow-visible">
-                  <defs>
-                    <linearGradient id="ppsGradient" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#c084fc" stopOpacity="0.4" />
-                      <stop offset="100%" stopColor="#c084fc" stopOpacity="0.0" />
-                    </linearGradient>
-                  </defs>
-                  {/* Fill area under curve */}
-                  <polygon
-                    points={`0,${h} ${points} ${w},${h}`}
-                    fill="url(#ppsGradient)"
-                  />
-                  {/* Line */}
-                  <polyline
-                    fill="none"
-                    stroke="#c084fc"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={points}
-                  />
-                </svg>
-              );
-            })()}
-          </div>
-
-          <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono pt-0.5 border-t border-slate-800/60">
-            <span>{bytesPerSec > 1024 ? `${(bytesPerSec / 1024).toFixed(1)} KB/s` : `${bytesPerSec} B/s`}</span>
-            <span>60s Window</span>
-          </div>
-        </div>
-
-        {/* Metric 3: APs & Clients */}
-        <div className="bg-[#171920] border border-slate-800/80 rounded-xl p-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-[11px] text-slate-400 uppercase font-semibold">Tracked Nodes</div>
-            <div className="text-xl font-bold text-emerald-400 mt-0.5">
-              {Object.keys(devices).length} <span className="text-xs font-normal text-slate-400">APs</span> / {Object.keys(clients).length} <span className="text-xs font-normal text-slate-400">STAs</span>
-            </div>
-            <div className="text-[10px] text-slate-500">
-              Access Points & Clients
-            </div>
-          </div>
-          <div className="p-2.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-            <Users className="w-5 h-5" />
-          </div>
-        </div>
-
-        {/* Metric 4: Chipset Status */}
-        <div className="bg-[#171920] border border-slate-800/80 rounded-xl p-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-[11px] text-slate-400 uppercase font-semibold">Chipset Status</div>
-            <div className="text-sm font-bold text-slate-200 mt-1 truncate max-w-[150px]">
-              {chipsetStatus}
-            </div>
-            <div className="text-[10px] text-emerald-400 flex items-center gap-1 mt-0.5">
-              <span className={`w-1.5 h-1.5 rounded-full ${isMonitoring && !isPaused ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`}></span>
-              {isMonitoring ? (isPaused ? 'Capture Paused' : 'Ingestion Active') : 'Capture Idle'}
-            </div>
-          </div>
-          <div className="p-2.5 rounded-lg bg-slate-800/80 text-slate-300 border border-slate-700/60">
-            <Cpu className="w-5 h-5" />
-          </div>
-        </div>
-
-        {/* Metric 5: Channel Airtime Utilization */}
-        <div className="bg-[#171920] border border-slate-800/80 rounded-xl p-3.5 flex flex-col justify-between gap-1.5">
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="text-[11px] text-slate-400 uppercase font-semibold">Channel Airtime</div>
-              <div className="text-xl font-bold mt-0.5 flex items-baseline gap-1">
-                <span className={
-                  airtimePercent > 70 ? 'text-rose-400 font-bold' :
-                  airtimePercent >= 40 ? 'text-amber-400 font-bold' :
-                  'text-emerald-400 font-bold'
-                }>
-                  {airtimePercent.toFixed(1)}%
-                </span>
-                <span className="text-[10px] text-slate-500 font-mono">utilization</span>
-              </div>
-            </div>
-            <div className={`p-2 rounded-lg border ${
-              airtimePercent > 70 ? 'bg-rose-500/10 text-rose-400 border-rose-500/20' :
-              airtimePercent >= 40 ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' :
-              'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-            }`}>
-              <Gauge className="w-4 h-4" />
-            </div>
-          </div>
-
-          {/* Airtime Progress Bar */}
-          <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-800">
-            <div
-              className={`h-full transition-all duration-300 rounded-full ${
-                airtimePercent > 70 ? 'bg-rose-500 shadow-rose-glow' :
-                airtimePercent >= 40 ? 'bg-amber-400 shadow-amber-glow' :
-                'bg-emerald-400 shadow-emerald-glow'
-              }`}
-              style={{ width: `${Math.min(100, Math.max(airtimePercent, 2))}%` }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono pt-0.5 border-t border-slate-800/60">
-            <span className={
-              airtimePercent > 70 ? 'text-rose-400 font-bold' :
-              airtimePercent >= 40 ? 'text-amber-300 font-bold' :
-              'text-emerald-400 font-bold'
-            }>
-              {airtimePercent > 70 ? 'Severely Congested' : airtimePercent >= 40 ? 'Moderate Traffic' : 'Optimal Bandwidth'}
-            </span>
-            <span>1s Window</span>
-          </div>
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <HopStrip channels={hopChannels} current={channel} hopping={isAutoHop} devices={devices} channelStats={channelStats} onTune={handleChannelChange} />
+        <div className="flex flex-wrap items-end gap-5">
+          <Readout size="sm" label="Networks" value={apCount} />
+          <Readout size="sm" label="Stations" value={stationCount} />
+          <Readout size="sm" label="Frames/s" value={sample ? '—' : packetsPerSec} />
+          <Readout size="sm" label="Airtime" value={sample ? '—' : airtimePercent.toFixed(1)} unit={sample ? undefined : '%'} />
         </div>
       </div>
 
-      {/* Channel Planning Advisor Widget (Phase 21) */}
-      <div className="bg-[#171920] border border-slate-800/80 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-lg">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-lg bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 shrink-0">
-            <Compass className="w-5 h-5 text-cyan-400" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs uppercase font-bold tracking-wider text-slate-300">
-                Channel Planning Advisor
-              </span>
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
-                AI Congestion Scoring
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs">
-              {/* 2.4 GHz Recommendation */}
-              <div 
-                className="flex items-center gap-1.5 cursor-help group relative"
-                title={channelRecommendations.recommended24.reason}
-              >
-                <span className="text-slate-400">Recommended 2.4GHz Channel:</span>
-                <span className="font-bold text-amber-400 font-mono">
-                  {channelRecommendations.recommended24.channel}
-                </span>
-                <span className="text-[11px] text-slate-400 font-mono">
-                  (Congestion: {channelRecommendations.recommended24.congestionScore}%)
-                </span>
-                {/* Tooltip Popup on Hover */}
-                <div className="hidden group-hover:block absolute bottom-full left-0 mb-2 z-50 w-72 p-2.5 bg-slate-900 border border-slate-700 rounded-lg shadow-xl text-slate-200 text-[11px] leading-relaxed">
-                  <div className="font-semibold text-amber-300 mb-1">2.4 GHz Channel Advisory</div>
-                  {channelRecommendations.recommended24.reason}
-                </div>
-              </div>
-
-              <span className="text-slate-700">|</span>
-
-              {/* 5 GHz Recommendation */}
-              <div 
-                className="flex items-center gap-1.5 cursor-help group relative"
-                title={channelRecommendations.reason5}
-              >
-                <span className="text-slate-400">Recommended 5GHz Channels:</span>
-                <span className="font-bold text-cyan-400 font-mono">
-                  {channelRecommendations.recommended5.map(c => c.channel).join(', ')}
-                </span>
-                {/* Tooltip Popup on Hover */}
-                <div className="hidden group-hover:block absolute bottom-full left-0 mb-2 z-50 w-72 p-2.5 bg-slate-900 border border-slate-700 rounded-lg shadow-xl text-slate-200 text-[11px] leading-relaxed">
-                  <div className="font-semibold text-cyan-300 mb-1">5 GHz Channel Advisory</div>
-                  {channelRecommendations.reason5}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
+      <div role="tablist" className="flex shrink-0 gap-0.5 overflow-x-auto border-b border-slate-800">
+        {VIEW_TABS.map(([id, label, Icon]) => (
           <button
-            onClick={() => handleChannelChange(channelRecommendations.recommended24.channel)}
-            disabled={channel === channelRecommendations.recommended24.channel}
-            title={`Tune hardware radio to recommended 2.4GHz Channel ${channelRecommendations.recommended24.channel}`}
-            className="px-2.5 py-1 text-[11px] font-semibold rounded bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition disabled:opacity-40"
-          >
-            Tune Ch {channelRecommendations.recommended24.channel} (2.4G)
-          </button>
-          {channelRecommendations.recommended5[0] && (
-            <button
-              onClick={() => handleChannelChange(channelRecommendations.recommended5[0].channel)}
-              disabled={channel === channelRecommendations.recommended5[0].channel}
-              title={`Tune hardware radio to top recommended 5GHz Channel ${channelRecommendations.recommended5[0].channel}`}
-              className="px-2.5 py-1 text-[11px] font-semibold rounded bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 transition disabled:opacity-40"
-            >
-              Tune Ch {channelRecommendations.recommended5[0].channel} (5G)
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Action Bar */}
-      <div className="bg-[#171920] border border-slate-800/80 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 min-w-0">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          {/* Start / Pause / Stop Monitor */}
-          {!isMonitoring ? (
-            <button
-              onClick={handleStartMonitor}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition bg-emerald-600 hover:bg-emerald-500 text-slate-950 shadow-emerald-glow"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Start Monitor</span>
-            </button>
-          ) : (
-            <>
-              <button
-                onClick={handleTogglePause}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                  isPaused 
-                    ? 'bg-amber-500 hover:bg-amber-400 text-slate-950' 
-                    : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40'
-                }`}
-              >
-                {isPaused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5 fill-current" />}
-                <span>{isPaused ? 'Resume' : 'Pause'}</span>
-              </button>
-
-              <button
-                onClick={handleStopMonitor}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition bg-rose-600/30 hover:bg-rose-600/40 text-rose-300 border border-rose-500/50"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                <span>Stop</span>
-              </button>
-            </>
-          )}
-
-          <div className="h-4 w-px bg-slate-800 mx-1 hidden @sm:block"></div>
-
-          {/* Auto-Hop Channels Toggle */}
-          <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none bg-slate-950 px-2.5 py-1.5 rounded-lg border border-slate-800 hover:border-slate-700">
-            <input 
-              type="checkbox"
-              checked={isAutoHop}
-              onChange={(e) => setIsAutoHop(e.target.checked)}
-              className="accent-purple-500 w-3.5 h-3.5 rounded"
-            />
-            <span className="text-[11px] font-semibold text-purple-300">Auto-Hop Channels</span>
-          </label>
-
-          {/* Channel Dropdown */}
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400 font-semibold">Channel:</span>
-            <select
-              value={channel}
-              disabled={isAutoHop}
-              onChange={(e) => handleChannelChange(e.target.value)}
-              className={`bg-slate-950 border border-slate-800 text-cyan-300 text-xs rounded-lg px-2.5 py-1.5 outline-none font-mono ${
-                isAutoHop ? 'opacity-60 cursor-not-allowed' : 'focus:border-cyan-500'
-              }`}
-            >
-              {POPULAR_CHANNELS.map(c => (
-                <option key={c.ch} value={c.ch}>
-                  CH {c.ch} ({c.freq} - {c.band})
-                </option>
-              ))}
-              {Array.from({ length: 165 }, (_, i) => i + 1)
-                .filter(ch => !POPULAR_CHANNELS.some(c => c.ch === ch))
-                .map(ch => (
-                  <option key={ch} value={ch}>CH {ch}</option>
-                ))}
-            </select>
-          </div>
-
-          {/* Dynamic Pre-Worker Telemetry Filtering Popover */}
-          <div className="relative">
-            <button
-              onClick={() => setIsFilterPopoverOpen(prev => !prev)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
-                (filterIgnoreData || filterIgnoreManagement || filterIgnoreControl || filterMac.trim())
-                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
-                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
-              }`}
-              title="Configure Dynamic Pre-Worker Telemetry Filtering Pipeline"
-            >
-              <Filter className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Filtering</span>
-              {(filterIgnoreData || filterIgnoreManagement || filterIgnoreControl || filterMac.trim()) && (
-                <span className="px-1.5 py-0.2 bg-amber-500 text-slate-950 font-bold rounded-full text-[10px]">Active</span>
-              )}
-            </button>
-
-            {isFilterPopoverOpen && (
-              <div className="absolute left-0 mt-2 w-80 bg-slate-900 border border-slate-800 rounded-xl shadow-2xl p-4 z-50 text-xs text-slate-300 backdrop-blur-md">
-                <div className="flex items-center justify-between pb-2 mb-3 border-b border-slate-800">
-                  <div className="flex items-center gap-1.5 font-bold text-slate-200">
-                    <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
-                    <span>Telemetry Filtering Pipeline</span>
-                  </div>
-                  <button 
-                    onClick={() => setIsFilterPopoverOpen(false)}
-                    className="p-1 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-slate-800"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="space-y-3.5">
-                  {/* RSSI Threshold */}
-                  <div>
-                    <div className="flex justify-between items-center mb-1">
-                      <span className="text-[11px] font-semibold text-slate-300">Min RSSI Cutoff:</span>
-                      <span className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded ${
-                        rfSensitivity >= -65 ? 'text-emerald-400 bg-emerald-950/40' :
-                        rfSensitivity >= -80 ? 'text-cyan-300 bg-cyan-950/40' :
-                        'text-amber-300 bg-amber-950/40'
-                      }`}>
-                        {rfSensitivity} dBm
-                      </span>
-                    </div>
-                    <input 
-                      type="range"
-                      min="-100"
-                      max="-50"
-                      step="1"
-                      value={rfSensitivity}
-                      onChange={(e) => handleRfSensitivityChange(e.target.value)}
-                      className="w-full accent-cyan-500 cursor-pointer"
-                    />
-                    <div className="flex justify-between text-[10px] text-slate-500 mt-0.5 font-mono">
-                      <span>-100 (All)</span>
-                      <span>-85</span>
-                      <span>-50 (Strong)</span>
-                    </div>
-                  </div>
-
-                  {/* Frame Types to Ignore */}
-                  <div className="border-t border-slate-800/80 pt-2.5">
-                    <span className="text-[11px] font-semibold text-slate-300 block mb-2">Frame Types to Discard:</span>
-                    <div className="space-y-2">
-                      <label className="flex items-center gap-2 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={filterIgnoreData}
-                          onChange={(e) => setFilterIgnoreData(e.target.checked)}
-                          className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-0 w-3.5 h-3.5"
-                        />
-                        <span className="text-slate-300">Ignore Data Frames (save worker CPU)</span>
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={filterIgnoreManagement}
-                          onChange={(e) => setFilterIgnoreManagement(e.target.checked)}
-                          className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-0 w-3.5 h-3.5"
-                        />
-                        <span className="text-slate-300">Ignore Management Frames (Beacons, Probes)</span>
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={filterIgnoreControl}
-                          onChange={(e) => setFilterIgnoreControl(e.target.checked)}
-                          className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-0 w-3.5 h-3.5"
-                        />
-                        <span className="text-slate-300">Ignore Control Frames (ACKs, RTS/CTS)</span>
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Specific MAC Filter */}
-                  <div className="border-t border-slate-800/80 pt-2.5">
-                    <span className="text-[11px] font-semibold text-slate-300 block mb-1">Target MAC Filter:</span>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        placeholder="e.g. AA:BB:CC:DD:EE:FF"
-                        value={filterMac}
-                        onChange={(e) => setFilterMac(e.target.value)}
-                        className="flex-1 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-cyan-300 font-mono text-xs focus:border-cyan-500 outline-none"
-                      />
-                      {filterMac && (
-                        <button
-                          onClick={() => setFilterMac('')}
-                          className="p-1 text-slate-500 hover:text-slate-300"
-                          title="Clear MAC filter"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                    <p className="text-[10px] text-slate-500 mt-1">
-                      Only processes packets where BSSID, Src, or Dst matches this MAC.
-                    </p>
-                  </div>
-
-                  {/* Reset button */}
-                  {(filterIgnoreData || filterIgnoreManagement || filterIgnoreControl || filterMac.trim()) && (
-                    <div className="pt-1 flex justify-end">
-                      <button
-                        onClick={() => {
-                          setFilterIgnoreData(false);
-                          setFilterIgnoreManagement(false);
-                          setFilterIgnoreControl(false);
-                          setFilterMac('');
-                        }}
-                        className="text-[11px] text-rose-400 hover:text-rose-300 hover:underline"
-                      >
-                        Reset All Filters
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Quick RF Sensitivity Threshold Slider */}
-          <div 
-            className="flex items-center gap-2 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800"
-            title={`RF Sensitivity Threshold: ${rfSensitivity} dBm\nPackets with RSSI < ${rfSensitivity} dBm are filtered out to improve clarity in dense RF environments.`}
-          >
-            <Sliders className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span className="text-[11px] font-semibold text-slate-300 whitespace-nowrap">Sensitivity:</span>
-            <input 
-              type="range"
-              min="-100"
-              max="-50"
-              step="1"
-              value={rfSensitivity}
-              onChange={(e) => handleRfSensitivityChange(e.target.value)}
-              className="w-20 @sm:w-24 accent-cyan-500 cursor-pointer"
-            />
-            <span className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded ${
-              rfSensitivity >= -65 ? 'text-emerald-400 bg-emerald-950/40' :
-              rfSensitivity >= -80 ? 'text-cyan-300 bg-cyan-950/40' :
-              'text-amber-300 bg-amber-950/40'
-            }`}>
-              {rfSensitivity} dBm
-            </span>
-          </div>
-        </div>
-
-        {/* Right: Sleek Forensic & Session Dropdown Menus */}
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          {/* Export Dropdown Menu */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setIsExportDropdownOpen(prev => !prev)}
-              disabled={Object.keys(devices).length === 0 && Object.keys(clients).length === 0}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 text-xs transition font-bold disabled:opacity-40 disabled:cursor-not-allowed"
-              title="Export captured APs and clients (JSON, Wigle CSV, HTML report, GeoJSON, KML)"
-              aria-haspopup="menu"
-              aria-expanded={isExportDropdownOpen}
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export</span>
-              <ChevronDown className={`w-3 h-3 transition-transform ${isExportDropdownOpen ? 'rotate-180' : ''}`} />
-            </button>
-            {isExportDropdownOpen && (
-              <div
-                role="menu"
-                style={{ backgroundColor: '#0a0f1d' }}
-                className="absolute right-0 mt-2 w-56 rounded-xl border border-slate-700 shadow-2xl p-2 z-50 text-xs font-mono space-y-1 text-slate-200"
-                onMouseLeave={() => setIsExportDropdownOpen(false)}
-              >
-                {[
-                  ['Export JSON', handleExportJson],
-                  ['Export Wigle CSV', handleExportWigle],
-                  ['Export Executive Report', handleExportExecutiveReport],
-                  ['Export GeoJSON', handleExportGeoJson],
-                  ['Export KML', handleExportKml]
-                ].map(([label, fn]) => (
-                  <button
-                    key={label}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setIsExportDropdownOpen(false);
-                      fn();
-                    }}
-                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 text-slate-200 hover:text-cyan-300 transition font-semibold"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <input ref={surveyImportInputRef} type="file" accept=".json,application/json" className="hidden" onChange={handleImportSurveyFile} />
-          <button
+            key={id}
             type="button"
-            onClick={() => surveyImportInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 text-xs transition font-bold"
-            title="Import a survey JSON exported from this tool and merge it into the current session"
+            role="tab"
+            aria-selected={activeTab === id}
+            onClick={() => setActiveTab(id)}
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 py-1.5 font-bold ${activeTab === id ? 'border-cyan-400 text-cyan-300' : 'border-transparent text-slate-300 hover:text-slate-50'}`}
           >
-            <span>Import survey JSON</span>
+            <Icon className="h-3.5 w-3.5" />
+            {label}
+            {tabCounts[id] > 0 && <span className="text-slate-400">{tabCounts[id]}</span>}
           </button>
-          {Object.keys(devices).length > 0 && (
-            <span className="text-[11px] text-slate-400" title="Access points with no GPS fix are skipped by WiGLE, GeoJSON and KML exports">
-              {apsWithoutFix} AP{apsWithoutFix === 1 ? '' : 's'} without GPS fix
-            </span>
-          )}
-
-          {/* Session & Forensics Actions Dropdown Menu */}
-          <div className="relative">
-            <button
-              onClick={() => setIsSessionDropdownOpen(prev => !prev)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 text-xs transition font-bold"
-              title="Forensic captures, IndexedDB session storage, timeline replay, and PCAP replay"
-            >
-              <Database className="w-3.5 h-3.5" />
-              <span>Session & Actions</span>
-              <ChevronDown className={`w-3 h-3 transition-transform ${isSessionDropdownOpen ? 'rotate-180' : ''}`} />
-            </button>
-
-            {isSessionDropdownOpen && (
-              <div
-                style={{ backgroundColor: '#0a0f1d' }}
-                className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-700 shadow-2xl p-2 z-50 text-xs font-mono space-y-1 text-slate-200"
-                onMouseLeave={() => setIsSessionDropdownOpen(false)}
-              >
-                {/* Save Session */}
-                <button
-                  onClick={() => {
-                    setIsSessionDropdownOpen(false);
-                    handleSaveSession();
-                  }}
-                  disabled={isSavingSession || Object.keys(devices).length === 0}
-                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-cyan-300 transition disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <Save className="w-4 h-4 text-cyan-400 shrink-0" />
-                  <div>
-                    <div className="font-semibold">{isSavingSession ? 'Saving Session...' : 'Save Current Session'}</div>
-                    <div className="text-[10px] text-slate-500">Persist to local IndexedDB</div>
-                  </div>
-                </button>
-
-                {/* Load Session */}
-                <button
-                  onClick={() => {
-                    setIsSessionDropdownOpen(false);
-                    handleOpenSessionModal();
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-cyan-300 transition"
-                >
-                  <FolderOpen className="w-4 h-4 text-cyan-400 shrink-0" />
-                  <div>
-                    <div className="font-semibold">Load Saved Session</div>
-                    <div className="text-[10px] text-slate-500">Browse historical captures</div>
-                  </div>
-                </button>
-
-                <div className="border-t border-slate-800 my-1" />
-
-                {/* Timeline Replay Toggle */}
-                <button
-                  onClick={() => {
-                    setIsSessionDropdownOpen(false);
-                    if (isTimelineActive) {
-                      setIsTimelineActive(false);
-                      setIsTimelinePlaying(false);
-                    } else {
-                      const allLoaded = [...Object.values(devices), ...Object.values(clients)];
-                      if (allLoaded.length === 0) {
-                        setStatusMessage('No device timestamps available for timeline replay.');
-                        setStatusLevel('info');
-                        return;
-                      }
-                      let globalStart = Infinity;
-                      let globalEnd = -Infinity;
-                      for (const entity of allLoaded) {
-                        const { start, end } = getDeviceTimeRange(entity);
-                        if (start < globalStart) globalStart = start;
-                        if (end > globalEnd) globalEnd = end;
-                      }
-                      if (globalStart !== Infinity && globalEnd !== -Infinity) {
-                        if (globalEnd <= globalStart) globalEnd = globalStart + 10000;
-                        setTimelineRange({ start: globalStart, end: globalEnd });
-                        setCurrentSliderTime(globalEnd);
-                        setIsTimelineActive(true);
-                        setIsTimelinePlaying(false);
-                      }
-                    }
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-cyan-300 transition"
-                >
-                  <Clock className={`w-4 h-4 shrink-0 ${isTimelineActive ? 'text-cyan-300 animate-pulse' : 'text-cyan-400'}`} />
-                  <div>
-                    <div className="font-semibold">{isTimelineActive ? 'Exit Timeline Replay' : 'Timeline Replay Scrubber'}</div>
-                    <div className="text-[10px] text-slate-500">{isTimelineActive ? 'Scrubber is active' : 'Rewind RF telemetry'}</div>
-                  </div>
-                </button>
-
-                {/* Save Baseline Snapshot */}
-                <button
-                  onClick={() => {
-                    setIsSessionDropdownOpen(false);
-                    handleSaveBaseline();
-                  }}
-                  disabled={Object.keys(devices).length === 0 && Object.keys(clients).length === 0}
-                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-purple-300 transition disabled:opacity-40"
-                >
-                  <GitCompare className="w-4 h-4 text-purple-400 shrink-0" />
-                  <div>
-                    <div className="font-semibold">Save Baseline Snapshot</div>
-                    <div className="text-[10px] text-slate-500">{baselineSnapshot ? `Saved (${baselineSnapshot.deviceCount} APs)` : 'Diff against future scans'}</div>
-                  </div>
-                </button>
-
-                {/* Stream to Disk Toggle */}
-                <button
-                  onClick={() => {
-                    setIsSessionDropdownOpen(false);
-                    handleToggleStreamToDisk();
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-rose-300 transition"
-                >
-                  <HardDrive className={`w-4 h-4 shrink-0 ${isStreamingToDisk ? 'text-rose-400 animate-pulse' : 'text-cyan-400'}`} />
-                  <div>
-                    <div className="font-semibold">{isStreamingToDisk ? 'Stop Disk Stream' : 'Stream Live to Disk'}</div>
-                    <div className="text-[10px] text-slate-500">{isStreamingToDisk ? `${diskStreamStats.packetCount} pkts captured` : 'File System Access API'}</div>
-                  </div>
-                </button>
-
-                {/* Upload PCAP File */}
-                <button
-                  onClick={() => {
-                    setIsSessionDropdownOpen(false);
-                    pcapFileInputRef.current?.click();
-                  }}
-                  disabled={Boolean(replayingPcapState?.active)}
-                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-slate-200 hover:text-blue-300 transition disabled:opacity-40"
-                >
-                  <Upload className="w-4 h-4 text-blue-400 shrink-0" />
-                  <div>
-                    <div className="font-semibold">Upload .pcap File</div>
-                    <div className="text-[10px] text-slate-500">Offline forensic analysis</div>
-                  </div>
-                </button>
-
-                <div className="border-t border-slate-800 my-1" />
-
-                {/* Clear Buffer */}
-                <button
-                  onClick={() => {
-                    setIsSessionDropdownOpen(false);
-                    handleClear();
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 flex items-center gap-2.5 text-rose-300 hover:text-rose-200 transition"
-                >
-                  <Trash2 className="w-4 h-4 text-rose-400 shrink-0" />
-                  <div>
-                    <div className="font-semibold">Clear Telemetry Buffer</div>
-                    <div className="text-[10px] text-slate-500">Reset devices, clients & packets</div>
-                  </div>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Hidden File Input for PCAP Upload */}
-          <input
-            type="file"
-            ref={pcapFileInputRef}
-            accept=".pcap"
-            onChange={handlePcapFileUpload}
-            className="hidden"
-          />
-
-          {/* Upload PCAP Button (Forensic Replay) */}
-          <button
-            onClick={() => pcapFileInputRef.current?.click()}
-            disabled={Boolean(replayingPcapState?.active)}
-            title="Load saved .pcap file for offline forensic replay and diagnostic analysis"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 text-xs transition disabled:opacity-50 disabled:cursor-not-allowed font-bold"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span className="hidden @sm:inline">Upload PCAP</span>
-          </button>
-
-          {/* Clear Buffer */}
-          <button
-            onClick={handleClear}
-            title="Clear captured devices, clients and packets"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 text-xs transition font-bold"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden @sm:inline">Clear</span>
-          </button>
-        </div>
-      </div>
-
-      {/* View Mode Navigation Bar (Dedicated horizontal scrollable tab strip) */}
-      <div className="bg-[#171920] border border-slate-800/80 rounded-xl p-1.5 min-w-0 shadow-md">
-        <div className="flex items-center gap-1 overflow-x-auto scrollbar-thin scrollbar-thumb-slate-800 py-0.5 px-0.5 text-xs">
-          <button
-            onClick={() => setActiveTab('aps')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'aps' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Table className="w-3.5 h-3.5" />
-            <span>Access Points</span>
-            <span className="px-1.5 py-0.2 rounded-full bg-slate-900 text-cyan-300 text-[10px] font-mono font-bold border border-cyan-800/40">
-              {Object.keys(devices).length}
-            </span>
-          </button>
-          <button
-            onClick={() => setActiveTab('clients')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'clients' ? 'bg-purple-500/20 text-purple-300 font-bold border border-purple-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>Clients (STAs)</span>
-            <span className="px-1.5 py-0.2 rounded-full bg-slate-900 text-purple-300 text-[10px] font-mono font-bold border border-purple-800/40">
-              {Object.keys(clients).length}
-            </span>
-          </button>
-          <button
-            onClick={() => setActiveTab('roaming')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'roaming' ? 'bg-purple-500/20 text-purple-300 font-bold border border-purple-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <ArrowRightLeft className="w-3.5 h-3.5 text-purple-400" />
-            <span>Roaming</span>
-            {roamHistory.length > 0 && (
-              <span className="px-1.5 py-0.2 bg-purple-500 text-slate-950 font-bold rounded-full text-[10px]">
-                {roamHistory.length}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('watchlist')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'watchlist' ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-            <span>Watchlist</span>
-            {watchlist.length > 0 && (
-              <span className="px-1.5 py-0.2 bg-amber-500 text-slate-950 font-bold rounded-full text-[10px]">
-                {watchlist.length}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('probing')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'probing' ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Radar className="w-3.5 h-3.5" />
-            <span>Probing</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('spectrum')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'spectrum' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <BarChart2 className="w-3.5 h-3.5" />
-            <span>Spectrum</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('waterfall')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'waterfall' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Waterfall</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('interference')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'interference' ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5 text-amber-400" />
-            <span>Interference Map</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('topology')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'topology' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Network className="w-3.5 h-3.5" />
-            <span>Topology</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('anomalies')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'anomalies' ? 'bg-rose-500/20 text-rose-300 font-bold border border-rose-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Fingerprint className="w-3.5 h-3.5" />
-            <span>Anomalies</span>
-            {anomalies.length > 0 && (
-              <span className="px-1.5 py-0.2 bg-rose-500 text-slate-950 font-bold rounded-full text-[10px]">
-                {anomalies.length}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('signalMap')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'signalMap' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <MapPin className="w-3.5 h-3.5" />
-            <span>Signal Map</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('frames')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'frames' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Radio className="w-3.5 h-3.5" />
-            <span>Live Frames</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('hex')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'hex' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Terminal className="w-3.5 h-3.5" />
-            <span>Raw Hex</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('cleartext')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'cleartext' ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Globe className="w-3.5 h-3.5 text-amber-400" />
-            <span>Cleartext</span>
-            {cleartextMetadata.length > 0 && (
-              <span className="px-1.5 py-0.2 bg-amber-500 text-slate-950 font-bold rounded-full text-[10px]">
-                {cleartextMetadata.length}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('heuristics')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'heuristics' ? 'bg-rose-500/20 text-rose-300 font-bold border border-rose-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
-            <span>Heuristics</span>
-            {heuristicReport.totalVulnerabilities > 0 && (
-              <span className="px-1.5 py-0.2 bg-rose-500 text-slate-950 font-bold rounded-full text-[10px]">
-                {heuristicReport.totalVulnerabilities}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('layer3')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'layer3' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Network className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Layer 3</span>
-            {layer3Mappings.length > 0 && (
-              <span className="px-1.5 py-0.2 bg-cyan-500 text-slate-950 font-bold rounded-full text-[10px]">
-                {layer3Mappings.length}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('rules')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs transition font-semibold shrink-0 ${
-              activeTab === 'rules' ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40 shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-            }`}
-          >
-            <Bell className="w-3.5 h-3.5 text-amber-400" />
-            <span>Rules</span>
-            {rules.length > 0 && (
-              <span className="px-1.5 py-0.2 bg-amber-500 text-slate-950 font-bold rounded-full text-[10px]">
-                {rules.length}
-              </span>
-            )}
-          </button>
-        </div>
+        ))}
       </div>
 
       {/* Historical Timeline Replay Scrubber Bar */}
       {isTimelineActive && (
-        <div className="bg-[#171920] border border-cyan-500/40 rounded-xl p-3.5 shadow-lg shadow-cyan-950/20">
+        <div className="bg-cyber-card border border-cyan-500/40 rounded-xl p-3.5 shadow-lg shadow-cyan-950/20">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
             <div className="flex items-center gap-2">
               <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-xs font-bold">
@@ -4163,7 +3588,7 @@ export default function AlfaWifiWorkbench() {
               </div>
               <span className="text-xs text-slate-400">
                 Scrubber Time: <span className="text-cyan-300 font-mono font-semibold">{new Date(currentSliderTime).toLocaleTimeString()}</span>
-                <span className="text-slate-500 ml-1.5 font-mono text-[11px]">
+                <span className="text-slate-400 ml-1.5 font-mono text-xs">
                   (+{Math.max(0, Math.round((currentSliderTime - timelineRange.start) / 1000))}s / {Math.max(0, Math.round((timelineRange.end - timelineRange.start) / 1000))}s)
                 </span>
               </span>
@@ -4233,7 +3658,7 @@ export default function AlfaWifiWorkbench() {
 
           {/* Range Slider */}
           <div className="flex items-center gap-3">
-            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+            <span className="text-xs font-mono text-slate-400 shrink-0">
               {new Date(timelineRange.start).toLocaleTimeString()}
             </span>
             <input
@@ -4248,159 +3673,92 @@ export default function AlfaWifiWorkbench() {
               }}
               className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-400"
             />
-            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+            <span className="text-xs font-mono text-slate-400 shrink-0">
               {new Date(timelineRange.end).toLocaleTimeString()}
             </span>
           </div>
         </div>
       )}
+      {(activeTab === 'aps' || activeTab === 'clients' || activeTab === 'probing' || activeTab === 'watchlist') && (
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex min-w-0 flex-1 basis-48 items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 py-1">
+            <Search className="h-3.5 w-3.5 text-slate-400" />
+            <input aria-label="Search" value={searchQuery} onChange={(e) => { setSearchQuery(e.target.value); setTablePage(1); }} placeholder="Search SSID, MAC or vendor" className="min-w-0 flex-1 bg-transparent text-slate-100 outline-none placeholder:text-slate-400" />
+          </label>
+          {activeTab === 'aps' && (
+            <>
+              <select aria-label="Band filter" value={bandFilter} onChange={(e) => { setBandFilter(e.target.value); setTablePage(1); }} className="rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100">
+                <option value="all">All bands</option>
+                <option value="2.4">2.4 GHz</option>
+                <option value="5">5 GHz</option>
+              </select>
+              <select aria-label="Security filter" value={securityFilter} onChange={(e) => { setSecurityFilter(e.target.value); setTablePage(1); }} className="rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100">
+                {SECURITY_FILTERS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+              <ToolbarButton icon={Layers} label={isGroupByCluster ? 'Ungroup Clusters' : 'Group Clusters'} active={isGroupByCluster} onClick={() => setIsGroupByCluster(prev => !prev)} title="Group sequential BSSIDs that belong to the same hardware" />
+              <span className="text-slate-400">{apList.length} of {apCount} shown</span>
+            </>
+          )}
+          {baselineSnapshot && (
+            <>
+              <ToolbarButton icon={GitCompare} label="New since baseline" active={showNewSinceBaseline} onClick={() => setShowNewSinceBaseline((v) => !v)} />
+              <ToolbarButton label="Clear baseline" onClick={handleClearBaseline} />
+            </>
+          )}
+        </div>
+      )}
 
-      {/* Main Diagnostic Dashboard Panel */}
-      <div className="grid grid-cols-1 @lg:grid-cols-4 gap-4 items-start">
-        {/* Main Table View (3 cols or full width if no selection) */}
-        <div className={`bg-slate-950 border border-slate-800 rounded-xl overflow-hidden shadow-2xl transition-all ${
-          selectedItem ? '@lg:col-span-3' : '@lg:col-span-4'
-        }`}>
-          {/* Table Header Strip & Search & Sort */}
-          <div className="px-4 py-2.5 bg-slate-900/60 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
-            <div className="flex items-center gap-2 font-semibold">
-              {activeTab === 'aps' && <Table className="w-4 h-4 text-cyan-400" />}
-              {activeTab === 'clients' && <Smartphone className="w-4 h-4 text-purple-400" />}
-              {activeTab === 'roaming' && <ArrowRightLeft className="w-4 h-4 text-purple-400" />}
-              {activeTab === 'watchlist' && <Star className="w-4 h-4 text-amber-400 fill-amber-400" />}
-              {activeTab === 'probing' && <Radar className="w-4 h-4 text-amber-400" />}
-              {activeTab === 'spectrum' && <BarChart2 className="w-4 h-4 text-emerald-400" />}
-              {activeTab === 'waterfall' && <Activity className="w-4 h-4 text-cyan-400" />}
-              {activeTab === 'interference' && <Zap className="w-4 h-4 text-amber-400" />}
-              {activeTab === 'topology' && <Network className="w-4 h-4 text-cyan-400" />}
-              {activeTab === 'anomalies' && <Fingerprint className="w-4 h-4 text-rose-400" />}
-              {activeTab === 'signalMap' && <MapPin className="w-4 h-4 text-cyan-400" />}
-              {activeTab === 'frames' && <Radio className="w-4 h-4 text-cyan-400" />}
-              {activeTab === 'hex' && <Terminal className="w-4 h-4 text-amber-400" />}
-              {activeTab === 'cleartext' && <Globe className="w-4 h-4 text-amber-400" />}
-              {activeTab === 'layer3' && <Network className="w-4 h-4 text-cyan-400" />}
-              {activeTab === 'rules' && <Bell className="w-4 h-4 text-amber-400" />}
-              <span>
-                {activeTab === 'aps' && `Discovered Access Points (${apList.length} BSSIDs)`}
-                {activeTab === 'clients' && `Tracked Client Stations (${clientList.length} STAs)`}
-                {activeTab === 'roaming' && `Client Roaming Handoff Events (${roamHistory.length} Handoffs Logged)`}
-                {activeTab === 'watchlist' && `Target Watchlist (${watchlistList.length} Watched Targets)`}
-                {activeTab === 'probing' && `Probing Client Stations (${probingClientList.length} STAs seeking networks)`}
-                {activeTab === 'spectrum' && `RF Spectrum Utilization & Congestion (${spectrumStats.totalPkts.toLocaleString()} packets logged)`}
-                {activeTab === 'waterfall' && `Real-Time Spectrum Waterfall Spectrogram`}
-                {activeTab === 'interference' && `2.4GHz Physical Channel Overlap & RF Interference Map`}
-                {activeTab === 'topology' && `Network Topology Map (${Object.keys(devices).length + Object.keys(clients).length} Nodes)`}
-                {activeTab === 'anomalies' && `Identity Anomaly Tracking (${anomalies.length} Rotation Anomalies Detected)`}
-                {activeTab === 'signalMap' && `Signal Spatial Heatmap (${Object.values(devices).filter(d => d.latitude != null).length} Geotagged APs)`}
-                {activeTab === 'frames' && `Ingested Frames Feed (${frames.length} frames)`}
-                {activeTab === 'hex' && `Raw Hex Packet Stream (${rawHexLogs.length} logs)`}
-                {activeTab === 'cleartext' && `Observable Cleartext Protocol Telemetry (${cleartextMetadata.length} streams)`}
-                {activeTab === 'heuristics' && `Security Heuristics Vulnerability Audit (${heuristicReport.totalVulnerabilities} issues flagged)`}
-                {activeTab === 'layer3' && `Discovered Layer 3 Mappings (${layer3Mappings.length} IP/MAC Pairs)`}
-                {activeTab === 'rules' && `Automation Rule Engine (${rules.length} Rules Configured)`}
+      <div className="flex min-w-0 flex-col gap-3 @3xl:flex-row">
+        <div className="min-w-0 flex-1 overflow-hidden rounded-lg border border-slate-800 bg-slate-950/80">
+          {/* Tab 1: Access Points (BSSIDs) */}
+          {activeTab === 'aps' && (Object.keys(devices).length === 0 ? (
+            <EmptyState
+              icon={Radar}
+              title={isMonitoring ? 'Listening, no networks yet' : 'No networks surveyed'}
+              body={isMonitoring
+                ? `Listening on channel ${channel}. Turn on Auto-Hop, or tune to 1, 6 or 11 where beacons are most common.`
+                : isConnected
+                  ? 'The adapter is ready. Press Start monitor to hear beacons and probe responses.'
+                  : 'Plug in an Alfa AWUS036ACH (RTL8812AU) or Panda PAU09 (RT5572), bind it to WinUSB on Windows, then connect. Or load a capture, a survey file or the sample survey.'}
+              action={(
+                <>
+                  <ToolbarButton icon={HelpCircle} label="Driver guide" onClick={() => { setSetupGuideError(null); setIsSetupGuideOpen(true); }} />
+                  <ToolbarButton icon={Upload} label="Open a .pcap" onClick={() => pcapFileInputRef.current?.click()} />
+                  {!isConnected && <ToolbarButton icon={FlaskConical} label="Load sample survey" onClick={loadSample} />}
+                </>
+              )}
+            />
+          ) : (
+            <div className="h-64">
+              <NetworkTable
+                rows={apRows}
+                selectedKey={selectedItem?.type === 'ap' ? selectedItem.data.bssid : null}
+                sortBy={sortBy}
+                onSort={(next) => { setSortBy(next); setTablePage(1); }}
+                onSelect={(row) => (row.isCluster
+                  ? setExpandedClusters(prev => ({ ...prev, [row.id]: !prev[row.id] }))
+                  : setSelectedItem({ type: 'ap', data: row }))}
+                watchlist={watchlist}
+                onWatch={toggleWatchlist}
+                annotations={deviceAnnotations}
+                isNew={isNewDeviceSinceBaseline}
+                handshakes={handshakes}
+                clusters={bssidClusterMap}
+                onCluster={(id) => { setIsGroupByCluster(true); setExpandedClusters(prev => ({ ...prev, [id]: true })); }}
+                expanded={expandedClusters}
+                gps={currentGps}
+                showGps={isGpsTagging}
+              />
+            </div>
+          ))}
+          {activeTab === 'aps' && !isGroupByCluster && apList.length > ROWS_PER_PAGE && (
+            <div className="flex items-center justify-between border-t border-slate-800 px-3 py-1 text-slate-300">
+              <span>{(tablePage - 1) * ROWS_PER_PAGE + 1}-{Math.min(tablePage * ROWS_PER_PAGE, apList.length)} of {apList.length} APs</span>
+              <span className="flex gap-1">
+                <ToolbarButton label="Prev" disabled={tablePage === 1} onClick={() => setTablePage(p => Math.max(1, p - 1))} />
+                <ToolbarButton label="Next" disabled={tablePage * ROWS_PER_PAGE >= apList.length} onClick={() => setTablePage(p => p + 1)} />
               </span>
             </div>
-
-
-            {(activeTab === 'aps' || activeTab === 'clients' || activeTab === 'probing' || activeTab === 'watchlist') && (
-              <div className="flex flex-wrap items-center gap-2">
-                {/* Search Bar */}
-                <div className="relative">
-                  <input
-                    type="text"
-                    placeholder={
-                      activeTab === 'aps' ? 'Search SSID, BSSID, Vendor...' :
-                      activeTab === 'probing' ? 'Search Probed SSID, MAC, Vendor...' :
-                      'Search Client MAC, AP, Vendor...'
-                    }
-                    value={searchQuery}
-                    onChange={(e) => {
-                      setSearchQuery(e.target.value);
-                      setTablePage(1);
-                    }}
-                    className="bg-slate-950 border border-slate-800 rounded-lg pl-7 pr-2 py-1 text-xs text-slate-200 placeholder-slate-600 outline-none focus:border-cyan-500 w-44 @sm:w-56"
-                  />
-                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2 top-2 pointer-events-none" />
-                </div>
-
-                {/* Sort Options Dropdown */}
-                <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1">
-                  <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <select
-                    value={sortBy}
-                    onChange={(e) => {
-                      setSortBy(e.target.value);
-                      setTablePage(1);
-                    }}
-                    className="bg-transparent text-xs text-slate-300 outline-none cursor-pointer font-mono"
-                  >
-                    <option value="rssi-desc" className="bg-slate-900 text-slate-200">RSSI (Strongest First)</option>
-                    <option value="rssi-asc" className="bg-slate-900 text-slate-200">RSSI (Weakest First)</option>
-                    <option value="seen-desc" className="bg-slate-900 text-slate-200">Last Seen (Newest First)</option>
-                    <option value="ssid-asc" className="bg-slate-900 text-slate-200">{activeTab === 'aps' ? 'SSID (A-Z)' : 'MAC (A-Z)'}</option>
-                  </select>
-                </div>
-
-                {/* Infrastructure Clustering Group View Toggle */}
-                {activeTab === 'aps' && (
-                  <button
-                    onClick={() => setIsGroupByCluster(prev => !prev)}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${
-                      isGroupByCluster 
-                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 shadow-sm' 
-                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
-                    }`}
-                    title="Toggle Infrastructure Clustering grouped view for sequential MAC / OUI nodes"
-                  >
-                    <Layers className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>{isGroupByCluster ? 'Ungroup Clusters' : 'Group Clusters'}</span>
-                    {infrastructureClusters.length > 0 && (
-                      <span className="px-1.5 py-0.2 rounded bg-cyan-900/60 text-cyan-300 text-[10px] font-bold">
-                        {infrastructureClusters.length}
-                      </span>
-                    )}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Tab 1: Access Points (BSSIDs) */}
-          {activeTab === 'aps' && (
-            <ApsTab
-              apList={apList}
-              bssidClusterMap={bssidClusterMap}
-              channel={channel}
-              clusteredApDisplayList={clusteredApDisplayList}
-              currentGps={currentGps}
-              deviceAnnotations={deviceAnnotations}
-              expandedClusters={expandedClusters}
-              getRssiBadge={getRssiBadge}
-              getSecurityBadge={getSecurityBadge}
-              getSnrBadge={getSnrBadge}
-              handleChannelChange={handleChannelChange}
-              handleStartMonitor={handleStartMonitor}
-              handshakes={handshakes}
-              isAutoHop={isAutoHop}
-              isCapturingRef={isCapturingRef}
-              isGpsTagging={isGpsTagging}
-              isGroupByCluster={isGroupByCluster}
-              isMonitoring={isMonitoring}
-              isNewDeviceSinceBaseline={isNewDeviceSinceBaseline}
-              selectedItem={selectedItem}
-              setExpandedClusters={setExpandedClusters}
-              setIsAutoHop={setIsAutoHop}
-              setIsGroupByCluster={setIsGroupByCluster}
-              setIsMonitoring={setIsMonitoring}
-              setIsSetupGuideOpen={setIsSetupGuideOpen}
-              setSelectedItem={setSelectedItem}
-              setSetupGuideError={setSetupGuideError}
-              setTablePage={setTablePage}
-              tablePage={tablePage}
-              toggleWatchlist={toggleWatchlist}
-              visibleApList={visibleApList}
-              watchlist={watchlist}
-            />
           )}
 
           {/* Tab 2: Client Stations (STAs) */}
@@ -4479,9 +3837,9 @@ export default function AlfaWifiWorkbench() {
 
           {/* Tab 4: Raw Hex View */}
           {activeTab === 'hex' && (
-            <div className="p-3 max-h-[75vh] overflow-y-auto space-y-1 text-[11px] leading-relaxed scrollbar-thin scrollbar-thumb-slate-800">
+            <div className="p-3 max-h-[75vh] overflow-y-auto space-y-1 text-xs leading-relaxed scrollbar-thin scrollbar-thumb-slate-800">
               {rawHexLogs.length === 0 ? (
-                <div className="p-12 text-center text-slate-600 text-xs">
+                <div className="p-12 text-center text-slate-400 text-xs">
                   No raw hex packets in buffer.
                 </div>
               ) : (
@@ -4518,6 +3876,7 @@ export default function AlfaWifiWorkbench() {
           {activeTab === 'signalMap' && (
             <div className="p-3">
               <GeospatialMap
+                defaultBasemap={sample ? 'none' : 'dark'}
                 devices={devices}
                 clients={clients}
                 currentGps={currentGps}
@@ -4592,15 +3951,17 @@ export default function AlfaWifiWorkbench() {
             />
           )}
         </div>
-
-
+        {(selectedItem || (activeTab === 'aps' && apCount > 0)) && (
+          <aside aria-label="Details" className="w-full shrink-0 overflow-auto rounded-lg border border-slate-800 bg-slate-950/80 @3xl:h-64 @3xl:w-80">
+            {!selectedItem && <p className="p-4 text-slate-400">Select a network for its decoded beacon elements, signal history and notes.</p>}
         {/* Slide-out / Side Detail Panel */}
         {selectedItem && (() => {
+          const node = (selectedItem.type === 'ap' ? devices[selectedItem.data.bssid] : clients[selectedItem.data.clientMac]) || selectedItem.data;
           const targetMac = (selectedItem.data.bssid || selectedItem.data.clientMac || '').toUpperCase();
           const currentAnnotation = deviceAnnotations[targetMac] || null;
 
           return (
-            <div className="@lg:col-span-1 bg-[#171920] border border-cyan-500/40 rounded-xl p-4 shadow-2xl space-y-4">
+            <div className="space-y-3 p-3">
               <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                 <div className="flex items-center gap-2">
                   {selectedItem.type === 'ap' ? (
@@ -4654,13 +4015,13 @@ export default function AlfaWifiWorkbench() {
                     </div>
                     <button
                       onClick={() => setIsEditingNote(true)}
-                      className="text-[10px] text-cyan-400 hover:underline flex items-center gap-0.5"
+                      className="text-xs text-cyan-400 hover:underline flex items-center gap-0.5"
                     >
                       <span>Edit Note</span>
                     </button>
                   </div>
                   {currentAnnotation.notes && (
-                    <p className="text-[11px] text-slate-300 italic pt-0.5 whitespace-pre-wrap leading-relaxed">
+                    <p className="text-xs text-slate-300 italic pt-0.5 whitespace-pre-wrap leading-relaxed">
                       "{currentAnnotation.notes}"
                     </p>
                   )}
@@ -4670,17 +4031,17 @@ export default function AlfaWifiWorkbench() {
               {/* Custom Annotation Editor Panel */}
               {isEditingNote && (
                 <div className="p-3 rounded-xl bg-slate-900/90 border border-amber-500/40 space-y-3 shadow-lg">
-                  <div className="text-[11px] font-bold text-amber-300 flex items-center justify-between">
+                  <div className="text-xs font-bold text-amber-300 flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
                       <Tag className="w-3.5 h-3.5" />
                       <span>Device Annotation & Tagging</span>
                     </div>
-                    <span className="text-[10px] text-slate-500 font-mono">{targetMac}</span>
+                    <span className="text-xs text-slate-400 font-mono">{targetMac}</span>
                   </div>
 
                   {/* Custom Label Input */}
                   <div>
-                    <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+                    <label className="text-xs text-slate-400 font-semibold block mb-1">
                       Custom Label / Alias:
                     </label>
                     <input
@@ -4694,7 +4055,7 @@ export default function AlfaWifiWorkbench() {
 
                   {/* Highlight Color Picker */}
                   <div>
-                    <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+                    <label className="text-xs text-slate-400 font-semibold block mb-1">
                       Highlight Color:
                     </label>
                     <div className="flex items-center gap-2">
@@ -4721,7 +4082,7 @@ export default function AlfaWifiWorkbench() {
                         <button
                           type="button"
                           onClick={() => setEditNoteColor('')}
-                          className="text-[10px] text-slate-500 hover:text-slate-300 underline ml-1"
+                          className="text-xs text-slate-400 hover:text-slate-300 underline ml-1"
                         >
                           Clear
                         </button>
@@ -4731,7 +4092,7 @@ export default function AlfaWifiWorkbench() {
 
                   {/* Notes Textarea */}
                   <div>
-                    <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+                    <label className="text-xs text-slate-400 font-semibold block mb-1">
                       Device Notes:
                     </label>
                     <textarea
@@ -4749,7 +4110,7 @@ export default function AlfaWifiWorkbench() {
                       <button
                         type="button"
                         onClick={handleDeleteAnnotation}
-                        className="px-2 py-1 rounded bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 text-[11px] font-semibold border border-rose-500/30 transition"
+                        className="px-2 py-1 rounded bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 text-xs font-semibold border border-rose-500/30 transition"
                       >
                         Delete
                       </button>
@@ -4758,14 +4119,14 @@ export default function AlfaWifiWorkbench() {
                       <button
                         type="button"
                         onClick={() => setIsEditingNote(false)}
-                        className="px-2.5 py-1 rounded bg-slate-800 text-slate-400 hover:text-slate-200 text-[11px] font-semibold transition"
+                        className="px-2.5 py-1 rounded bg-slate-800 text-slate-400 hover:text-slate-200 text-xs font-semibold transition"
                       >
                         Cancel
                       </button>
                       <button
                         type="button"
                         onClick={handleSaveAnnotation}
-                        className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold transition shadow-sm"
+                        className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition shadow-sm"
                       >
                         Save Note
                       </button>
@@ -4775,28 +4136,31 @@ export default function AlfaWifiWorkbench() {
               )}
 
               <div className="space-y-3 text-xs">
+                <div className="flex items-end justify-between gap-2">
+                  <Readout size="lg" label="Signal" value={node.rssi ?? '—'} unit="dBm" />
+                </div>
                 <div>
-                  <div className="text-[10px] text-slate-500 uppercase font-semibold">MAC Address</div>
+                  <div className="text-xs text-slate-400 uppercase font-semibold">MAC Address</div>
                   <div className="font-bold text-slate-100 text-sm mt-0.5">
-                    {selectedItem.data.bssid || selectedItem.data.clientMac}
+                    {node.bssid || node.clientMac}
                   </div>
                 </div>
 
               <div>
-                <div className="text-[10px] text-slate-500 uppercase font-semibold">Vendor (OUI Lookup)</div>
+                <div className="text-xs text-slate-400 uppercase font-semibold">Vendor (OUI Lookup)</div>
                 <div className="font-bold text-cyan-300 mt-0.5">
-                  {selectedItem.data.vendor || getVendor(selectedItem.data.bssid || selectedItem.data.clientMac)}
+                  {node.vendor || getVendor(node.bssid || node.clientMac)}
                 </div>
               </div>
 
               {selectedItem.type === 'ap' ? (
                 <>
                   <div>
-                    <div className="text-[10px] text-slate-500 uppercase font-semibold">SSID</div>
+                    <div className="text-xs text-slate-400 uppercase font-semibold">SSID</div>
                     <div className="font-semibold text-slate-200 mt-0.5 flex items-center gap-1.5">
-                      <span>{selectedItem.data.ssid}</span>
-                      {(selectedItem.data.isUnmasked || selectedItem.data.originalHidden) && selectedItem.data.ssid !== '<Hidden SSID>' && (
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
+                      <span>{node.ssid}</span>
+                      {(node.isUnmasked || node.originalHidden) && node.ssid !== '<Hidden SSID>' && (
+                        <span className="px-1.5 py-0.5 rounded text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
                           <Lock className="w-2.5 h-2.5 text-amber-400" />
                           <span>(Unmasked)</span>
                         </span>
@@ -4804,86 +4168,86 @@ export default function AlfaWifiWorkbench() {
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Security Encryption</div>
+                    <div className="text-xs text-slate-400 uppercase font-semibold">Security Encryption</div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${getSecurityBadge(selectedItem.data.security)}`}>
-                        {selectedItem.data.security || 'Open'}
+                      <span className={`px-2 py-0.5 rounded text-xs font-bold border ${getSecurityBadge(node.security)}`}>
+                        {node.security || 'Open'}
                       </span>
-                      {(selectedItem.data.isMfpRequired || selectedItem.data.isMfpCapable || selectedItem.data.mfp) && (
-                        <span className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                      {(node.isMfpRequired || node.isMfpCapable || node.mfp) && (
+                        <span className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>{selectedItem.data.isMfpRequired || selectedItem.data.mfp === 'required' ? '802.11w MFP Required' : '802.11w MFP Supported'}</span>
+                          <span>{node.isMfpRequired || node.mfp === 'required' ? '802.11w MFP Required' : '802.11w MFP Supported'}</span>
                         </span>
                       )}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-slate-500 uppercase font-semibold">WPA 4-Way Handshake</div>
+                    <div className="text-xs text-slate-400 uppercase font-semibold">WPA 4-Way Handshake</div>
                     <div className="mt-0.5">
-                      {handshakes[selectedItem.data.bssid]?.isComplete || selectedItem.data.hasHandshake ? (
-                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                      {handshakes[node.bssid]?.isComplete || node.hasHandshake ? (
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                           <Lock className="w-3 h-3 text-emerald-400" />
-                          Complete (Captured: {handshakes[selectedItem.data.bssid]?.messages?.join(', ') || 'M1, M2'})
+                          Complete (Captured: {handshakes[node.bssid]?.messages?.join(', ') || 'M1, M2'})
                         </span>
                       ) : (
-                        <span className="text-slate-500 text-[11px] italic">No handshake captured yet</span>
+                        <span className="text-slate-400 text-xs italic">No handshake captured yet</span>
                       )}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Fast BSS Roaming (802.11k/v/r)</div>
+                    <div className="text-xs text-slate-400 uppercase font-semibold">Fast BSS Roaming (802.11k/v/r)</div>
                     <div className="flex items-center gap-1.5 mt-1">
-                      {selectedItem.data.roaming?.k && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                      {node.roaming?.k && (
+                        <span className="px-2 py-0.5 rounded text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                           802.11k (RRM)
                         </span>
                       )}
-                      {selectedItem.data.roaming?.v && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                      {node.roaming?.v && (
+                        <span className="px-2 py-0.5 rounded text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                           802.11v (BSS Transition)
                         </span>
                       )}
-                      {selectedItem.data.roaming?.r && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                      {node.roaming?.r && (
+                        <span className="px-2 py-0.5 rounded text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                           802.11r (FT Handshake)
                         </span>
                       )}
-                      {!selectedItem.data.roaming?.k && !selectedItem.data.roaming?.v && !selectedItem.data.roaming?.r && (
-                        <span className="text-slate-500 text-[11px] italic">No roaming capabilities advertised</span>
+                      {!node.roaming?.k && !node.roaming?.v && !node.roaming?.r && (
+                        <span className="text-slate-400 text-xs italic">No roaming capabilities advertised</span>
                       )}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Wi-Fi 6 (802.11ax) & BSS Color</div>
+                    <div className="text-xs text-slate-400 uppercase font-semibold">Wi-Fi 6 (802.11ax) & BSS Color</div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                      {selectedItem.data.isWifi6 ? (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/40">
+                      {node.isWifi6 ? (
+                        <span className="px-2 py-0.5 rounded text-xs font-bold bg-blue-500/20 text-blue-300 border border-blue-500/40">
                           802.11ax High-Efficiency
                         </span>
                       ) : (
-                        <span className="text-slate-500 text-[11px] italic">Legacy Wi-Fi</span>
+                        <span className="text-slate-400 text-xs italic">Legacy Wi-Fi</span>
                       )}
-                      {(selectedItem.data.bssColor !== undefined && selectedItem.data.bssColor !== null) && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono">
-                          BSS Color: {selectedItem.data.bssColor} {selectedItem.data.bssColorDisabled ? '(Disabled)' : '(Spatial Reuse)'}
+                      {(node.bssColor !== undefined && node.bssColor !== null) && (
+                        <span className="px-2 py-0.5 rounded text-xs font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono">
+                          BSS Color: {node.bssColor} {node.bssColorDisabled ? '(Disabled)' : '(Spatial Reuse)'}
                         </span>
                       )}
                     </div>
-                    {selectedItem.data.heCapabilities && (
-                      <div className="mt-1 text-[10px] text-slate-400 font-mono space-y-0.5">
-                        {selectedItem.data.heCapabilities.macCap && <div>HE MAC: {selectedItem.data.heCapabilities.macCap}</div>}
-                        {selectedItem.data.heCapabilities.phyCap && <div>HE PHY: {selectedItem.data.heCapabilities.phyCap.slice(0, 16)}...</div>}
+                    {node.heCapabilities && (
+                      <div className="mt-1 text-xs text-slate-400 font-mono space-y-0.5">
+                        {node.heCapabilities.macCap && <div>HE MAC: {node.heCapabilities.macCap}</div>}
+                        {node.heCapabilities.phyCap && <div>HE PHY: {node.heCapabilities.phyCap.slice(0, 16)}...</div>}
                       </div>
                     )}
                   </div>
-                  {selectedItem.data.isRogueSuspect && (
+                  {node.isRogueSuspect && (
                     <div className="p-2.5 rounded-lg bg-rose-950/60 border border-rose-500/60 text-rose-200">
                       <div className="font-bold flex items-center gap-1.5 text-rose-300">
                         <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
                         <span>Rogue AP / Evil Twin Warning</span>
                       </div>
-                      <div className="mt-1 text-[11px] text-rose-200/90 leading-tight">
-                        {selectedItem.data.rogueReason || 'Conflicting encryption or hardware vendor detected for this SSID.'}
+                      <div className="mt-1 text-xs text-rose-200/90 leading-tight">
+                        {node.rogueReason || 'Conflicting encryption or hardware vendor detected for this SSID.'}
                       </div>
                     </div>
                   )}
@@ -4891,52 +4255,52 @@ export default function AlfaWifiWorkbench() {
               ) : (
                 <div className="space-y-3">
                   <div>
-                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Associated AP BSSID</div>
+                    <div className="text-xs text-slate-400 uppercase font-semibold">Associated AP BSSID</div>
                     <div className="font-semibold text-slate-200 mt-0.5">
-                      {selectedItem.data.bssid}
+                      {node.bssid}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Information Element Signature & OS</div>
+                    <div className="text-xs text-slate-400 uppercase font-semibold">Information Element Signature & OS</div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-[10px] text-cyan-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800 break-all select-all">
-                        {selectedItem.data.signature || 'None captured'}
+                      <span className="font-mono text-xs text-cyan-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800 break-all select-all">
+                        {node.signature || 'None captured'}
                       </span>
                       {(() => {
-                        const os = identifyOS(selectedItem.data.signature || selectedItem.data.tagSequence, {
-                          dhcpHostname: selectedItem.data.dhcpHostname,
-                          vendor: selectedItem.data.vendor
+                        const os = identifyOS(node.signature || node.tagSequence, {
+                          dhcpHostname: node.dhcpHostname,
+                          vendor: node.vendor
                         });
                         const pres = getOsPresentation(os);
                         return (
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold border flex items-center gap-1 ${pres.badge}`}>
-                            {renderClientOsIcon(selectedItem.data)}
+                          <span className={`px-2 py-0.5 rounded text-xs font-bold border flex items-center gap-1 ${pres.badge}`}>
+                            {renderClientOsIcon(node)}
                             <span>{pres.label}</span>
                           </span>
                         );
                       })()}
-                      {signatureRandomizedMacs.has(selectedItem.data.clientMac) && (
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
+                      {signatureRandomizedMacs.has(node.clientMac) && (
+                        <span className="px-1.5 py-0.5 rounded text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
                           Potential Randomization
                         </span>
                       )}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Probed Networks (SSIDs)</div>
+                    <div className="text-xs text-slate-400 uppercase font-semibold">Probed Networks (SSIDs)</div>
                     <div className="flex flex-wrap gap-1 mt-1">
-                      {selectedItem.data.probedSsids && selectedItem.data.probedSsids.length > 0 ? (
-                        selectedItem.data.probedSsids.map((s, i) => (
-                          <span key={i} className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono">
+                      {node.probedSsids && node.probedSsids.length > 0 ? (
+                        node.probedSsids.map((s, i) => (
+                          <span key={i} className="px-1.5 py-0.5 rounded text-xs bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono">
                             {s}
                           </span>
                         ))
-                      ) : selectedItem.data.probedSsid ? (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono">
-                          {selectedItem.data.probedSsid}
+                      ) : node.probedSsid ? (
+                        <span className="px-1.5 py-0.5 rounded text-xs bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono">
+                          {node.probedSsid}
                         </span>
                       ) : (
-                        <span className="text-slate-500 text-xs italic">No specific SSIDs probed</span>
+                        <span className="text-slate-400 text-xs italic">No specific SSIDs probed</span>
                       )}
                     </div>
                   </div>
@@ -4945,73 +4309,75 @@ export default function AlfaWifiWorkbench() {
 
               <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">
                 <div>
-                  <div className="text-[10px] text-slate-500 uppercase font-semibold">Signal (RSSI) & SNR</div>
+                  <div className="text-xs text-slate-400 uppercase font-semibold">Signal (RSSI) & SNR</div>
                   <div className="font-bold text-slate-200 mt-0.5 flex flex-wrap items-center gap-1.5">
-                    <span className={`px-2 py-0.5 rounded text-[10px] border ${getRssiBadge(selectedItem.data.rssi)}`}>
-                      {selectedItem.data.rssi} dBm
+                    <span className={`px-2 py-0.5 rounded text-xs border ${getRssiBadge(node.rssi)}`}>
+                      {node.rssi} dBm
                     </span>
-                    {selectedItem.data.snr !== null && selectedItem.data.snr !== undefined && (
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${getSnrBadge(selectedItem.data.snr)}`}>
-                        {selectedItem.data.snr} dB SNR
+                    {node.snr !== null && node.snr !== undefined && (
+                      <span className={`px-2 py-0.5 rounded text-xs font-bold border ${getSnrBadge(node.snr)}`}>
+                        {node.snr} dB SNR
                       </span>
                     )}
                   </div>
                   <div className="mt-1.5">
-                    <Sparkline data={selectedItem.data.rssiHistory} width={80} height={20} />
+                    <Sparkline data={node.rssiHistory} width={80} height={20} />
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-slate-500 uppercase font-semibold">Channel</div>
+                  <div className="text-xs text-slate-400 uppercase font-semibold">Channel</div>
                   <div className="font-bold text-slate-200 mt-0.5">
-                    CH {selectedItem.data.channel}
+                    CH {node.channel}
                   </div>
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">
                 <div>
-                  <div className="text-[10px] text-slate-500 uppercase font-semibold">Total Packets Captured</div>
+                  <div className="text-xs text-slate-400 uppercase font-semibold">Total Packets Captured</div>
                   <div className="font-bold text-purple-400 mt-0.5">
-                    {selectedItem.data.packetCount || 1}
+                    {node.packetCount || 1}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-slate-500 uppercase font-semibold">First Seen</div>
-                  <div className="text-slate-400 text-[11px] mt-0.5 truncate" title={selectedItem.data.firstSeen || selectedItem.data.timestamp}>
-                    {selectedItem.data.firstSeen || selectedItem.data.timestamp || 'N/A'}
+                  <div className="text-xs text-slate-400 uppercase font-semibold">First Seen</div>
+                  <div className="text-slate-400 text-xs mt-0.5 truncate" title={node.firstSeen || node.timestamp}>
+                    {node.firstSeen || node.timestamp || 'N/A'}
                   </div>
                 </div>
               </div>
 
               <div className="pt-1">
-                <div className="text-[10px] text-slate-500 uppercase font-semibold">Last Seen</div>
-                <div className="text-slate-400 text-[11px] mt-0.5 truncate" title={selectedItem.data.lastSeen || selectedItem.data.timestamp}>
-                  {selectedItem.data.lastSeen || selectedItem.data.timestamp || 'N/A'}
+                <div className="text-xs text-slate-400 uppercase font-semibold">Last Seen</div>
+                <div className="text-slate-400 text-xs mt-0.5 truncate" title={node.lastSeen || node.timestamp}>
+                  {node.lastSeen || node.timestamp || 'N/A'}
                 </div>
               </div>
+
+              {selectedItem.type === 'ap' && <BeaconElements ap={node} />}
 
               {/* GPS Coordinates & Distance if GPS enabled */}
               {isGpsTagging && (
                 <div className="pt-2 border-t border-slate-800/80">
-                  <div className="text-[10px] text-slate-500 uppercase font-semibold flex items-center gap-1">
+                  <div className="text-xs text-slate-400 uppercase font-semibold flex items-center gap-1">
                     <Compass className="w-3 h-3 text-cyan-400" />
                     <span>GPS Telemetry</span>
                   </div>
-                  {selectedItem.data.latitude != null ? (
+                  {node.latitude != null ? (
                     <div className="text-xs text-slate-300 mt-1 font-mono space-y-0.5">
-                      <div>Lat: <span className="text-cyan-300 font-bold">{Number(selectedItem.data.latitude).toFixed(6)}</span></div>
-                      <div>Lon: <span className="text-cyan-300 font-bold">{Number(selectedItem.data.longitude).toFixed(6)}</span></div>
-                      {selectedItem.data.accuracy != null && (
-                        <div className="text-[11px] text-slate-400">Accuracy: ±{Math.round(selectedItem.data.accuracy)} m</div>
+                      <div>Lat: <span className="text-cyan-300 font-bold">{Number(node.latitude).toFixed(6)}</span></div>
+                      <div>Lon: <span className="text-cyan-300 font-bold">{Number(node.longitude).toFixed(6)}</span></div>
+                      {node.accuracy != null && (
+                        <div className="text-xs text-slate-400">Accuracy: ±{Math.round(node.accuracy)} m</div>
                       )}
                       {currentGps?.latitude != null && (
-                        <div className="text-[11px] text-emerald-400 font-semibold">
-                          Distance: {calculateHaversineDistance(currentGps.latitude, currentGps.longitude, selectedItem.data.latitude, selectedItem.data.longitude)} m
+                        <div className="text-xs text-emerald-400 font-semibold">
+                          Distance: {calculateHaversineDistance(currentGps.latitude, currentGps.longitude, node.latitude, node.longitude)} m
                         </div>
                       )}
                     </div>
                   ) : (
-                    <div className="text-slate-500 text-xs italic mt-0.5">Not tagged with GPS</div>
+                    <div className="text-slate-400 text-xs italic mt-0.5">Not tagged with GPS</div>
                   )}
                 </div>
               )}
@@ -5024,20 +4390,20 @@ export default function AlfaWifiWorkbench() {
                     <div>
                       <button
                         onClick={handleRunWriteTest}
-                        disabled={isTestingWrite || !hasTx}
-                        title={!hasTx ? 'Transmit not supported by this chipset.' : 'Sends 32-byte test payload to verify USB OUT endpoint'}
+                        disabled={sample || isTestingWrite || !hasTx}
+                        title={sample ? 'Sample survey: needs a connected adapter' : !hasTx ? 'Transmit not supported by this chipset.' : 'Sends 32-byte test payload to verify USB OUT endpoint'}
                         className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 text-xs font-bold transition disabled:opacity-40 disabled:cursor-not-allowed shadow-sm"
                       >
                         <Send className="w-3.5 h-3.5" />
                         <span>{isTestingWrite ? 'Testing Endpoint...' : 'Run TX Loopback Test'}</span>
                       </button>
-                      <div className="text-[10px] mt-1 text-center">
+                      <div className="text-xs mt-1 text-center">
                         {!hasTx ? (
                           <span className="text-amber-400 font-semibold cursor-help" title="Transmit not supported by this chipset.">
                             Transmit not supported by this chipset.
                           </span>
                         ) : (
-                          <span className="text-slate-500">
+                          <span className="text-slate-400">
                             Sends 32-byte test payload to verify USB OUT endpoint
                           </span>
                         )}
@@ -5051,7 +4417,7 @@ export default function AlfaWifiWorkbench() {
               <div className="pt-2 border-t border-slate-800/80">
                 <button
                   onClick={() => {
-                    const mac = (selectedItem.data.bssid || selectedItem.data.clientMac || '').toUpperCase();
+                    const mac = (node.bssid || node.clientMac || '').toUpperCase();
                     if (!mac) return;
                     const count = downloadTargetedPcap(rawPacketsRef.current.toArray(), mac);
                     if (count > 0) {
@@ -5062,7 +4428,8 @@ export default function AlfaWifiWorkbench() {
                       setStatusLevel('info');
                     }
                   }}
-                  className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition shadow-sm"
+                  disabled={sample}
+                  className="disabled:opacity-40 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition shadow-sm"
                   title="Extract and download Wireshark PCAP containing only traffic related to this device"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -5072,12 +4439,23 @@ export default function AlfaWifiWorkbench() {
             </div>
           </div>
         ); })()}
+          </aside>
+        )}
       </div>
+
+      {activeTab === 'aps' && apCount > 0 && (
+        <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-3">
+          <ChannelOccupancy devices={devices} band="2.4" selectedKey={selectedKey} onSelect={selectAp} />
+          <ChannelOccupancy devices={devices} band="5" selectedKey={selectedKey} onSelect={selectAp} />
+          <SignalStrip node={selectedNode} label={selectedNode?.ssid || selectedNode?.clientMac} />
+        </div>
+      )}
+      </ProductShell>
 
       {/* Session Manager Modal (IndexedDB) */}
       {isSessionModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
-          <div className="bg-[#171920] border border-slate-700/80 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+          <div className="bg-cyber-card border border-slate-700/80 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
             {/* Modal Header */}
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/60">
               <div className="flex items-center gap-2.5">
@@ -5086,7 +4464,7 @@ export default function AlfaWifiWorkbench() {
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-100">Saved Capture Sessions</h3>
-                  <p className="text-[11px] text-slate-400">IndexedDB local offline storage for long-term telemetry</p>
+                  <p className="text-xs text-slate-400">IndexedDB local offline storage for long-term telemetry</p>
                 </div>
               </div>
               <button
@@ -5100,10 +4478,10 @@ export default function AlfaWifiWorkbench() {
             {/* Modal Body: Session List */}
             <div className="p-5 flex-1 overflow-y-auto space-y-3">
               {savedSessionsList.length === 0 ? (
-                <div className="py-12 text-center text-slate-500 text-xs">
-                  <Database className="w-8 h-8 text-slate-600 mx-auto mb-2" />
+                <div className="py-12 text-center text-slate-400 text-xs">
+                  <Database className="w-8 h-8 text-slate-400 mx-auto mb-2" />
                   <p>No saved capture sessions found in IndexedDB.</p>
-                  <p className="text-[11px] text-slate-600 mt-1">Click "Save Session" in the action bar to preserve current capture state.</p>
+                  <p className="text-xs text-slate-400 mt-1">Click "Save Session" in the action bar to preserve current capture state.</p>
                 </div>
               ) : (
                 savedSessionsList.map(sess => (
@@ -5115,14 +4493,14 @@ export default function AlfaWifiWorkbench() {
                       <div className="text-xs font-bold text-cyan-300 font-mono">
                         {sess.name || sess.id}
                       </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-3 font-mono">
+                      <div className="text-xs text-slate-400 mt-0.5 flex items-center gap-3 font-mono">
                         <span>{new Date(sess.timestamp).toLocaleString()}</span>
                         <span>•</span>
                         <span className="text-emerald-400">{sess.deviceCount} APs</span>
                         <span>•</span>
                         <span className="text-purple-400">{sess.clientCount} Clients</span>
                         <span>•</span>
-                        <span className="text-slate-500">{sess.packetCount} packets</span>
+                        <span className="text-slate-400">{sess.packetCount} packets</span>
                       </div>
                     </div>
 
@@ -5148,7 +4526,7 @@ export default function AlfaWifiWorkbench() {
 
             {/* Modal Footer */}
             <div className="px-5 py-3 border-t border-slate-800 bg-slate-900/60 flex items-center justify-between text-xs">
-              <span className="text-slate-500 text-[11px]">
+              <span className="text-slate-400 text-xs">
                 {savedSessionsList.length} session{savedSessionsList.length !== 1 ? 's' : ''} stored locally
               </span>
               <div className="flex items-center gap-2">
@@ -5183,5 +4561,3 @@ export default function AlfaWifiWorkbench() {
     </div>
   );
 }
-
-

@@ -231,7 +231,7 @@ export default function SpectrumWaterfall({
           </div>
 
           {/* Band Selector */}
-          <div className="flex bg-slate-950 rounded-lg p-0.5 border border-slate-800 font-mono text-[11px]">
+          <div className="flex bg-slate-950 rounded-lg p-0.5 border border-slate-800 font-mono text-xs">
             <button
               onClick={() => setBandFilter('all')}
               className={`px-2.5 py-1 rounded transition ${
@@ -262,7 +262,7 @@ export default function SpectrumWaterfall({
         {/* Playback Controls & Legend */}
         <div className="flex items-center gap-3 font-mono">
           {/* Colormap Legend */}
-          <div className="flex items-center gap-1.5 bg-slate-950/80 px-2.5 py-1 rounded border border-slate-800 text-[10px]">
+          <div className="flex items-center gap-1.5 bg-slate-950/80 px-2.5 py-1 rounded border border-slate-800 text-xs">
             <span className="text-slate-400">Density:</span>
             <span className="w-2.5 h-2.5 rounded-sm bg-[#1e3a8a]" title="Low"></span>
             <span className="w-2.5 h-2.5 rounded-sm bg-[#06b6d4]" title="Moderate"></span>
@@ -275,7 +275,7 @@ export default function SpectrumWaterfall({
           {/* Pause / Resume */}
           <button
             onClick={() => setIsPaused(p => !p)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold border transition ${
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold border transition ${
               isPaused 
                 ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30' 
                 : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
@@ -288,7 +288,7 @@ export default function SpectrumWaterfall({
           {/* Clear */}
           <button
             onClick={handleClear}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
             title="Clear spectrogram history"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -308,16 +308,16 @@ export default function SpectrumWaterfall({
 
         {/* Fallback Vector Indicator if no canvas context (SSR / Test Environments) */}
         {typeof window !== 'undefined' && canvasRef.current && !canvasRef.current.getContext && (
-          <div className="absolute inset-0 flex items-center justify-center text-slate-500 text-xs">
+          <div className="absolute inset-0 flex items-center justify-center text-slate-400 text-xs">
             Canvas context not supported.
           </div>
         )}
       </div>
 
       {/* Footer Info Strip */}
-      <div className="px-3 py-2 bg-slate-900/90 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400 font-mono">
+      <div className="px-3 py-2 bg-slate-900/90 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400 font-mono">
         <div className="flex items-center gap-2">
-          <Info className="w-3.5 h-3.5 text-slate-500" />
+          <Info className="w-3.5 h-3.5 text-slate-400" />
           <span>Real-time channel packet density spectrogram. Scrolling right (newest) to left (historical).</span>
         </div>
         <div className="flex items-center gap-3">

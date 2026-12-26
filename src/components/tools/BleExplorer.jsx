@@ -1,24 +1,7 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
-  Bluetooth,
-  BluetoothConnected,
-  BluetoothSearching,
-  Bell,
-  BellOff,
-  Pencil,
-  Power,
-  ShieldAlert,
-  Info,
-  Loader2,
-  Radio,
-  RefreshCw,
-  Tag,
-  Plus,
-  X,
-  TerminalSquare,
-  KeyRound,
-  Download,
-  ChevronDown
+  Bluetooth, BluetoothSearching, Power, ShieldAlert, Loader2, RefreshCw, Plus, X, Download,
+  FlaskConical, FolderOpen, FileJson, FileText
 } from 'lucide-react';
 import {
   buildGattTree,
@@ -30,10 +13,12 @@ import {
   STANDARD_SERVICE_UUIDS,
   VENDOR_SERVICES
 } from '../../utils/bleDriver';
-import { BleSerialPort, BLE_UART_SERVICE_UUIDS, looksLikeUart, uartProfileFor } from '../../utils/bleSerial';
+import { BleSerialPort, BLE_UART_SERVICE_UUIDS } from '../../utils/bleSerial';
 import { useSerial } from '../../context/SerialContext';
-import StatusBadge from '../common/StatusBadge';
-import { WriteComposer, DfuPanel } from './ble/BleWriteAndDfu';
+import { ProductShell, Panel, SplitPane, EmptyState, ToolbarButton, ToolbarSeparator } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
+import { DfuPanel } from './ble/BleWriteAndDfu';
+import { DeviceCard, GattTree, CharacteristicPane, Dock, PairingHelp } from './ble/BleViews';
 import { record } from '../../utils/sessionLog';
 import {
   gattToJson,
@@ -45,6 +30,8 @@ import {
   releaseBleSession,
   NOTIFY_HISTORY_CAP
 } from '../../utils/bleExport';
+import { parseGattJson, filterTree, GATT_IMPORT_MAX_BYTES } from '../../utils/bleView';
+import { buildBleSample, SAMPLE_BLE_RSSI } from '../../data/samples/bleSample';
 import pkg from '../../../package.json';
 
 function downloadText(text, filename, mime) {
@@ -57,16 +44,6 @@ function downloadText(text, filename, mime) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-
-const PROP_LABELS = [
-  ['read', 'Read'],
-  ['write', 'Write'],
-  ['writeWithoutResponse', 'Write without response'],
-  ['notify', 'Notify'],
-  ['indicate', 'Indicate']
-];
-
-const hex16 = (n) => `0x${n.toString(16).padStart(4, '0')}`;
 
 // Custom service UUIDs the user added, kept between visits.
 const CUSTOM_KEY = 'bleExplorer.customServices';
@@ -102,13 +79,30 @@ export function buildOptionalServices(custom = []) {
   return [...new Set(all)];
 }
 
-export default function BleExplorer() {
-  const [device, setDevice] = useState(null);
+/** The status lamp for the current state. SAMPLE wins over everything. */
+export function bleLamp({ source, status, busy, reading }) {
+  if (source === 'sample') return { state: 'idle', label: 'SAMPLE' };
+  if (status === 'warning') return { state: 'error', label: 'Error' };
+  if (busy) return { state: 'busy', label: 'Discovering' };
+  if (status === 'connecting') return { state: 'busy', label: 'Connecting' };
+  if (source === 'file') return { state: 'idle', label: 'File' };
+  if (status !== 'online') return { state: 'offline', label: 'Offline' };
+  return reading ? { state: 'busy', label: 'Reading' } : { state: 'ready', label: 'Connected' };
+}
+
+// The heart rate measurement has the longest canned history, so the sample opens on it.
+const SAMPLE_SELECTED = `${canonicalUuid(0x180d)}|${canonicalUuid(0x2a37)}`;
+const SAMPLE_STATUS = 'Sample device: static values, nothing comes from hardware.';
+
+/** initialSample / initialSelected exist for tests and deep links. */
+export default function BleExplorer({ initialSample = false, initialSelected = null }) {
+  const [init] = useState(() => (initialSample ? buildBleSample() : null));
+  const [device, setDevice] = useState(init?.device ?? null);
   const [server, setServer] = useState(null);
-  const [tree, setTree] = useState([]); // services with characteristics (+ descriptors)
-  const [values, setValues] = useState({}); // characteristic uuid or "char/desc" -> value | { error }
+  const [tree, setTree] = useState(init?.tree ?? []); // services with characteristics (+ descriptors)
+  const [values, setValues] = useState(init?.values ?? {}); // characteristic uuid or "char/desc" -> value | { error }
   const [status, setStatus] = useState('offline');
-  const [statusMsg, setStatusMsg] = useState('No BLE device connected');
+  const [statusMsg, setStatusMsg] = useState(init ? SAMPLE_STATUS : 'No BLE device connected');
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
   const [lastRead, setLastRead] = useState(null);
@@ -118,7 +112,12 @@ export default function BleExplorer() {
   // Set when the device asked for pairing (or dropped the link mid-read, which
   // is how many devices react to an unencrypted read of a protected value).
   const [pairingHint, setPairingHint] = useState(null);
-  const [writeTarget, setWriteTarget] = useState(null);
+  // Where the tree on screen came from: a live device, the sample, or a saved export.
+  const [source, setSource] = useState(init ? 'sample' : 'live');
+  const [fileInfo, setFileInfo] = useState(null); // { name, exportedAt, sample }
+  const [selectedKey, setSelectedKey] = useState(initialSelected ?? (init ? SAMPLE_SELECTED : null)); // `${service}|${characteristic}`
+  const [filter, setFilter] = useState('');
+  const fileRef = useRef(null);
   const lastDeviceRef = useRef(null);
   const readingRef = useRef(false);
   const { connectBle, isConnected: serialConnected, transportType: serialTransport } = useSerial();
@@ -126,9 +125,8 @@ export default function BleExplorer() {
   // Live notify subscriptions: uuid -> { characteristic, handler }
   const notifyRefs = useRef({});
   // Bounded per-characteristic notification history (uuid -> entries), shown via historyTick.
-  const historyRef = useRef({});
+  const historyRef = useRef(init?.history ?? {});
   const [, setHistoryTick] = useState(0);
-  const [historyOpen, setHistoryOpen] = useState(false);
   // The gattserverdisconnected listener, kept so it can be removed.
   const disconnectListenerRef = useRef(null);
   // Advertisement watching (Chromium only, behind a flag in some versions).
@@ -158,6 +156,11 @@ export default function BleExplorer() {
     notifyRefs.current = {};
   }, []);
 
+  const clearHistory = () => {
+    historyRef.current = {};
+    setHistoryTick((t) => t + 1);
+  };
+
   const resetState = () => {
     teardownNotifications();
     stopAdvertisements();
@@ -173,8 +176,11 @@ export default function BleExplorer() {
     setTree([]);
     setValues({});
     setLastRead(null);
-    historyRef.current = {};
-    setHistoryTick((t) => t + 1);
+    clearHistory();
+    setSource('live');
+    setFileInfo(null);
+    setSelectedKey(null);
+    setFilter('');
     setStatus('offline');
     setStatusMsg('No BLE device connected');
   };
@@ -219,6 +225,10 @@ export default function BleExplorer() {
         acceptAllDevices: true,
         optionalServices: buildOptionalServices(customServices)
       });
+      // A different device (or leaving the sample / a file) starts from a clean slate.
+      if (dev !== lastDeviceRef.current || source !== 'live') {
+        resetState();
+      }
       lastDeviceRef.current = dev;
       setPairingHint(null);
       setValues({});
@@ -233,6 +243,9 @@ export default function BleExplorer() {
         const midRead = readingRef.current;
         addLog(midRead ? 'Device disconnected while reading values: it probably needs pairing.' : 'Device disconnected.', 'err');
         if (midRead) setPairingHint('dropped');
+        // Subscriptions die with the link; forget them so Subscribe works after a reconnect.
+        teardownNotifications();
+        setValues((all) => Object.fromEntries(Object.entries(all).map(([k, v]) => [k, v.notifying ? { ...v, notifying: false } : v])));
         // Keep what was already read on screen; Reconnect picks up from here.
         setServer(null);
         setStatus('offline');
@@ -243,7 +256,8 @@ export default function BleExplorer() {
       await connectTo(dev);
     } catch (err) {
       setBusy(false);
-      setStatus(device ? 'online' : 'warning');
+      // Closing the chooser is not a fault.
+      setStatus(err.name === 'NotFoundError' ? 'offline' : 'warning');
       setStatusMsg(err.message || 'Connection cancelled');
       addLog(`Connect failed: ${err.message}`, 'err');
     }
@@ -262,6 +276,7 @@ export default function BleExplorer() {
     setDevice(dev);
     setServer(gatt);
     setTree(gattTree);
+    setSource('live');
 
     setStatus('online');
     setStatusMsg(`${dev.name || 'Unnamed device'} • ${gattTree.length} service(s)`);
@@ -338,8 +353,53 @@ export default function BleExplorer() {
     }
   };
 
-  // Writes go through the inline composer (formats, preview, history).
-  const handleWrite = (ch) => setWriteTarget(ch);
+  const handleRead = async (ch) => {
+    try {
+      const parsed = parseCharacteristicValue(ch.uuid, await ch._ref.readValue());
+      setValues((v) => ({ ...v, [ch.uuid]: { ...parsed, ts: Date.now(), notifying: v[ch.uuid]?.notifying } }));
+      addLog(`Read ${ch.name}: ${parsed.hex || '(empty)'}`, 'ok');
+    } catch (err) {
+      setValues((v) => ({ ...v, [ch.uuid]: { error: err.message, ts: Date.now() } }));
+      if (isPairingError(err.message)) setPairingHint('protected');
+      addLog(`Read ${ch.name} failed: ${err.message}`, 'err');
+    }
+  };
+
+  const showSnapshot = (kind, snap, message) => {
+    lastDeviceRef.current = null;
+    setPairingHint(null);
+    resetState();
+    setSource(kind);
+    setDevice(snap.device);
+    setTree(snap.tree);
+    setValues(snap.values);
+    historyRef.current = snap.history || {};
+    setHistoryTick((t) => t + 1);
+    setStatusMsg(message);
+  };
+
+  const handleSample = () => {
+    showSnapshot('sample', buildBleSample(), SAMPLE_STATUS);
+    setSelectedKey(SAMPLE_SELECTED);
+    addLog('Loaded the sample device.', 'info');
+  };
+
+  const handleOpenFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      if (file.size > GATT_IMPORT_MAX_BYTES) throw new Error('File is larger than 2 MB: not a GATT export.');
+      const snap = parseGattJson(await file.text());
+      showSnapshot('file', snap, `Saved export ${file.name}: read-only.`);
+      setFileInfo({ name: file.name, exportedAt: snap.exportedAt, sample: snap.sample });
+      addLog(`Opened GATT export ${file.name} (${snap.tree.length} services).`, 'ok');
+    } catch (err) {
+      setStatus('warning');
+      setStatusMsg(`${file.name}: ${err.message}`);
+      addLog(`Open ${file.name} failed: ${err.message}`, 'err');
+    }
+  };
 
   const saveCustom = (list) => {
     setCustomServices(list);
@@ -426,9 +486,10 @@ export default function BleExplorer() {
 
   const handleExportGatt = (kind) => {
     if (!tree.length) return;
-    const opts = { toolVersion: pkg.version };
+    const isSample = source === 'sample' || !!fileInfo?.sample;
+    const opts = { toolVersion: pkg.version, sample: isSample };
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const base = `gatt_${(device?.name || 'device').replace(/[^\w-]+/g, '_')}_${stamp}`;
+    const base = `gatt_${isSample ? 'SAMPLE_' : ''}${(device?.name || 'device').replace(/[^\w-]+/g, '_')}_${stamp}`;
     if (kind === 'json') {
       downloadText(JSON.stringify(gattToJson(device, tree, values, opts), null, 2), `${base}.json`, 'application/json');
     } else {
@@ -440,496 +501,205 @@ export default function BleExplorer() {
   const historyTotal = Object.values(historyRef.current).reduce((a, l) => a + l.length, 0);
   const handleDownloadCsv = () => {
     if (!historyTotal) return;
-    downloadText(notificationsToCsv(historyRef.current), `ble_notifications_${new Date().toISOString().replace(/[:.]/g, '-')}.csv`, 'text/csv');
+    downloadText(notificationsToCsv(historyRef.current), `ble_notifications_${source === 'sample' ? 'SAMPLE_' : ''}${new Date().toISOString().replace(/[:.]/g, '-')}.csv`, 'text/csv');
   };
 
   const totalChars = tree.reduce((a, s) => a + s.characteristics.length, 0);
   const totalDescs = tree.reduce((a, s) => a + s.characteristics.reduce((b, c) => b + (c.descriptors?.length || 0), 0), 0);
 
   // --- Render -------------------------------------------------------------
-  return (
-    <div className="w-full max-w-7xl mx-auto p-4 space-y-4 text-slate-200">
-      {/* Header */}
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <div className="flex items-center gap-3">
-          <div className="p-2 rounded-lg bg-blue-950/60 border border-blue-500/30">
-            <Bluetooth className="w-6 h-6 text-blue-400" />
-          </div>
-          <div>
-            <p className="text-xs text-slate-400">
-              Web Bluetooth GATT client — every service, characteristic, descriptor and value on the device
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => handleExportGatt('json')}
-            disabled={tree.length === 0}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/40 text-xs text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <Download className="w-3.5 h-3.5" /> Export JSON
-          </button>
-          <button
-            onClick={() => handleExportGatt('markdown')}
-            disabled={tree.length === 0}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/40 text-xs text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <Download className="w-3.5 h-3.5" /> Export Markdown
-          </button>
-        <StatusBadge
-          status={status}
-          label={status === 'online' ? 'GATT' : status === 'connecting' ? 'LINK' : 'IDLE'}
-          value={status === 'online' ? 'Connected' : 'Offline'}
-          pulse={status === 'connecting'}
-        />
-        </div>
-      </div>
+  const connected = source === 'live' && status === 'online';
+  const connecting = status === 'connecting';
+  const offlineReason = source === 'sample'
+    ? 'Sample device: nothing can be sent. Exit the sample to use hardware.'
+    : source === 'file'
+      ? 'Saved export: read-only, there is no device behind it.'
+      : connected ? '' : 'Not connected. Reconnect to read, subscribe or write.';
 
-      {!bleAvailable && (
-        <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-950/40 border border-amber-500/30 text-amber-300 text-sm">
-          <ShieldAlert className="w-5 h-5 shrink-0" />
+  const lamp = bleLamp({ source, status, busy, reading });
+
+  // The selected characteristic (first one in the tree until the user picks).
+  const flat = tree.flatMap((s) => s.characteristics.map((c) => ({ service: s, ch: c, key: `${s.uuid}|${c.uuid}` })));
+  const selected = flat.find((x) => x.key === selectedKey) || flat[0] || null;
+  const shownTree = filterTree(tree, filter);
+  const shownAdv = source === 'sample' ? { ...SAMPLE_BLE_RSSI, manufacturerData: [] } : adv;
+  const lastDevice = lastDeviceRef.current;
+  const canReconnect = source === 'live' && !connected && !!lastDevice && !connecting;
+  const blocked = connected || connecting || busy;
+
+  const connectButton = (variant) => (
+    <ToolbarButton
+      variant={variant}
+      icon={connecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : BluetoothSearching}
+      label="Scan & Connect"
+      onClick={handleConnect}
+      disabled={!bleAvailable || connecting || source === 'sample'}
+      title={source === 'sample' ? 'Exit the sample first' : !bleAvailable ? 'Web Bluetooth is not available in this browser' : 'Pick a device in the browser chooser'}
+    />
+  );
+
+  const actions = (
+    <>
+      {source !== 'live' ? (
+        <ToolbarButton variant="primary" icon={X} label={source === 'sample' ? 'Exit sample' : 'Close file'} onClick={resetState} />
+      ) : connected ? (
+        <>
+          <ToolbarButton variant="primary" icon={<RefreshCw className={`h-3.5 w-3.5 ${reading ? 'animate-spin' : ''}`} />} label={reading ? 'Reading…' : 'Re-read all'} onClick={() => readEverything(tree)} disabled={reading} />
+          <ToolbarButton variant="danger" icon={Power} label="Disconnect" onClick={handleDisconnect} />
+        </>
+      ) : canReconnect ? (
+        <>
+          <ToolbarButton variant="primary" icon={RefreshCw} label={`Reconnect ${lastDevice.name || 'device'}`} onClick={handleReconnect} />
+          {connectButton('ghost')}
+          <ToolbarButton icon={Power} label="Forget" onClick={handleDisconnect} />
+        </>
+      ) : (
+        connectButton('primary')
+      )}
+    </>
+  );
+
+  const toolbar = (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <ToolbarButton icon={FlaskConical} label="Sample device" onClick={handleSample} disabled={blocked || source === 'sample'} title={blocked ? 'Disconnect first' : 'Explore with made-up data'} />
+      <ToolbarButton icon={FolderOpen} label="Open JSON" onClick={() => fileRef.current?.click()} disabled={blocked} title={blocked ? 'Disconnect first' : 'View a saved GATT export'} />
+      <input ref={fileRef} type="file" accept=".json,application/json" className="hidden" data-testid="ble-open-input" onChange={handleOpenFile} />
+      <ToolbarSeparator />
+      <ToolbarButton icon={FileJson} label="Export JSON" onClick={() => handleExportGatt('json')} disabled={tree.length === 0} />
+      <ToolbarButton icon={FileText} label="Export Markdown" onClick={() => handleExportGatt('markdown')} disabled={tree.length === 0} />
+      <ToolbarButton icon={Download} label="CSV" onClick={handleDownloadCsv} disabled={!historyTotal} title="Download the notification history as CSV" />
+      <ToolbarSeparator />
+      <input
+        aria-label="Custom service UUID"
+        value={customInput}
+        onChange={(e) => setCustomInput(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') handleAddCustom(); }}
+        placeholder="Custom service UUID: ffe0"
+        className="min-w-[12rem] flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 placeholder:text-slate-400"
+      />
+      <ToolbarButton icon={Plus} label="Add service" onClick={handleAddCustom} />
+      {customServices.map((u) => (
+        <span key={u} className="flex max-w-full items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-xs text-slate-200">
+          <span className="truncate">{u}</span>
+          <button title="Remove" onClick={() => saveCustom(customServices.filter((x) => x !== u))} className="text-slate-400 hover:text-rose-300">
+            <X className="h-3 w-3" />
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+
+  const footer = (
+    <>
+      <span className="min-w-0 break-words" data-testid="ble-status">{statusMsg}</span>
+      {lastRead && <span>Last read {lastRead.toLocaleTimeString()}</span>}
+      {log.length > 0 && <span className="min-w-0 truncate text-slate-400">{log[log.length - 1].msg}</span>}
+    </>
+  );
+
+  return (
+    <ProductShell
+      title="Bluetooth LE Explorer"
+      subtitle="GATT client: services, characteristics, values and notifications"
+      icon={Bluetooth}
+      accent="sky"
+      surface="flat"
+      brand="GATT-SCOPE"
+      status={lamp}
+      actions={actions}
+      toolbar={toolbar}
+      footer={footer}
+    >
+      {!bleAvailable && source === 'live' && (
+        <div className="flex shrink-0 items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200">
+          <ShieldAlert className="h-4 w-4 shrink-0" />
           <span>
             Web Bluetooth isn&apos;t available here. Use a Chromium browser (Chrome, Edge) over HTTPS
-            or localhost. Safari and Firefox do not support it.
+            or localhost. Safari and Firefox do not support it. The sample device and saved exports still work.
           </span>
         </div>
       )}
+      {(source === 'sample' || fileInfo?.sample) && (
+        <DemoBanner className="shrink-0">Sample peripheral with made-up values. Nothing here comes from a connected device; connect and write are off.</DemoBanner>
+      )}
+      {pairingHint && <PairingHelp reason={pairingHint} deviceName={lastDevice?.name} onDismiss={() => setPairingHint(null)} />}
 
-      <div className="flex items-start gap-2 p-3 rounded-lg bg-slate-900/60 border border-slate-700/40 text-xs text-slate-400">
-        <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-400" />
-        Web Bluetooth is a GATT <em>client</em>: it connects only to a device you pick in the
-        chooser and cannot passively sniff advertisements. For promiscuous BLE sniffing you need
-        external hardware (e.g. an nRF/Ubertooth over serial).
-      </div>
-
-      {/* Connection + device summary */}
-      <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-700/50 space-y-3">
-        <p className="text-xs text-slate-400">{statusMsg}</p>
-        {pairingHint && <PairingHelp reason={pairingHint} deviceName={lastDeviceRef.current?.name} onDismiss={() => setPairingHint(null)} />}
-        <div className="flex flex-wrap items-center gap-2">
-          {status !== 'online' && lastDeviceRef.current && status !== 'connecting' && (
-            <button
-              onClick={handleReconnect}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/40 text-slate-200 text-sm font-semibold transition"
-            >
-              <RefreshCw className="w-4 h-4" />
-              Reconnect {lastDeviceRef.current.name || 'device'}
-            </button>
+      {tree.length === 0 ? (
+        <EmptyState
+          icon={busy || connecting ? <Loader2 className="h-8 w-8 animate-spin" /> : BluetoothSearching}
+          title={busy ? 'Discovering services…' : connecting ? 'Waiting for the device…' : 'No peripheral connected'}
+          body={(
+            <div className="space-y-2">
+              <p>Power the peripheral, keep it advertising and not connected to another host, then press <b className="text-slate-200">Scan &amp; Connect</b> and pick it in the browser&apos;s chooser.</p>
+              <p>All Bluetooth SIG services and common vendor services (Nordic UART, HM-10, Microchip, Flipper, DFU) are requested automatically. Add any other service UUID before connecting.</p>
+              <p>A web page is a GATT client only: it cannot list or sniff nearby advertisers.</p>
+            </div>
           )}
-          {status !== 'online' ? (
-            <button
-              onClick={handleConnect}
-              disabled={!bleAvailable || status === 'connecting'}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600/80 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-semibold transition"
-            >
-              {status === 'connecting' ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <BluetoothSearching className="w-4 h-4" />
-              )}
-              Scan &amp; Connect
-            </button>
-          ) : (
+          action={(
             <>
-              <button
-                onClick={handleDisconnect}
-                className="flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-900/60 hover:bg-rose-800 border border-rose-500/30 text-rose-200 text-sm font-semibold transition"
-              >
-                <Power className="w-4 h-4" />
-                Disconnect
-              </button>
-              <button
-                onClick={() => readEverything(tree)}
-                disabled={reading}
-                className="flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/40 text-slate-200 text-sm font-semibold transition disabled:opacity-50"
-              >
-                <RefreshCw className={`w-4 h-4 ${reading ? 'animate-spin' : ''}`} />
-                {reading ? 'Reading…' : 'Re-read all'}
-              </button>
-              {lastRead && <span className="text-[11px] text-slate-500">last read {lastRead.toLocaleTimeString()}</span>}
+              <ToolbarButton icon={FlaskConical} label="Load sample" onClick={handleSample} disabled={blocked} />
+              <ToolbarButton icon={FolderOpen} label="Open a saved export" onClick={() => fileRef.current?.click()} disabled={blocked} />
             </>
           )}
-        </div>
-        <div className="space-y-1.5">
-          <div className="text-[11px] text-slate-500">
-            All Bluetooth SIG services and common vendor services (Nordic UART, HM-10, Microchip, Flipper, DFU)
-            are requested automatically. Add any other service UUID your device uses so the browser exposes it.
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              value={customInput}
-              onChange={(e) => setCustomInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleAddCustom(); }}
-              placeholder="ffe0 or 0000aaaa-0000-1000-8000-00805f9b34fb"
-              className="flex-1 min-w-[16rem] px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-200 placeholder:text-slate-600"
-            />
-            <button
-              onClick={handleAddCustom}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/40 text-xs text-slate-200"
-            >
-              <Plus className="w-3.5 h-3.5" /> Add service
-            </button>
-          </div>
-          {customServices.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {customServices.map((u) => (
-                <span key={u} className="flex items-center gap-1 px-2 py-0.5 rounded border border-slate-700 bg-slate-950 text-[11px] font-mono text-slate-300">
-                  {u}
-                  <button title="Remove" onClick={() => saveCustom(customServices.filter((x) => x !== u))} className="text-slate-500 hover:text-rose-400">
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-        {device && (
-          <div className="grid grid-cols-2 @sm:grid-cols-5 gap-2 text-xs">
-            <Field label="Name" value={device.name || '(no name)'} />
-            <Field label="Device ID" value={device.id} mono />
-            <Field label="Services" value={tree.length} />
-            <Field label="Characteristics" value={totalChars} />
-            <Field label="Descriptors" value={totalDescs} />
-          </div>
-        )}
-        {device && (
-          <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800 text-xs space-y-1" data-testid="ble-adv">
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] uppercase text-slate-500">Advertisements</span>
-              {advSupported && !advWatching && (
-                <button onClick={handleWatchAdvertisements} className="px-2 py-0.5 rounded border border-slate-600/40 bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200">
-                  Watch advertisements
-                </button>
-              )}
-              {advSupported && advWatching && (
-                <button onClick={handleStopAdvertisements} className="px-2 py-0.5 rounded border border-slate-600/40 bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200">
-                  Stop watching
-                </button>
-              )}
-            </div>
-            {!advSupported && (
-              <div className="text-slate-500">
-                Advertisement watching is not supported in this browser (watchAdvertisements is missing; in Chrome it may be behind
-                chrome://flags/#enable-experimental-web-platform-features).
-              </div>
-            )}
-            {advSupported && !adv && (
-              <div className="text-slate-500">{advWatching ? 'Waiting for the next advertisement from this device…' : 'Not watching.'}</div>
-            )}
-            {adv && (
-              <div className="font-mono text-slate-300 space-y-0.5">
-                <div>RSSI {adv.rssi ?? 'n/a'} dBm · TX power {adv.txPower ?? 'n/a'} dBm · {new Date(adv.ts).toLocaleTimeString()}</div>
-                {adv.manufacturerData.length === 0 && <div className="text-slate-500">No manufacturer data in this advertisement.</div>}
-                {adv.manufacturerData.map((m) => (
-                  <div key={m.companyId} className="break-all">
-                    manufacturer 0x{m.companyId.toString(16).padStart(4, '0')}: {m.hex || '(empty)'}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-        {historyTotal > 0 && (
-          <div className="rounded-lg bg-slate-950/60 border border-slate-800 text-xs" data-testid="ble-history">
-            <div className="flex items-center gap-2 px-2 py-1.5">
-              <button onClick={() => setHistoryOpen((o) => !o)} className="flex items-center gap-1 text-slate-300 font-semibold">
-                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${historyOpen ? '' : '-rotate-90'}`} />
-                Notification history ({historyTotal})
-              </button>
-              <button onClick={handleDownloadCsv} className="ml-auto flex items-center gap-1 px-2 py-0.5 rounded border border-slate-600/40 bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200">
-                <Download className="w-3 h-3" /> Download CSV
-              </button>
-            </div>
-            {historyOpen && (
-              <div className="px-2 pb-2 space-y-2">
-                {Object.entries(historyRef.current).map(([uuid, list]) => {
-                  const nums = list.map((r) => r.numeric).filter((n) => n != null);
-                  return (
-                    <div key={uuid} className="space-y-0.5">
-                      <div className="font-mono text-[11px] text-slate-400 break-all">{list[0]?.name} · {uuid} · {list.length} entries</div>
-                      {nums.length > 1 && <NumericSparkline values={nums.slice(-60)} />}
-                      <div className="font-mono text-[11px] max-h-32 overflow-y-auto">
-                        {list.slice(-20).reverse().map((r, i) => (
-                          <div key={`${r.ts}-${i}`} className="text-slate-300 break-all">
-                            <span className="text-slate-600">{new Date(r.ts).toLocaleTimeString()}</span> {r.hex || '(empty)'}{r.decoded ? ` · ${r.decoded}` : ''}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {busy && (
-        <div className="flex items-center gap-2 text-sm text-slate-400">
-          <Loader2 className="w-4 h-4 animate-spin" /> Discovering services…
-        </div>
-      )}
-
-      {/* GATT tree: everything, always expanded */}
-      {tree.map((service) => (
-        <div key={service.uuid} className="rounded-xl bg-slate-900/60 border border-slate-700/50">
-          <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-slate-800">
-            <Radio className="w-4 h-4 text-blue-400" />
-            <span className="text-sm font-semibold text-slate-100">{service.name}</span>
-            {service.short != null && <span className="text-[11px] font-mono text-blue-300">{hex16(service.short)}</span>}
-            <span className="text-[11px] font-mono text-slate-500 break-all">{service.uuid}</span>
-            <span className="ml-auto text-[11px] text-slate-500">
-              {service.assigned ? 'SIG-assigned' : 'vendor-specific'} · {service.characteristics.length} characteristic{service.characteristics.length === 1 ? '' : 's'}
-            </span>
-            {looksLikeUart(service.uuid, service.characteristics) && (
-              <button
-                onClick={() => handleUseAsSerial(service)}
-                disabled={serialConnected && serialTransport === 'ble'}
-                title={uartProfileFor(service.uuid)
-                  ? 'Open this UART service in the Terminal and the other serial tools'
-                  : 'This service has a notifying and a writable characteristic. Open it as a serial port'}
-                className="flex items-center gap-1 px-2 py-1 rounded border border-sky-500/40 bg-sky-950/40 hover:bg-sky-900/50 text-[11px] text-sky-300 disabled:opacity-40"
-              >
-                <TerminalSquare className="w-3.5 h-3.5" />
-                {serialConnected && serialTransport === 'ble' ? 'Serial port open' : 'Use as serial port'}
-              </button>
-            )}
-          </div>
-
-          <div className="p-3 space-y-2">
-            {service.characteristics.length === 0 && (
-              <div className="text-xs text-slate-500 px-1">No characteristics exposed.</div>
-            )}
-            {service.characteristics.map((ch) => {
-              const val = values[ch.uuid];
-              return (
-                <div key={ch.uuid} className="px-3 py-2.5 rounded-lg bg-slate-950/60 border border-slate-800 space-y-2">
-                  <div className="flex items-start gap-2 flex-wrap">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-200">{ch.name}</span>
-                        {ch.short != null && <span className="text-[11px] font-mono text-blue-300">{hex16(ch.short)}</span>}
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-500 break-all">{ch.uuid}</div>
-                    </div>
-                    <div className="ml-auto flex items-center gap-1">
-                      {(ch.properties.write || ch.properties.writeWithoutResponse) && (
-                        <IconBtn title="Write" onClick={() => handleWrite(ch)}>
-                          <Pencil className="w-3.5 h-3.5" />
-                        </IconBtn>
-                      )}
-                      {(ch.properties.notify || ch.properties.indicate) && (
-                        <IconBtn
-                          title={val?.notifying ? 'Unsubscribe' : 'Subscribe'}
-                          active={val?.notifying}
-                          onClick={() => handleToggleNotify(ch)}
-                        >
-                          {val?.notifying ? <BellOff className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
-                        </IconBtn>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-1">
-                    {PROP_LABELS.filter(([k]) => ch.properties[k]).map(([k, label]) => (
-                      <span key={k} className="px-1.5 py-0.5 rounded border border-slate-700 text-[10px] text-slate-300">{label}</span>
-                    ))}
-                  </div>
-
-                  <ValueBlock val={val} canRead={ch.properties.read} canNotify={ch.properties.notify || ch.properties.indicate} />
-
-                  {ch.descriptors?.length > 0 && (
-                    <div className="pl-3 border-l border-slate-800 space-y-1.5">
-                      {ch.descriptors.map((d) => {
-                        const dvv = values[`${ch.uuid}/${d.uuid}`];
-                        return (
-                          <div key={d.uuid} className="text-xs">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Tag className="w-3 h-3 text-slate-500" />
-                              <span className="text-slate-300">{d.name}</span>
-                              {d.short != null && <span className="font-mono text-[11px] text-blue-300">{hex16(d.short)}</span>}
-                              <span className="font-mono text-[11px] text-slate-600 break-all">{d.uuid}</span>
-                            </div>
-                            {dvv?.error ? (
-                              <div className="font-mono text-rose-400 ml-5">{dvv.error}</div>
-                            ) : dvv ? (
-                              <div className="font-mono ml-5 space-y-0.5">
-                                {dvv.text && <div className="text-emerald-400">{dvv.text}</div>}
-                                <div className="text-slate-400 break-all"><span className="text-slate-600">hex</span> {dvv.hex || '(empty)'}</div>
-                              </div>
-                            ) : (
-                              <div className="font-mono text-slate-600 ml-5">reading…</div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ))}
-
-      {writeTarget && (
-        <WriteComposer
-          key={writeTarget.uuid}
-          ch={writeTarget}
-          onClose={() => setWriteTarget(null)}
-          onWritten={() => { if (writeTarget.properties.read) readEverything(tree); }}
-          addLog={addLog}
         />
+      ) : (
+        <>
+          <DeviceCard
+            device={device}
+            tree={tree}
+            source={source}
+            connected={connected}
+            fileInfo={fileInfo}
+            adv={shownAdv}
+            advSupported={advSupported}
+            advWatching={advWatching}
+            onWatch={handleWatchAdvertisements}
+            onStopWatch={handleStopAdvertisements}
+          />
+          <div className="flex min-h-[26rem] flex-1 flex-col">
+            <SplitPane
+              initial={0.44}
+              min={240}
+              left={(
+                <GattTree
+                  tree={shownTree}
+                  values={values}
+                  selectedKey={selected?.key}
+                  onSelect={setSelectedKey}
+                  filter={filter}
+                  onFilter={setFilter}
+                  onUseAsSerial={handleUseAsSerial}
+                  serialBusy={serialConnected && serialTransport === 'ble'}
+                  offlineReason={offlineReason}
+                />
+              )}
+              right={selected && (
+                <CharacteristicPane
+                  key={selected.key}
+                  service={selected.service}
+                  ch={selected.ch}
+                  val={values[selected.ch.uuid]}
+                  values={values}
+                  history={historyRef.current[selected.ch.uuid]}
+                  offlineReason={offlineReason}
+                  onRead={handleRead}
+                  onToggleNotify={handleToggleNotify}
+                  onWritten={() => { if (selected.ch.properties.read) readEverything(tree); }}
+                  addLog={addLog}
+                />
+              )}
+            />
+          </div>
+          <Dock
+            history={historyRef.current}
+            log={log}
+            onDownloadCsv={handleDownloadCsv}
+            dfu={source === 'live' && tree.some((s) => s.short === 0xfe59)
+              ? <DfuPanel key={device?.id} tree={tree} addLog={addLog} />
+              : null}
+          />
+        </>
       )}
-      {tree.length > 0 && <DfuPanel tree={tree} addLog={addLog} />}
-
-      {/* Log */}
-      <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
-        <div className="flex items-center gap-2">
-          <BluetoothConnected className="w-4 h-4 text-slate-400" />
-          <span className="text-sm font-semibold text-slate-300">Session Log</span>
-        </div>
-        <div className="font-mono text-xs space-y-0.5 max-h-56 overflow-y-auto">
-          {log.length === 0 && <div className="text-slate-600">No activity yet.</div>}
-          {log.map((entry, i) => (
-            <div
-              key={i}
-              className={
-                entry.kind === 'err'
-                  ? 'text-rose-400'
-                  : entry.kind === 'ok'
-                    ? 'text-emerald-400'
-                    : 'text-slate-400'
-              }
-            >
-              <span className="text-slate-600">{entry.ts}</span> {entry.msg}
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function NumericSparkline({ values }) {
-  const w = 160;
-  const h = 24;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const pts = values
-    .map((v, i) => `${((i / (values.length - 1)) * w).toFixed(1)},${(h - 2 - ((v - min) / span) * (h - 4)).toFixed(1)}`)
-    .join(' ');
-  return (
-    <svg width={w} height={h} role="img" aria-label={`sparkline ${min} to ${max}`} className="text-blue-400">
-      <polyline points={pts} fill="none" stroke="currentColor" strokeWidth="1.5" />
-    </svg>
-  );
-}
-
-function Field({ label, value, mono }) {
-  return (
-    <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800 min-w-0">
-      <div className="text-[10px] uppercase text-slate-500">{label}</div>
-      <div className={`text-slate-200 break-all ${mono ? 'font-mono text-[11px]' : ''}`}>{String(value)}</div>
-    </div>
-  );
-}
-
-// Everything known about a characteristic's value.
-function ValueBlock({ val, canRead, canNotify }) {
-  if (!canRead && !val?.hex && val?.hex !== '') {
-    return (
-      <div className="text-xs text-slate-500">
-        {canNotify ? 'Not readable. Subscribe to see its values.' : 'Not readable (write-only).'}
-      </div>
-    );
-  }
-  if (!val) return <div className="text-xs font-mono text-slate-600">reading…</div>;
-  if (val.error) return <div className="text-xs font-mono text-rose-400">Read refused: {val.error}</div>;
-  return (
-    <div className="text-xs font-mono space-y-0.5">
-      {val.decoded && (
-        <div className="text-emerald-400">{val.decoded.label}: {val.decoded.text}</div>
-      )}
-      {val.formatted && val.formatted !== val.decoded && (
-        <div className="text-emerald-400">{val.formatted.label}: {val.formatted.text}</div>
-      )}
-      <div className="text-slate-300 break-all">
-        <span className="text-slate-600">hex</span> {val.hex || '(empty)'}
-        {val.notifying && <span className="ml-2 text-blue-400">● live</span>}
-      </div>
-      {val.byteLength > 0 && (
-        <div className="text-slate-400 break-all"><span className="text-slate-600">ascii</span> {val.ascii}</div>
-      )}
-      {val.numbers?.length > 0 && (
-        <div className="text-slate-400">
-          {val.numbers.map(([k, n]) => (
-            <span key={k} className="mr-3"><span className="text-slate-600">{k}</span> {String(n)}</span>
-          ))}
-        </div>
-      )}
-      <div className="text-slate-600">
-        {val.byteLength} byte{val.byteLength === 1 ? '' : 's'}{val.ts ? ` · ${new Date(val.ts).toLocaleTimeString()}` : ''}
-      </div>
-    </div>
-  );
-}
-
-function IconBtn({ children, title, onClick, active }) {
-  return (
-    <button
-      title={title}
-      onClick={onClick}
-      className={`p-1.5 rounded border transition ${
-        active
-          ? 'bg-blue-900/50 border-blue-500/40 text-blue-300'
-          : 'bg-slate-800 border-slate-600/40 text-slate-300 hover:bg-slate-700'
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
-
-// Web Bluetooth has no API for a page to send a passkey: the code is entered in
-// the browser's or the operating system's pairing prompt. This explains how.
-function PairingHelp({ reason, deviceName, onDismiss }) {
-  const name = deviceName || 'the device';
-  const isWindows = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
-  const isMac = typeof navigator !== 'undefined' && /Mac OS X/i.test(navigator.userAgent);
-  return (
-    <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-950/30 text-xs text-amber-100 space-y-2">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2 font-semibold text-amber-300">
-          <KeyRound className="w-4 h-4" />
-          {reason === 'dropped' ? `${name} dropped the connection while values were being read` : `Some values on ${name} need pairing`}
-        </div>
-        <button onClick={onDismiss} title="Dismiss" className="text-amber-400/70 hover:text-amber-200"><X className="w-3.5 h-3.5" /></button>
-      </div>
-      <p className="text-amber-100/80">
-        The device wants an encrypted, paired link, often with a PIN or passkey. Browsers don&apos;t let a web page enter
-        that code, so pair it once with the computer, then reconnect here:
-      </p>
-      <ol className="list-decimal ml-5 space-y-1 text-amber-100/90">
-        <li>
-          Some browser versions show their own pairing prompt when you reconnect. If one appears, type the code there.
-        </li>
-        <li>
-          {isWindows ? (
-            <>Otherwise open <a href="ms-settings:bluetooth" className="underline text-amber-300">Windows Bluetooth settings</a> → <b>Add device</b> → <b>Bluetooth</b>, pick {name} and enter its code.</>
-          ) : isMac ? (
-            <>Otherwise open <b>System Settings → Bluetooth</b>, click <b>Connect</b> next to {name} and enter its code.</>
-          ) : (
-            <>Otherwise pair {name} in your system&apos;s Bluetooth settings (or <code>bluetoothctl pair</code>) and enter its code.</>
-          )}
-        </li>
-        <li>Click <b>Reconnect</b> above. Reads now go over the encrypted link.</li>
-      </ol>
-      <p className="text-amber-100/60">
-        Common default codes are 000000, 123456 or 1234; devices with a screen show the code to type.
-        If {name} is already paired and still refuses, remove it from the system&apos;s Bluetooth list and pair again.
-      </p>
-    </div>
+    </ProductShell>
   );
 }

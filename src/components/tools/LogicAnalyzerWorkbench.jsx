@@ -1,78 +1,71 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
-  Activity,
-  Play,
-  ZoomIn,
-  ZoomOut,
-  Maximize2,
-  Layers,
-  Download,
-  AlertTriangle,
-  Usb,
-  Upload,
-  Unplug,
-  ChevronLeft,
-  ChevronRight,
-  Crosshair,
-  FileUp,
-  Save
+  Activity, AlertTriangle, ChevronLeft, ChevronRight, Crosshair, Download, FileUp, FlaskConical,
+  Maximize2, Play, Save, Unplug, Upload, Usb, ZoomIn, ZoomOut
 } from 'lucide-react';
 import { SAMPLE_RATES, SumpAnalyzer, Fx2LogicAnalyzer } from '../../utils/logicAnalyzerDriver';
 import {
-  DECODERS,
-  runStack,
-  serializeLogicSession,
-  parseLogicSession,
-  i2cTransactions,
-  estimateBaud,
-  findTrigger,
-  measureChannel,
-  exportVcd,
-  importVcdFile,
-  exportSigrok,
-  importSigrok
+  DECODERS, runStack, serializeLogicSession, parseLogicSession, estimateBaud, findTrigger,
+  exportVcd, importVcdFile, exportSigrok, importSigrok
 } from '../../utils/logicDecoders';
+import {
+  applySoftwareTrigger, describeTriggers, findSoftwareTrigger, isAnalyzerGone, logicLamp, nextTriggerKind,
+  setChannelTrigger, sumpTriggerFrom
+} from '../../utils/logicAnalyzerView';
+import { buildLogicSample } from '../../data/samples/logic-analyzerSample';
 import { SerialLink } from '../../utils/serialLink';
 import { parseIntelHex } from '../../utils/firmwareParser';
-
 import { useSessionError } from '../../utils/sessionLog';
-const CHANNEL_DEFAULTS = [
-  { id: 0, name: 'D0', color: '#22d3ee' },
-  { id: 1, name: 'D1', color: '#38bdf8' },
-  { id: 2, name: 'D2', color: '#fbbf24' },
-  { id: 3, name: 'D3', color: '#f59e0b' },
-  { id: 4, name: 'D4', color: '#34d399' },
-  { id: 5, name: 'D5', color: '#10b981' },
-  { id: 6, name: 'D6', color: '#a855f7' },
-  { id: 7, name: 'D7', color: '#f43f5e' }
-];
+import { DemoBanner } from '../common/DemoNotice';
+import { ProductShell, EmptyState, SplitPane, Toolbar, ToolbarButton, ToolbarSeparator } from '../common/product';
+import Timeline from './logicAnalyzer/Timeline';
+import { DecoderSettings, ResultsPane, field } from './logicAnalyzer/views';
+import { fmtHz, fmtTime } from './logicAnalyzer/format';
 
-const PALETTE = CHANNEL_DEFAULTS.map((c) => c.color);
-const makeChannels = (count, prev = []) => Array.from({ length: count }, (_, i) => ({ id: i, name: prev[i]?.name || `D${i}`, color: PALETTE[i % PALETTE.length] }));
+const makeChannels = (count, prev = []) => Array.from({ length: count }, (_, i) => ({ id: i, name: prev[i]?.name || `D${i}` }));
+const DEPTHS = [1024, 4096, 10000, 25000, 50000, 100000, 250000, 1000000];
+const SAMPLE_REASON = 'Sample capture: exit the sample to use hardware.';
+const MAX_SOFT_TRIGGER = 4_000_000;
 
-const KIND_COLORS = { data: '#0e7490', control: '#047857', error: '#be123c' };
-const CHANNEL_HEIGHT = 45;
-const TOP_MARGIN = 30;
+let decoderSeq = 0;
+/** One decoder row: its protocol, channel mapping, options and stacked decoder. */
+function makeDecoder(id, { channels, params, stackId = '' } = {}) {
+  decoderSeq += 1;
+  return {
+    key: `dec${decoderSeq}`, id, stackId,
+    channels: { ...DECODERS[id].channels, ...channels },
+    params: { ...DECODERS[id].params, ...params }
+  };
+}
 
-const fmtTime = (seconds) => {
-  const a = Math.abs(seconds);
-  if (a >= 1) return `${seconds.toFixed(3)} s`;
-  if (a >= 1e-3) return `${(seconds * 1e3).toFixed(3)} ms`;
-  if (a >= 1e-6) return `${(seconds * 1e6).toFixed(2)} µs`;
-  return `${(seconds * 1e9).toFixed(0)} ns`;
-};
-const fmtHz = (hz) => (hz >= 1e6 ? `${(hz / 1e6).toFixed(3)} MHz` : hz >= 1e3 ? `${(hz / 1e3).toFixed(2)} kHz` : `${hz.toFixed(1)} Hz`);
+function runDecoder(dec, samples, rate) {
+  const fail = (e) => [{ type: 'error', start: 0, end: 0, kind: 'error', label: e.message }];
+  const def = DECODERS[dec.id];
+  let items = [];
+  if (samples.length) {
+    try { items = def.run(samples, dec.channels, dec.params, rate); } catch (e) { items = fail(e); }
+  }
+  const stackDef = def.stack?.find((x) => x.id === dec.stackId) || null;
+  let stacked = [];
+  if (stackDef && items.length) {
+    try { stacked = runStack(dec.id, stackDef.id, items, dec.params); } catch (e) { stacked = fail(e); }
+  }
+  return { ...dec, channelsMap: dec.channels, items, stackDef, stacked, errors: items.filter((d) => d.kind === 'error').length };
+}
 
-const PARAM_CHOICES = {
-  parity: ['none', 'even', 'odd', 'mark', 'space'],
-  dataBits: [5, 6, 7, 8, 9],
-  stopBits: [1, 1.5, 2],
-  mode: [0, 1, 2, 3],
-  wordSize: [8, 16, 32],
-  order: ['GRB', 'RGB', 'BRG'],
-  protocol: ['nec', 'rc5'],
-  bitrate: [125000, 250000, 500000, 1000000]
-};
+/** Everything the screen holds while the sample capture is open. */
+function sampleState() {
+  const s = buildLogicSample();
+  return {
+    samples: s.samples,
+    rate: s.sampleRate,
+    channels: s.names.map((name, id) => ({ id, name })),
+    decoders: s.decoders.map((d) => makeDecoder(d.id, d)),
+    origin: { kind: 'sample', label: 'Sample capture: I2C and UART' },
+    zoom: s.samples.length / 6000, // the first 1.5 ms, so the decoded bytes are readable
+    cursors: [240, 280] // one SCL period
+  };
+}
 
 const downloadBlob = (data, name, type = 'application/octet-stream') => {
   const url = URL.createObjectURL(new Blob([data], { type }));
@@ -83,205 +76,78 @@ const downloadBlob = (data, name, type = 'application/octet-stream') => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
-export default function LogicAnalyzerWorkbench() {
+export default function LogicAnalyzerWorkbench({ initialSample = false }) {
+  const [init] = useState(() => (initialSample ? sampleState() : null));
   const [sampleRate, setSampleRate] = useState(4000000); // 4 MHz
   const [sampleDepth, setSampleDepth] = useState(25000);
   const [isCapturing, setIsCapturing] = useState(false);
-  // Where captures come from: null (nothing connected), 'sump', 'fx2' or 'file'.
+  // What Run talks to: null (nothing), 'sump' or 'fx2'.
   const [source, setSource] = useState(null);
   const [deviceLabel, setDeviceLabel] = useState('');
+  // Where the capture on screen came from: { kind: 'device' | 'file' | 'sample', label }.
+  const [origin, setOrigin] = useState(init?.origin ?? null);
+  const [unplugged, setUnplugged] = useState(false);
+  const [needsFirmware, setNeedsFirmware] = useState(false);
   const [error, setError] = useSessionError('Logic Analyzer');
   const [notice, setNotice] = useState('');
   const [progress, setProgress] = useState(0);
-  const [triggerMask, setTriggerMask] = useState('00');
-  const [triggerValue, setTriggerValue] = useState('00');
-  const [edgeKind, setEdgeKind] = useState('none');     // 'none' | 'rising' | 'falling'
-  const [edgeChannel, setEdgeChannel] = useState(0);
-  const [preTrigger, setPreTrigger] = useState(0);      // percent of the capture before the trigger
+  const [triggers, setTriggers] = useState({});
+  const [preTrigger, setPreTrigger] = useState(10); // percent of the capture before the trigger
   const [wideFx2, setWideFx2] = useState(false);
-  const [channelCount, setChannelCount] = useState(8);
   const [triggerIndex, setTriggerIndex] = useState(null);
   const [maxSamples, setMaxSamples] = useState(null);
-  const [stackId, setStackId] = useState('');
-  const sessionRef = useRef(null);
-  const [captureRate, setCaptureRate] = useState(null); // rate the device actually used
+  const [captureRate, setCaptureRate] = useState(init?.rate ?? null); // rate of the capture on screen
   const sumpRef = useRef(null);
   const fx2Ref = useRef(null);
   const fwInputRef = useRef(null);
   const importRef = useRef(null);
+  const sessionRef = useRef(null);
 
   // Digital sample buffer: Uint8Array for up to 8 channels, Uint16Array / Uint32Array for wider devices. Empty until a capture.
-  const [samples, setSamples] = useState(() => new Uint8Array(0));
-  const [channels, setChannels] = useState(CHANNEL_DEFAULTS);
-  const annotationY = TOP_MARGIN + channelCount * CHANNEL_HEIGHT + 4;
-  const canvasHeight = annotationY + (stackId ? 50 : 26);
+  const [samples, setSamples] = useState(() => init?.samples ?? new Uint8Array(0));
+  const [channels, setChannels] = useState(() => init?.channels ?? makeChannels(8));
+  const channelCount = channels.length;
 
-  // Protocol decoder: which one, and each decoder's channel mapping and options.
-  const [decoderId, setDecoderId] = useState('i2c');
-  const [decoderConfig, setDecoderConfig] = useState(() => Object.fromEntries(
-    Object.entries(DECODERS).map(([id, d]) => [id, { channels: { ...d.channels }, params: { ...d.params } }])
-  ));
+  const [hideIdle, setHideIdle] = useState(!!init);
+  const [decoders, setDecoders] = useState(() => init?.decoders ?? [makeDecoder('i2c')]);
+  const [activeKey, setActiveKey] = useState(null);
 
   // View: `zoom` 1 shows the whole capture; `viewOffset` is the first visible sample.
-  const [zoomLevel, setZoomLevel] = useState(1);
+  const [zoomLevel, setZoomLevel] = useState(init?.zoom ?? 1);
   const [viewOffset, setViewOffset] = useState(0);
-  const [cursorA, setCursorA] = useState(0);
-  const [cursorB, setCursorB] = useState(0);
+  const [cursorA, setCursorA] = useState(init?.cursors[0] ?? 0);
+  const [cursorB, setCursorB] = useState(init?.cursors[1] ?? 0);
 
-  // Software trigger search over the captured buffer.
+  // Software search over the captured buffer.
   const [search, setSearch] = useState({ kind: 'rising', channel: 0, mask: '03', value: '01', maxWidth: 2 });
 
-  const canvasRef = useRef(null);
   const rate = captureRate || sampleRate;
   const visibleSamples = Math.max(50, Math.floor(samples.length / zoomLevel) || 1200);
+  const sampleMode = origin?.kind === 'sample';
 
-  const cfg = decoderConfig[decoderId];
-  const decoded = useMemo(() => {
-    if (!samples.length) return [];
-    try {
-      return DECODERS[decoderId].run(samples, cfg.channels, cfg.params, rate);
-    } catch (e) {
-      return [{ type: 'error', start: 0, end: 0, kind: 'error', label: e.message }];
-    }
-  }, [samples, decoderId, cfg, rate]);
+  const results = useMemo(() => decoders.map((d) => runDecoder(d, samples, rate)), [decoders, samples, rate]);
+  const active = results.find((r) => r.key === activeKey) || results[0] || null;
+  const lanes = useMemo(() => results.flatMap((r) => [
+    { key: r.key, label: DECODERS[r.id].label, items: r.items },
+    ...(r.stackDef ? [{ key: `${r.key}-stack`, label: r.stackDef.label, items: r.stacked }] : [])
+  ]), [results]);
 
-  const stackDef = DECODERS[decoderId].stack?.find((x) => x.id === stackId) || null;
-  const stacked = useMemo(() => {
-    if (!stackDef || !decoded.length) return [];
-    try {
-      return runStack(decoderId, stackDef.id, decoded, cfg.params);
-    } catch (e) {
-      return [{ type: 'error', start: 0, end: 0, kind: 'error', label: e.message }];
-    }
-  }, [decoded, decoderId, stackDef, cfg]);
-
-  const measurements = useMemo(
-    () => (samples.length ? channels.map((c) => measureChannel(samples, c.id, rate)) : []),
-    [samples, channels, rate]
+  // Bits that change anywhere in the capture: the rest are idle probes.
+  const busyBits = useMemo(() => {
+    let bits = 0;
+    for (let i = 1; i < samples.length; i++) bits |= samples[i] ^ samples[i - 1];
+    return bits >>> 0;
+  }, [samples]);
+  const shownChannels = useMemo(
+    () => (hideIdle && busyBits ? channels.filter((c) => (busyBits >>> c.id) & 1) : channels),
+    [channels, hideIdle, busyBits]
   );
 
-  const updateDecoder = (part, key, value) => setDecoderConfig((prev) => ({
-    ...prev,
-    [decoderId]: { ...prev[decoderId], [part]: { ...prev[decoderId][part], [key]: value } }
-  }));
-
-  // Canvas Drawing Routine
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    const width = canvas.width;
-    const height = canvas.height;
-
-    ctx.fillStyle = '#030712';
-    ctx.fillRect(0, 0, width, height);
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1;
-    for (let c = 0; c <= channelCount; c++) {
-      const y = TOP_MARGIN + c * CHANNEL_HEIGHT;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
-      ctx.stroke();
-    }
-    if (!samples.length) return;
-
-    const samplesPerPixel = visibleSamples / width;
-    const xOf = (sample) => (sample - viewOffset) / samplesPerPixel;
-
-    // Waveforms: each pixel covers a range of samples, so draw a vertical
-    // bar wherever a pixel holds both levels (keeps short pulses visible).
-    for (let ch = 0; ch < channelCount; ch++) {
-      const mask = 1 << ch;
-      const low = TOP_MARGIN + ch * CHANNEL_HEIGHT + 35;
-      const high = low - 24;
-      ctx.strokeStyle = channels[ch].color;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      let last = null;
-      for (let x = 0; x < width; x++) {
-        const from = Math.floor(viewOffset + x * samplesPerPixel);
-        if (from >= samples.length) break;
-        const to = Math.min(samples.length, Math.max(from + 1, Math.floor(viewOffset + (x + 1) * samplesPerPixel)));
-        let any1 = false;
-        let any0 = false;
-        for (let i = from; i < to && !(any1 && any0); i++) {
-          if (samples[i] & mask) any1 = true; else any0 = true;
-        }
-        const endHigh = (samples[to - 1] & mask) !== 0;
-        if (x === 0) ctx.moveTo(x, (samples[from] & mask) ? high : low);
-        if (any1 && any0) {
-          ctx.lineTo(x, last ? high : low);
-          ctx.lineTo(x, high);
-          ctx.lineTo(x, low);
-          ctx.lineTo(x, endHigh ? high : low);
-        } else {
-          const y = any1 ? high : low;
-          if (last !== null && last !== any1) ctx.lineTo(x, last ? high : low);
-          ctx.lineTo(x, y);
-        }
-        last = endHigh;
-      }
-      ctx.stroke();
-    }
-
-    // Decoder annotations (and the stacked decoder's lane below them)
-    ctx.font = 'bold 10px monospace';
-    ctx.textAlign = 'center';
-    const drawLane = (items, y) => {
-      for (const item of items) {
-        const x0 = xOf(item.start);
-        const x1 = Math.max(x0 + 2, xOf(item.end));
-        if (x1 < 0 || x0 > width) continue;
-        ctx.fillStyle = KIND_COLORS[item.kind] || KIND_COLORS.data;
-        ctx.fillRect(x0, y, x1 - x0, 20);
-        const textW = ctx.measureText(item.label).width;
-        if (textW < x1 - x0 - 4) {
-          ctx.fillStyle = '#f8fafc';
-          ctx.fillText(item.label, (x0 + x1) / 2, y + 14);
-        }
-      }
-    };
-    drawLane(decoded, annotationY);
-    if (stackDef) drawLane(stacked, annotationY + 24);
-
-    const drawCursor = (sampleIdx, color, label) => {
-      const x = xOf(sampleIdx);
-      if (x < 0 || x > width) return;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([4, 2]);
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, height);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = color;
-      ctx.fillRect(x - 12, 5, 24, 16);
-      ctx.fillStyle = '#000';
-      ctx.textAlign = 'center';
-      ctx.fillText(label, x, 16);
-    };
-    drawCursor(cursorA, '#22d3ee', 'A');
-    drawCursor(cursorB, '#fbbf24', 'B');
-    if (triggerIndex !== null && triggerIndex !== undefined) {
-      const tx = xOf(triggerIndex);
-      if (tx >= 0 && tx <= width) {
-        ctx.strokeStyle = '#f43f5e';
-        ctx.setLineDash([2, 3]);
-        ctx.beginPath();
-        ctx.moveTo(tx, 0);
-        ctx.lineTo(tx, height);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = '#f43f5e';
-        ctx.fillText('T', tx, 14);
-      }
-    }
-  }, [samples, visibleSamples, viewOffset, channels, channelCount, cursorA, cursorB, decoded, stacked, stackDef, triggerIndex, annotationY]);
-
-  const deltaSeconds = Math.abs(cursorB - cursorA) / rate;
-  const frequencyHz = deltaSeconds > 0 ? 1 / deltaSeconds : 0;
+  const patchActive = (patch) => {
+    if (!active) return;
+    setDecoders((prev) => prev.map((d) => (d.key === active.key ? { ...d, ...patch(d) } : d)));
+  };
+  const updateDecoder = (part, key, value) => patchActive((d) => ({ [part]: { ...d[part], [key]: value } }));
 
   const clampOffset = (o, vis = visibleSamples) => Math.max(0, Math.min(Math.max(0, samples.length - vis), Math.round(o)));
   const centerOn = (sample, vis = visibleSamples) => setViewOffset(clampOffset(sample - vis / 2, vis));
@@ -293,39 +159,19 @@ export default function LogicAnalyzerWorkbench() {
     setZoomLevel(next);
     setViewOffset(clampOffset(mid - vis / 2, vis));
   };
-
-  // Left click places cursor A, shift-click cursor B.
-  const handleCanvasClick = (e) => {
-    if (!samples.length) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * e.currentTarget.width;
-    const sample = Math.round(viewOffset + (x * visibleSamples) / e.currentTarget.width);
-    if (e.shiftKey) setCursorB(sample); else setCursorA(sample);
+  const zoomToCursors = () => {
+    const span = Math.max(50, Math.abs(cursorB - cursorA) * 1.2);
+    const next = Math.max(1, samples.length / span);
+    const vis = Math.max(50, Math.floor(samples.length / next));
+    setZoomLevel(next);
+    setViewOffset(clampOffset((cursorA + cursorB) / 2 - vis / 2, vis));
   };
-
-  const handleWheel = (e) => {
-    if (!samples.length) return;
-    e.preventDefault(); // keep the page (and Ctrl+wheel browser zoom) still
-    if (e.ctrlKey || e.metaKey) zoomBy(e.deltaY < 0 ? 1.5 : 1 / 1.5);
-    else setViewOffset((o) => clampOffset(o + (e.deltaY / 400) * visibleSamples));
-  };
-  // React registers wheel listeners as passive, so preventDefault needs a native one.
-  const wheelRef = useRef(handleWheel);
-  wheelRef.current = handleWheel;
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return undefined;
-    const onWheel = (e) => wheelRef.current(e);
-    canvas.addEventListener('wheel', onWheel, { passive: false });
-    return () => canvas.removeEventListener('wheel', onWheel);
-  }, []);
 
   const jumpTo = (sample) => {
     setCursorA(sample);
     // Zoom in enough that the spot is readable, then center on it.
     if (visibleSamples > 4000 && samples.length > 4000) {
-      const z = samples.length / 4000;
-      setZoomLevel(z);
+      setZoomLevel(samples.length / 4000);
       centerOn(sample, 4000);
     } else centerOn(sample);
   };
@@ -345,9 +191,15 @@ export default function LogicAnalyzerWorkbench() {
     else { setNotice(''); jumpTo(hit); }
   };
 
-  const loadSamples = (buf, rateHz, count = 8, trigger = null) => {
-    setChannelCount(count);
+  const findTriggerCondition = () => {
+    const hit = findSoftwareTrigger(samples, triggers, 0);
+    if (hit < 0) setNotice('The trigger condition does not occur in this capture.');
+    else { setNotice(`Trigger condition first met at ${fmtTime(hit / rate)}; cursor A is there.`); jumpTo(hit); }
+  };
+
+  const loadSamples = (buf, rateHz, count, from, trigger = null) => {
     setChannels((prev) => makeChannels(count, prev));
+    setOrigin(from);
     setTriggerIndex(trigger);
     setSamples(buf);
     setCaptureRate(rateHz);
@@ -356,8 +208,40 @@ export default function LogicAnalyzerWorkbench() {
     setCursorA(0);
     setCursorB(Math.min(buf.length - 1, Math.round(buf.length / 10)));
   };
+  const nameChannels = (names) => setChannels((prev) => prev.map((c, i) => ({ ...c, name: names?.[i] || `D${i}` })));
+  const clearCapture = () => {
+    setSamples(new Uint8Array(0));
+    setCaptureRate(null);
+    setTriggerIndex(null);
+    setOrigin(null);
+    setZoomLevel(1);
+    setViewOffset(0);
+  };
+
+  const loadSample = () => {
+    const s = sampleState();
+    setError(''); setNotice(''); setUnplugged(false);
+    loadSamples(s.samples, s.rate, s.channels.length, s.origin);
+    setChannels(s.channels);
+    setDecoders(s.decoders);
+    setActiveKey(s.decoders[0].key);
+    setTriggers({});
+    setHideIdle(true);
+    setZoomLevel(s.zoom);
+    setCursorA(s.cursors[0]);
+    setCursorB(s.cursors[1]);
+  };
+  const exitSample = () => {
+    clearCapture();
+    setNotice('');
+    setChannels(makeChannels(8));
+    setDecoders([makeDecoder('i2c')]);
+    setTriggers({});
+    setHideIdle(false);
+  };
 
   const closeSources = async () => {
+    setNeedsFirmware(false);
     if (sumpRef.current) {
       const { la, link } = sumpRef.current;
       sumpRef.current = null;
@@ -375,14 +259,35 @@ export default function LogicAnalyzerWorkbench() {
     await closeSources();
     setSource(null);
     setDeviceLabel('');
-    setSamples(new Uint8Array(0));
-    setCaptureRate(null);
     setMaxSamples(null);
-    setTriggerIndex(null);
+    clearCapture();
   };
 
+  // A pulled cable: keep what was captured, drop the link and say so.
+  const lost = useRef(null);
+  lost.current = (target) => {
+    if (!isAnalyzerGone(target, { fx2: fx2Ref.current, sump: sumpRef.current })) return;
+    closeSources().catch(() => {});
+    setSource(null);
+    setDeviceLabel('');
+    setMaxSamples(null);
+    setIsCapturing(false);
+    setUnplugged(true);
+    setError('The analyzer was unplugged. The last capture is still on screen; connect again to run.');
+  };
+  useEffect(() => {
+    const onUsb = (e) => lost.current(e.device);
+    const onSerial = (e) => lost.current(e.port || e.target);
+    navigator.usb?.addEventListener?.('disconnect', onUsb);
+    navigator.serial?.addEventListener?.('disconnect', onSerial);
+    return () => {
+      navigator.usb?.removeEventListener?.('disconnect', onUsb);
+      navigator.serial?.removeEventListener?.('disconnect', onSerial);
+    };
+  }, []);
+
   const handleConnectSump = async () => {
-    setError(''); setNotice('');
+    setError(''); setNotice(''); setUnplugged(false);
     try {
       await closeSources();
       const owner = { name: 'Logic Analyzer', release: () => handleDisconnect() };
@@ -393,12 +298,10 @@ export default function LogicAnalyzerWorkbench() {
         sumpRef.current = { la, link };
         setSource('sump');
         setDeviceLabel(`SUMP: ${id.name || 'device'} · ${id.channels} ch${id.maxSamples ? ` · ${id.maxSamples.toLocaleString()} samples max` : ''}${id.maxSampleRate ? ` · max ${id.maxSampleRate / 1e6} MS/s` : ''}`);
-        setChannelCount(id.channels);
+        clearCapture();
         setChannels((prev) => makeChannels(id.channels, prev));
         setMaxSamples(id.maxSamples || null);
         if (id.maxSamples && sampleDepth > id.maxSamples) setSampleDepth(id.maxSamples);
-        setSamples(new Uint8Array(0));
-        setTriggerIndex(null);
       } catch (e) {
         await link.close();
         throw e;
@@ -409,13 +312,14 @@ export default function LogicAnalyzerWorkbench() {
   };
 
   const handleConnectFx2 = async () => {
-    setError(''); setNotice('');
+    setError(''); setNotice(''); setUnplugged(false);
     try {
       await closeSources();
       const la = await Fx2LogicAnalyzer.request();
       await la.open();
       if (la.needsFirmware) {
         fx2Ref.current = la;
+        setNeedsFirmware(true);
         setSource(null);
         setNotice('This board has no fx2lafw firmware loaded yet. Load the fx2lafw .fw file for it (sigrok-firmware-fx2lafw, e.g. fx2lafw-saleae-logic.fw).');
         return;
@@ -424,7 +328,7 @@ export default function LogicAnalyzerWorkbench() {
       fx2Ref.current = la;
       setSource('fx2');
       setDeviceLabel(`fx2lafw ${fw} · ${la.device.productName || 'FX2 analyzer'}`);
-      setSamples(new Uint8Array(0));
+      clearCapture();
     } catch (err) {
       setError(`${err.message}${/Access denied|claim/i.test(err.message) ? ' On Windows the board needs the WinUSB driver (install it with Zadig).' : ''}`);
     }
@@ -442,7 +346,8 @@ export default function LogicAnalyzerWorkbench() {
         const image = isHex ? parseIntelHex(new TextDecoder().decode(bytes)) : bytes;
         await fx2Ref.current.uploadFirmware(image);
         fx2Ref.current = null;
-        setNotice('Firmware loaded. The board restarts as "fx2lafw": click CONNECT FX2 (USB) again and choose it.');
+        setNeedsFirmware(false);
+        setNotice('Firmware loaded. The board restarts as "fx2lafw": press Connect FX2 again and choose it.');
       } catch (err) {
         setError(`Firmware upload failed: ${err.message}`);
       }
@@ -451,23 +356,26 @@ export default function LogicAnalyzerWorkbench() {
   };
 
   const handleCapture = async () => {
-    setError('');
+    setError(''); setNotice('');
     setIsCapturing(true);
     setProgress(0);
+    const pre = Math.min(90, Math.max(0, Number(preTrigger) || 0)) / 100;
     try {
       if (source === 'sump') {
-        const mask = parseInt(triggerMask, 16) || 0;
-        const value = parseInt(triggerValue, 16) || 0;
         const r = await sumpRef.current.la.capture({
-          sampleRate, samples: sampleDepth, triggerMask: mask, triggerValue: value,
-          edge: edgeKind === 'none' ? null : { channel: Number(edgeChannel), kind: edgeKind },
-          preTrigger: Math.min(90, Math.max(0, Number(preTrigger) || 0)) / 100
+          sampleRate, samples: sampleDepth, ...sumpTriggerFrom(triggers, channelCount), preTrigger: pre
         });
-        loadSamples(r.samples, r.sampleRate, r.channels, r.triggerIndex);
-        if (r.triggerIndex) { setCursorA(r.triggerIndex); setViewOffset(0); }
+        loadSamples(r.samples, r.sampleRate, r.channels, { kind: 'device', label: deviceLabel }, r.triggerIndex);
+        if (r.triggerIndex) setCursorA(r.triggerIndex);
       } else if (source === 'fx2') {
-        const r = await fx2Ref.current.capture({ sampleRate, samples: sampleDepth, wide: wideFx2, onProgress: (p) => setProgress(Math.round(p * 100)) });
-        loadSamples(r.samples, r.sampleRate, r.channels);
+        // fx2lafw has no trigger: read a longer stretch and cut the window out of it here.
+        const soft = Object.keys(triggers).length > 0;
+        const total = soft ? Math.max(sampleDepth, Math.min(MAX_SOFT_TRIGGER, sampleDepth * 4)) : sampleDepth;
+        const r = await fx2Ref.current.capture({ sampleRate, samples: total, wide: wideFx2, onProgress: (p) => setProgress(Math.round(p * 100)) });
+        const cut = soft ? applySoftwareTrigger(r.samples, triggers, { length: sampleDepth, preTrigger: pre }) : { samples: r.samples, triggerIndex: null };
+        loadSamples(cut.samples, r.sampleRate, r.channels, { kind: 'device', label: deviceLabel }, cut.triggerIndex);
+        if (cut.triggerIndex !== null) setCursorA(cut.triggerIndex);
+        if (soft && cut.triggerIndex === null) setNotice(`Trigger condition not found in ${total.toLocaleString()} samples; showing the first ${cut.samples.length.toLocaleString()}.`);
       }
     } catch (err) {
       setError(err.message);
@@ -486,13 +394,9 @@ export default function LogicAnalyzerWorkbench() {
       const r = /\.vcd$/i.test(file.name)
         ? importVcdFile(new TextDecoder().decode(bytes))
         : await importSigrok(bytes);
-      if (source !== 'sump' && source !== 'fx2') {
-        setSource('file');
-        setDeviceLabel(`File: ${file.name}`);
-      }
       const count = r.channelCount || (r.samples instanceof Uint32Array ? 32 : r.samples instanceof Uint16Array ? 16 : 8);
-      loadSamples(r.samples, r.sampleRate, count);
-      setChannels((prev) => prev.map((c, i) => ({ ...c, name: r.names?.[i] || c.name })));
+      loadSamples(r.samples, r.sampleRate, count, { kind: 'file', label: `File: ${file.name}` });
+      nameChannels(r.names);
       setNotice(`Loaded ${r.samples.length.toLocaleString()} samples at ${fmtHz(r.sampleRate).replace('Hz', 'S/s')} from ${file.name}.`);
     } catch (err) {
       setError(`Could not read ${file.name}: ${err.message}`);
@@ -500,13 +404,18 @@ export default function LogicAnalyzerWorkbench() {
   };
 
   const names = channels.map((c) => c.name);
-  const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
+  const stamp = () => `${sampleMode ? 'sample-' : ''}${new Date().toISOString().replace(/[:.]/g, '-')}`;
   const exportVcdFile = () => downloadBlob(exportVcd(samples, rate, names, channelCount), `capture-${stamp()}.vcd`, 'text/plain');
   const exportSrFile = async () => downloadBlob(await exportSigrok(samples, rate, names, channelCount), `capture-${stamp()}.sr`);
 
   const saveSession = () => downloadBlob(serializeLogicSession({
-    samples, sampleRate: rate, channelNames: names, channelCount, decoderId, decoderConfig, stackId, cursors: [cursorA, cursorB], triggerIndex
+    samples, sampleRate: rate, channelNames: names, channelCount, cursors: [cursorA, cursorB], triggerIndex, triggers, sample: sampleMode,
+    decoders: decoders.map(({ id, channels: ch, params, stackId }) => ({ id, channels: ch, params, stackId })),
+    // Also the selected decoder in the older single-decoder fields.
+    decoderId: active?.id ?? null, stackId: active?.stackId ?? '',
+    decoderConfig: active ? { [active.id]: { channels: active.channelsMap, params: active.params } } : null
   }), `session-${stamp()}.json`, 'application/json');
+
   const loadSession = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -514,30 +423,32 @@ export default function LogicAnalyzerWorkbench() {
     setError('');
     try {
       const sess = parseLogicSession(await file.text());
-      if (source !== 'sump' && source !== 'fx2') { setSource('file'); setDeviceLabel(`Session: ${file.name}`); }
-      loadSamples(sess.samples, sess.sampleRate, sess.channelCount, sess.triggerIndex);
-      setChannels((prev) => prev.map((c, i) => ({ ...c, name: sess.channelNames[i] || c.name })));
-      if (sess.decoderId && DECODERS[sess.decoderId]) {
-        setDecoderId(sess.decoderId);
-        if (sess.decoderConfig) {
-          setDecoderConfig((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, sess.decoderConfig[id] ? { channels: { ...v.channels, ...sess.decoderConfig[id].channels }, params: { ...v.params, ...sess.decoderConfig[id].params } } : v])));
-        }
+      loadSamples(sess.samples, sess.sampleRate, sess.channelCount,
+        sess.sample ? { kind: 'sample', label: `Sample session: ${file.name}` } : { kind: 'file', label: `Session: ${file.name}` }, sess.triggerIndex);
+      nameChannels(sess.channelNames);
+      const saved = sess.decoders
+        || (sess.decoderId ? [{ id: sess.decoderId, ...sess.decoderConfig?.[sess.decoderId], stackId: sess.stackId }] : null);
+      if (saved) {
+        const list = saved.filter((d) => DECODERS[d.id]).map((d) => makeDecoder(d.id, d));
+        setDecoders(list);
+        setActiveKey(list[0]?.key ?? null);
       }
-      setStackId(sess.stackId || '');
+      setTriggers(sess.triggers || {});
       if (sess.cursors) { setCursorA(sess.cursors[0] || 0); setCursorB(sess.cursors[1] || 0); }
       setNotice(`Loaded session ${file.name}: ${sess.samples.length.toLocaleString()} samples, ${sess.channelCount} channels.`);
     } catch (err) {
       setError(`Could not read ${file.name}: ${err.message}`);
     }
   };
-  const exportDecodedCsv = () => {
+
+  const exportDecodedCsv = (items, id) => {
     const rows = [['start_s', 'end_s', 'type', 'label']];
-    for (const it of decoded) rows.push([(it.start / rate).toFixed(9), (it.end / rate).toFixed(9), it.type, `"${String(it.label).replace(/"/g, '""')}"`]);
-    downloadBlob(rows.map((r) => r.join(',')).join('\n'), `${decoderId}-decode-${stamp()}.csv`, 'text/csv');
+    for (const it of items) rows.push([(it.start / rate).toFixed(9), (it.end / rate).toFixed(9), it.type, `"${String(it.label).replace(/"/g, '""')}"`]);
+    downloadBlob(rows.map((r) => r.join(',')).join('\n'), `${id}-decode-${stamp()}.csv`, 'text/csv');
   };
 
   const guessBaud = () => {
-    const g = estimateBaud(samples, Number(cfg.channels.rx), rate);
+    const g = estimateBaud(samples, Number(active.channelsMap.rx), rate);
     if (!g) { setNotice('Not enough edges on that channel to guess a baud rate.'); return; }
     updateDecoder('params', 'baud', g.baud);
     setNotice(`Shortest pulses suggest ${g.raw} baud; using ${g.baud}.`);
@@ -545,379 +456,232 @@ export default function LogicAnalyzerWorkbench() {
 
   useEffect(() => () => { closeSources(); }, []);
 
-  const select = 'bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-cyan-300 font-bold outline-none text-[11px]';
-  const btn = 'flex items-center gap-1 px-2 py-1 rounded border border-slate-700 bg-slate-900 text-slate-300 hover:text-cyan-300 text-[11px] font-bold disabled:opacity-40';
-  const errors = decoded.filter((d) => d.kind === 'error').length;
+  const addDecoder = (id) => {
+    const d = makeDecoder(id);
+    setDecoders((prev) => [...prev, d]);
+    setActiveKey(d.key);
+  };
+
+  const hasData = samples.length > 0;
+  const deltaSeconds = Math.abs(cursorB - cursorA) / rate;
+  const frequencyHz = deltaSeconds > 0 ? 1 / deltaSeconds : 0;
+  const runReason = sampleMode ? SAMPLE_REASON : !source ? 'Connect an analyzer first.' : '';
+
+  const status = logicLamp({
+    capturing: isCapturing, unplugged, sample: sampleMode, source, needsFirmware, error: !!error, file: origin?.kind === 'file'
+  });
+
+  const label = 'flex items-center gap-1 font-bold uppercase tracking-wide text-slate-300';
+  const toolbar = (
+    <div className="flex flex-col gap-1">
+      <Toolbar>
+        <ToolbarButton
+          icon={Play}
+          label={isCapturing ? (progress ? `Capturing ${progress}%` : 'Capturing') : 'Run'}
+          variant={source && !sampleMode ? 'primary' : 'ghost'}
+          onClick={handleCapture}
+          disabled={isCapturing || !!runReason}
+          title={runReason || 'Capture one buffer'}
+        />
+        <ToolbarSeparator />
+        {source ? (
+          <>
+            <span className="max-w-[22rem] truncate text-emerald-300" title={deviceLabel}>{deviceLabel}</span>
+            <ToolbarButton icon={Unplug} label="Disconnect" variant="danger" onClick={handleDisconnect} />
+          </>
+        ) : (
+          <>
+            <ToolbarButton icon={Usb} label="Connect SUMP" onClick={handleConnectSump} disabled={sampleMode} title={sampleMode ? SAMPLE_REASON : 'SUMP / OLS device over serial'} />
+            <ToolbarButton icon={Usb} label="Connect FX2" onClick={handleConnectFx2} disabled={sampleMode} title={sampleMode ? SAMPLE_REASON : 'fx2lafw 24MHz 8CH board over USB'} />
+          </>
+        )}
+        <ToolbarSeparator />
+        <label className={label}>Rate
+          <select value={sampleRate} onChange={(e) => setSampleRate(Number(e.target.value))} className={field}>
+            {SAMPLE_RATES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+          </select>
+        </label>
+        <label className={label}>Samples
+          <select value={sampleDepth} onChange={(e) => setSampleDepth(Number(e.target.value))} className={field}>
+            {DEPTHS.filter((s) => !(source === 'sump' && maxSamples && s > maxSamples)).map((s) => (
+              <option key={s} value={s}>{s < 10000 ? `${s}` : s < 1e6 ? `${(s / 1000).toFixed(0)}k` : `${s / 1e6}M`}</option>
+            ))}
+          </select>
+        </label>
+        <label className={label} title="Share of the capture kept from before the trigger">Pre-trigger
+          <input type="number" min="0" max="90" value={preTrigger} onChange={(e) => setPreTrigger(e.target.value)} className={`w-14 ${field}`} />%
+        </label>
+        {source === 'fx2' && (
+          <label className="flex items-center gap-1 text-slate-300" title="Ask the firmware for 16-bit samples. Only boards with 16 inputs and wide-capable fx2lafw give meaningful data on D8-D15.">
+            <input type="checkbox" checked={wideFx2} onChange={(e) => setWideFx2(e.target.checked)} className="accent-teal-500" /> 16-bit wide mode
+          </label>
+        )}
+      </Toolbar>
+      <Toolbar>
+        <ToolbarButton icon={FileUp} label="Open .VCD / .SR" variant={origin?.kind === 'file' && !source ? 'primary' : 'ghost'} onClick={() => importRef.current?.click()} />
+        <ToolbarButton icon={FileUp} label="Open session" onClick={() => sessionRef.current?.click()} title="A saved .json session: capture plus settings" />
+        <ToolbarButton icon={Save} label="Save session" onClick={saveSession} disabled={!hasData} />
+        <ToolbarSeparator />
+        <ToolbarButton icon={Download} label="VCD" onClick={exportVcdFile} disabled={!hasData} title="Export as Value Change Dump" />
+        <ToolbarButton icon={Download} label="PulseView .sr" onClick={exportSrFile} disabled={!hasData} title="Export as a sigrok session" />
+        <ToolbarSeparator />
+        <span className="text-slate-300">Trigger: <b data-testid="la-trigger" className="text-teal-200">{describeTriggers(triggers)}</b></span>
+        {Object.keys(triggers).length > 0 && (
+          <>
+            <ToolbarButton icon={Crosshair} label="Find in capture" onClick={findTriggerCondition} disabled={!hasData} />
+            <ToolbarButton label="Clear" onClick={() => setTriggers({})} title="Clear the trigger" />
+          </>
+        )}
+      </Toolbar>
+    </div>
+  );
 
   return (
-    <div className="flex flex-col gap-4 font-mono">
+    <ProductShell
+      title="Logic Analyzer"
+      subtitle="Digital capture, timing cursors and protocol decode"
+      icon={Activity}
+      accent="teal"
+      surface="flat"
+      brand="LA-8"
+      status={status}
+      actions={sampleMode
+        ? <ToolbarButton variant="primary" icon={FlaskConical} label="Exit sample" onClick={exitSample} />
+        : hasData && <ToolbarButton icon={FlaskConical} label="Load sample" onClick={loadSample} disabled={!!source} title={source ? 'Disconnect the analyzer first.' : 'Invented I2C and UART traffic'} />}
+      toolbar={toolbar}
+      footer={(
+        <>
+          <span>{origin?.label || deviceLabel || 'No capture'}</span>
+          {hasData && <span>{samples.length.toLocaleString()} samples · {fmtHz(rate).replace('Hz', 'S/s')} · {fmtTime(samples.length / rate)} · {channelCount} channels</span>}
+          {source === 'sump' && <span>Small SUMP sketches hold only a few KB of samples.</span>}
+          {source === 'fx2' && sampleRate >= 12000000 && <span className="text-amber-300">At 12 MS/s and above USB may not keep up, which leaves gaps.</span>}
+          {hasData && <span className="ml-auto hidden @md:inline">Click: cursor A · Shift-click: B · Drag or wheel: pan · Ctrl+wheel: zoom</span>}
+        </>
+      )}
+    >
+      <input ref={fwInputRef} type="file" accept=".fw,.bin,.hex,.ihx" aria-label="Firmware file" className="hidden" onChange={handleFirmwareFile} />
+      <input ref={importRef} type="file" accept=".vcd,.sr" aria-label="Capture file" className="hidden" onChange={handleImport} />
+      <input ref={sessionRef} type="file" accept=".json" aria-label="Session file" className="hidden" onChange={loadSession} />
+
+      {sampleMode && <DemoBanner className="shrink-0 !py-1 [&_b]:inline [&_b]:mr-2 [&_span]:inline">Invented I2C and UART traffic. Run and Connect are off until you exit the sample.</DemoBanner>}
       {error && (
-        <div className="flex items-start gap-2 p-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 text-xs font-bold">
-          <AlertTriangle className="w-4 h-4 shrink-0" /> <span>{error}</span>
+        <div role="alert" className="flex shrink-0 items-start gap-2 border-l-2 border-rose-400 bg-rose-500/10 px-3 py-1.5 text-rose-200">
+          <AlertTriangle className="h-4 w-4 shrink-0" /> <span>{error}</span>
         </div>
       )}
-      {notice && (
-        <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-200 text-xs">
+      {(notice || needsFirmware) && (
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-l-2 border-teal-400 bg-teal-500/10 px-3 py-1.5 text-teal-100">
           <span>{notice}</span>
-          {fx2Ref.current && source !== 'fx2' && (
-            <button onClick={() => fwInputRef.current?.click()} className="flex items-center gap-1 px-2 py-1 rounded border border-cyan-500/50 font-bold">
-              <Upload className="w-3.5 h-3.5" /> LOAD FIRMWARE FILE
-            </button>
-          )}
+          {needsFirmware && <ToolbarButton variant="primary" icon={Upload} label="Load firmware file" onClick={() => fwInputRef.current?.click()} />}
         </div>
       )}
-      <input ref={fwInputRef} type="file" accept=".fw,.bin,.hex,.ihx" className="hidden" onChange={handleFirmwareFile} />
-      <input ref={importRef} type="file" accept=".vcd,.sr" className="hidden" onChange={handleImport} />
-      <input ref={sessionRef} type="file" accept=".json" className="hidden" onChange={loadSession} />
 
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
-          <div>
-            <p className="text-[11px] text-slate-400">
-              Capture from a SUMP device over serial (all the channels it reports, up to 32) or an FX2 "24MHz 8CH" board running fx2lafw over WebUSB (16 in wide mode), or open a VCD / PulseView .sr file or a saved session.
-              Decoders: I2C, UART, SPI, 1-Wire, CAN, WS2812, IR (NEC / RC-5) and SWD, with stackable decoders (SPI flash commands, I2C registers / EEPROM, NMEA 0183, CAN UDS / OBD / J1939).
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {!source || source === 'file' ? (
-              <>
-                <button onClick={handleConnectSump} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-cyan-300 border border-cyan-500/40 text-xs font-bold">
-                  <Usb className="w-3.5 h-3.5" /> CONNECT SUMP (SERIAL)
-                </button>
-                <button onClick={handleConnectFx2} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-cyan-300 border border-cyan-500/40 text-xs font-bold">
-                  <Usb className="w-3.5 h-3.5" /> CONNECT FX2 (USB)
-                </button>
-              </>
-            ) : (
-              <>
-                <span className="text-[11px] text-emerald-300 font-bold">{deviceLabel}</span>
-                <button onClick={handleDisconnect} className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs font-bold">
-                  <Unplug className="w-3.5 h-3.5" /> DISCONNECT
-                </button>
-              </>
-            )}
-            <button onClick={() => importRef.current?.click()} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-slate-300 border border-slate-700 text-xs font-bold">
-              <FileUp className="w-3.5 h-3.5" /> OPEN .VCD / .SR
-            </button>
-            <button onClick={() => sessionRef.current?.click()} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-slate-300 border border-slate-700 text-xs font-bold" title="Load a saved session (.json): capture plus settings">
-              <FileUp className="w-3.5 h-3.5" /> OPEN SESSION
-            </button>
-            <button onClick={saveSession} disabled={!samples.length} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-slate-300 border border-slate-700 text-xs font-bold disabled:opacity-40" title="Save the capture and its settings as JSON">
-              <Save className="w-3.5 h-3.5" /> SAVE SESSION
-            </button>
-            <button
-              onClick={handleCapture}
-              disabled={isCapturing || !source || source === 'file'}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 font-bold text-xs shadow-cyan-glow transition-all active:scale-95 disabled:opacity-50"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>{isCapturing ? (progress ? `CAPTURING ${progress}%` : 'CAPTURING...') : 'CAPTURE SIGNAL'}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="pt-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500 font-bold text-[11px]">RATE:</span>
-              <select value={sampleRate} onChange={(e) => setSampleRate(Number(e.target.value))} className={select}>
-                {SAMPLE_RATES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
-              </select>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500 font-bold text-[11px]">SAMPLES:</span>
-              <select value={sampleDepth} onChange={(e) => setSampleDepth(Number(e.target.value))} className={select}>
-                {[1024, 4096, 10000, 25000, 50000, 100000, 250000, 1000000].filter((s) => !(source === 'sump' && maxSamples && s > maxSamples)).map((s) => (
-                  <option key={s} value={s}>{s < 10000 ? `${s}` : s < 1e6 ? `${(s / 1000).toFixed(0)}k` : `${s / 1e6}M`} Samples</option>
-                ))}
-              </select>
-            </div>
-            {source === 'sump' && (
-              <div className="flex items-center gap-1.5" title="Hardware trigger: channels in the mask must match the value (hex). Mask 00 starts at once.">
-                <span className="text-slate-500 font-bold text-[11px]">HW TRIGGER MASK:</span>
-                <input value={triggerMask} onChange={(e) => setTriggerMask(e.target.value)} className="w-10 bg-slate-950 border border-slate-800 rounded px-1 py-1 text-cyan-300" />
-                <span className="text-slate-500 font-bold text-[11px]">VALUE:</span>
-                <input value={triggerValue} onChange={(e) => setTriggerValue(e.target.value)} className="w-12 bg-slate-950 border border-slate-800 rounded px-1 py-1 text-cyan-300" />
+      {!hasData ? (
+        <EmptyState
+          icon={Activity}
+          title={source ? 'Ready to capture' : 'No signal yet'}
+          body={source
+            ? 'Clip the probes and the ground lead to your board, set the rate and depth, pick a trigger if you want one, then press Run.'
+            : 'Plug in a "24MHz 8CH" fx2lafw board or a SUMP device and connect it above, or open a .vcd, .sr or session file. The sample capture needs no hardware.'}
+          action={!source && (
+            <>
+              <ToolbarButton variant={needsFirmware ? 'ghost' : 'primary'} icon={FlaskConical} label="Load sample capture" onClick={loadSample} />
+              <ToolbarButton icon={FileUp} label="Open a capture file" onClick={() => importRef.current?.click()} />
+            </>
+          )}
+        />
+      ) : (
+        <>
+          <div className="-mx-3 flex shrink-0 flex-col gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <ToolbarButton icon={ZoomOut} title="Zoom out" onClick={() => zoomBy(1 / 2)} />
+                <span className="w-12 text-center font-bold text-slate-100">{zoomLevel < 10 ? zoomLevel.toFixed(1) : Math.round(zoomLevel)}x</span>
+                <ToolbarButton icon={ZoomIn} title="Zoom in" onClick={() => zoomBy(2)} />
+                <ToolbarButton icon={Maximize2} title="Fit whole capture" onClick={() => { setZoomLevel(1); setViewOffset(0); }} />
+                <ToolbarButton label="Zoom A-B" onClick={zoomToCursors} />
+                <ToolbarButton label="Hide idle" active={hideIdle} onClick={() => setHideIdle((v) => !v)} title="Hide channels that never change in this capture" />
               </div>
-            )}
-            {source === 'sump' && (
-              <div className="flex items-center gap-1.5" title="SUMP has no edge trigger of its own: an edge is programmed as two stages (old level, then new level)">
-                <span className="text-slate-500 font-bold text-[11px]">EDGE:</span>
-                <select value={edgeKind} onChange={(e) => setEdgeKind(e.target.value)} className={select}>
-                  <option value="none">none</option><option value="rising">rising</option><option value="falling">falling</option>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold uppercase text-slate-300">Find</span>
+                <select aria-label="Find what" value={search.kind} onChange={(e) => setSearch({ ...search, kind: e.target.value })} className={field}>
+                  <option value="rising">rising edge</option>
+                  <option value="falling">falling edge</option>
+                  <option value="edge">any edge</option>
+                  <option value="pulse">glitch (short pulse)</option>
+                  <option value="pattern">pattern</option>
                 </select>
-                {edgeKind !== 'none' && (
-                  <select value={edgeChannel} onChange={(e) => setEdgeChannel(Number(e.target.value))} className={select}>
-                    {channels.map((c) => <option key={c.id} value={c.id}>D{c.id}</option>)}
+                {search.kind === 'pattern' ? (
+                  <>
+                    <label className="text-slate-300">mask <input value={search.mask} onChange={(e) => setSearch({ ...search, mask: e.target.value })} className={`w-14 ${field}`} /></label>
+                    <label className="text-slate-300">value <input value={search.value} onChange={(e) => setSearch({ ...search, value: e.target.value })} className={`w-14 ${field}`} /></label>
+                  </>
+                ) : (
+                  <select aria-label="Find on channel" value={search.channel} onChange={(e) => setSearch({ ...search, channel: Number(e.target.value) })} className={field}>
+                    {channels.map((c) => <option key={c.id} value={c.id}>D{c.id} {c.name !== `D${c.id}` ? c.name : ''}</option>)}
                   </select>
                 )}
-                <span className="text-slate-500 font-bold text-[11px]">PRE-TRIGGER:</span>
-                <input type="number" min="0" max="90" value={preTrigger} onChange={(e) => setPreTrigger(e.target.value)} className="w-12 bg-slate-950 border border-slate-800 rounded px-1 py-1 text-cyan-300" />
-                <span className="text-slate-500 text-[11px]">%</span>
+                {search.kind === 'pulse' && (
+                  <label className="text-slate-300">≤ <input type="number" min="1" value={search.maxWidth} onChange={(e) => setSearch({ ...search, maxWidth: e.target.value })} className={`w-16 ${field}`} /> samples ({fmtTime((Number(search.maxWidth) || 1) / rate)})</label>
+                )}
+                <ToolbarButton icon={ChevronLeft} label="Prev" onClick={() => runSearch(-1)} />
+                <ToolbarButton icon={ChevronRight} label="Next" onClick={() => runSearch(1)} />
               </div>
-            )}
-            {source === 'fx2' && (
-              <label className="flex items-center gap-1 text-[11px] text-slate-400" title="Ask the firmware for 16-bit samples. Only boards with 16 inputs and wide-capable fx2lafw will give meaningful data on D8-D15.">
-                <input type="checkbox" checked={wideFx2} onChange={(e) => setWideFx2(e.target.checked)} className="accent-cyan-500" /> 16-bit wide mode
-              </label>
-            )}
-            {captureRate && captureRate !== sampleRate && (
-              <span className="text-[10px] text-amber-300">capture is {fmtHz(captureRate).replace('Hz', 'S/s')}</span>
-            )}
-            {source === 'sump' && <span className="text-[10px] text-slate-500">Small SUMP sketches hold only a few KB of samples; pick a depth the device supports.</span>}
-            {source === 'fx2' && sampleRate >= 12000000 && <span className="text-[10px] text-amber-300">At 12 MS/s and above the browser may not keep up with USB, which leaves gaps.</span>}
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="flex items-center bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
-              <button onClick={() => zoomBy(1 / 2)} className="p-1 rounded text-slate-400 hover:text-slate-200" title="Zoom out"><ZoomOut className="w-3.5 h-3.5" /></button>
-              <span className="px-2 font-bold text-slate-300">{zoomLevel < 10 ? zoomLevel.toFixed(1) : Math.round(zoomLevel)}x</span>
-              <button onClick={() => zoomBy(2)} className="p-1 rounded text-slate-400 hover:text-slate-200" title="Zoom in"><ZoomIn className="w-3.5 h-3.5" /></button>
-              <button onClick={() => { setZoomLevel(1); setViewOffset(0); }} className="p-1 rounded text-slate-400 hover:text-slate-200" title="Fit whole capture"><Maximize2 className="w-3.5 h-3.5" /></button>
+              <div data-testid="la-cursors" className="flex flex-wrap items-baseline gap-x-4 gap-y-1 tabular-nums text-slate-300">
+                <span>A <b className="text-sm text-teal-200">{fmtTime(cursorA / rate)}</b></span>
+                <span>B <b className="text-sm text-amber-200">{fmtTime(cursorB / rate)}</b></span>
+                <span>ΔT <b className="text-lg text-slate-50">{fmtTime(deltaSeconds)}</b></span>
+                <span>1/ΔT <b className="text-lg text-slate-50">{fmtHz(frequencyHz)}</b></span>
+              </div>
             </div>
-            <div className="bg-slate-950 px-3 py-1 rounded-lg border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3">
-              <span>ΔT: <strong className="text-cyan-400">{fmtTime(deltaSeconds)}</strong></span>
-              <span>1/ΔT: <strong className="text-amber-400">{fmtHz(frequencyHz)}</strong></span>
-            </div>
+            <Timeline
+              samples={samples} rate={rate} channels={shownChannels} lanes={lanes}
+              offset={viewOffset} visible={visibleSamples}
+              cursorA={cursorA} cursorB={cursorB} triggerIndex={triggerIndex ?? null} triggers={triggers}
+              onRename={(id, name) => setChannels((prev) => prev.map((p) => (p.id === id ? { ...p, name } : p)))}
+              onCycleTrigger={(id) => setTriggers((t) => setChannelTrigger(t, id, nextTriggerKind(t[id])))}
+              onCursor={(which, s) => (which === 'B' ? setCursorB(s) : setCursorA(s))}
+              onPan={(o) => setViewOffset(clampOffset(o))}
+              onZoom={zoomBy}
+            >
+              <span className="ml-auto flex min-w-0 flex-1 basis-60 items-center gap-2">
+                <input
+                  type="range" aria-label="Timeline pan" min="0"
+                  max={Math.max(0, samples.length - visibleSamples)}
+                  step={Math.max(1, Math.floor(visibleSamples / 50))}
+                  value={viewOffset}
+                  onChange={(e) => setViewOffset(Number(e.target.value))}
+                  className="min-w-0 flex-1 cursor-pointer accent-teal-500"
+                />
+                <span className="whitespace-nowrap">{fmtTime(viewOffset / rate)} to {fmtTime(Math.min(samples.length, viewOffset + visibleSamples) / rate)}</span>
+              </span>
+            </Timeline>
           </div>
-        </div>
-      </div>
-
-      {/* Waveform Viewport Canvas */}
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-3 shadow-xl flex flex-col gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 pb-1 border-b border-slate-800">
-          <span className="font-bold text-slate-200">DIGITAL CHANNELS (D0 - D{channelCount - 1})</span>
-          <span className="text-[10px] text-slate-500">Click: cursor A · Shift-click: cursor B · Wheel: pan · Ctrl+wheel: zoom</span>
-          <div className="flex items-center gap-1.5">
-            <button onClick={exportVcdFile} disabled={!samples.length} className={btn}><Download className="w-3 h-3" /> VCD</button>
-            <button onClick={exportSrFile} disabled={!samples.length} className={btn}><Download className="w-3 h-3" /> PULSEVIEW .SR</button>
-          </div>
-        </div>
-
-        {/* Trigger search */}
-        <div className="flex flex-wrap items-center gap-2 text-[11px]">
-          <Crosshair className="w-3.5 h-3.5 text-cyan-400" />
-          <span className="text-slate-500 font-bold">FIND:</span>
-          <select value={search.kind} onChange={(e) => setSearch({ ...search, kind: e.target.value })} className={select}>
-            <option value="rising">rising edge</option>
-            <option value="falling">falling edge</option>
-            <option value="edge">any edge</option>
-            <option value="pulse">glitch (short pulse)</option>
-            <option value="pattern">pattern</option>
-          </select>
-          {search.kind === 'pattern' ? (
-            <>
-              <span className="text-slate-500">mask</span>
-              <input value={search.mask} onChange={(e) => setSearch({ ...search, mask: e.target.value })} className="w-10 bg-slate-950 border border-slate-800 rounded px-1 py-1 text-cyan-300" />
-              <span className="text-slate-500">value</span>
-              <input value={search.value} onChange={(e) => setSearch({ ...search, value: e.target.value })} className="w-10 bg-slate-950 border border-slate-800 rounded px-1 py-1 text-cyan-300" />
-            </>
-          ) : (
-            <select value={search.channel} onChange={(e) => setSearch({ ...search, channel: Number(e.target.value) })} className={select}>
-              {channels.map((c) => <option key={c.id} value={c.id}>D{c.id} {c.name !== `D${c.id}` ? c.name : ''}</option>)}
-            </select>
-          )}
-          {search.kind === 'pulse' && (
-            <>
-              <span className="text-slate-500">≤</span>
-              <input type="number" min="1" value={search.maxWidth} onChange={(e) => setSearch({ ...search, maxWidth: e.target.value })} className="w-14 bg-slate-950 border border-slate-800 rounded px-1 py-1 text-cyan-300" />
-              <span className="text-slate-500">samples ({fmtTime((Number(search.maxWidth) || 1) / rate)})</span>
-            </>
-          )}
-          <button onClick={() => runSearch(-1)} disabled={!samples.length} className={btn}><ChevronLeft className="w-3 h-3" /> PREV</button>
-          <button onClick={() => runSearch(1)} disabled={!samples.length} className={btn}>NEXT <ChevronRight className="w-3 h-3" /></button>
-          {samples.length > 0 && <span className="text-slate-500">A @ {fmtTime(cursorA / rate)} · B @ {fmtTime(cursorB / rate)}</span>}
-        </div>
-
-        <div className="relative overflow-hidden rounded-lg border border-slate-850">
-          <canvas
-            ref={canvasRef}
-            width={1200}
-            height={canvasHeight}
-            onClick={handleCanvasClick}
-            className="w-full block cursor-crosshair"
-            style={{ height: canvasHeight }}
-          />
-          <div className="absolute left-2 top-[34px] space-y-[21px] pointer-events-none select-none">
-            {channels.map((ch) => (
-              <div key={ch.id} className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-950/90 border border-slate-800 shadow" style={{ color: ch.color }}>
-                D{ch.id}{ch.name !== `D${ch.id}` ? `: ${ch.name}` : ''}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 pt-1 text-xs">
-          <span className="text-[10px] text-slate-500 font-bold">TIMELINE PAN:</span>
-          <input
-            type="range"
-            min="0"
-            max={Math.max(0, samples.length - visibleSamples)}
-            step={Math.max(1, Math.floor(visibleSamples / 50))}
-            value={viewOffset}
-            onChange={(e) => setViewOffset(Number(e.target.value))}
-            className="flex-1 accent-cyan-500 cursor-pointer"
-          />
-          {samples.length > 0 && <span className="text-[10px] text-slate-500">{fmtTime(viewOffset / rate)} – {fmtTime((viewOffset + visibleSamples) / rate)}</span>}
-        </div>
-      </div>
-
-      {/* Protocol decoder */}
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-3.5 shadow-xl flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
-          <span className="font-bold text-xs text-slate-200 flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5 text-cyan-400" /> PROTOCOL DECODER
-          </span>
-          <div className="flex flex-wrap gap-1">
-            {Object.entries(DECODERS).map(([id, d]) => (
-              <button
-                key={id}
-                onClick={() => setDecoderId(id)}
-                className={`px-2 py-1 rounded text-[11px] font-bold border ${decoderId === id ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50' : 'bg-slate-900 text-slate-400 border-slate-800'}`}
-              >
-                {d.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 text-[11px]">
-          {Object.entries(cfg.channels).map(([role, ch]) => (
-            <label key={role} className="flex items-center gap-1">
-              <span className="text-slate-500 font-bold uppercase">{role}</span>
-              <select value={ch} onChange={(e) => updateDecoder('channels', role, Number(e.target.value))} className={select}>
-                {role === 'miso' || role === 'cs' ? <option value={-1}>none</option> : null}
-                {channels.map((c) => <option key={c.id} value={c.id}>D{c.id}</option>)}
-              </select>
-            </label>
-          ))}
-          {Object.entries(cfg.params).map(([key, value]) => (
-            <label key={key} className="flex items-center gap-1">
-              <span className="text-slate-500 font-bold">{key}</span>
-              {typeof value === 'boolean' ? (
-                <input type="checkbox" checked={value} onChange={(e) => updateDecoder('params', key, e.target.checked)} className="accent-cyan-500" />
-              ) : PARAM_CHOICES[key] ? (
-                <select value={value} onChange={(e) => updateDecoder('params', key, typeof value === 'number' ? Number(e.target.value) : e.target.value)} className={select}>
-                  {PARAM_CHOICES[key].map((o) => <option key={o} value={o}>{key === 'bitrate' ? `${o / 1000} kbit/s` : o}</option>)}
-                </select>
-              ) : (
-                <input type="number" value={value} onChange={(e) => updateDecoder('params', key, Number(e.target.value))} className="w-24 bg-slate-950 border border-slate-800 rounded px-1 py-1 text-cyan-300" />
+          <div className="flex min-h-[240px] flex-1 shrink-0 flex-col">
+            <SplitPane
+              initial={0.28}
+              min={230}
+              left={(
+                <DecoderSettings
+                  results={results} activeKey={active?.key} channels={channels} hasData={hasData}
+                  onSelect={setActiveKey} onAdd={addDecoder}
+                  onRemove={(key) => setDecoders((prev) => prev.filter((d) => d.key !== key))}
+                  onPart={updateDecoder}
+                  onStack={(stackId) => patchActive(() => ({ stackId }))}
+                  onGuessBaud={guessBaud}
+                />
               )}
-            </label>
-          ))}
-          {DECODERS[decoderId].stack && (
-            <label className="flex items-center gap-1">
-              <span className="text-slate-500 font-bold">STACK</span>
-              <select value={stackDef ? stackDef.id : ''} onChange={(e) => setStackId(e.target.value)} className={select}>
-                <option value="">none</option>
-                {DECODERS[decoderId].stack.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
-              </select>
-            </label>
-          )}
-          {stackDef && Object.entries(stackDef.params).map(([key, value]) => (
-            <label key={key} className="flex items-center gap-1">
-              <span className="text-slate-500 font-bold">{key}</span>
-              <input type="number" value={cfg.params[key] ?? value} onChange={(e) => updateDecoder('params', key, Number(e.target.value))} className="w-14 bg-slate-950 border border-slate-800 rounded px-1 py-1 text-cyan-300" />
-            </label>
-          ))}
-          {decoderId === 'uart' && <button onClick={guessBaud} disabled={!samples.length} className={btn}>AUTO-BAUD</button>}
-          <span className="ml-auto text-slate-500">{decoded.length} items{stackDef ? ` · ${stacked.length} stacked` : ''}{errors ? <span className="text-rose-400"> · {errors} errors</span> : null}</span>
-          <button onClick={exportDecodedCsv} disabled={!decoded.length} className={btn}><Download className="w-3 h-3" /> CSV</button>
-        </div>
-
-        {decoderId === 'i2c' && decoded.length > 0 && (
-          <div className="text-[11px] text-slate-300 bg-slate-950 border border-slate-800 rounded p-2 max-h-28 overflow-y-auto">
-            {i2cTransactions(decoded).map((t, i) => (
-              <div key={i} className={t.nacked ? 'text-rose-300' : ''}>
-                {t.read ? 'READ ' : 'WRITE'} 0x{t.addr.toString(16).toUpperCase().padStart(2, '0')}{t.name ? ` (${t.name})` : ''}: {t.bytes.map((b) => b.toString(16).toUpperCase().padStart(2, '0')).join(' ') || '-'}{!t.ack ? ' [address NACK]' : ''}
-              </div>
-            ))}
-          </div>
-        )}
-        {decoderId === 'uart' && decoded.length > 0 && (
-          <pre className="text-[11px] text-amber-200 bg-slate-950 border border-slate-800 rounded p-2 max-h-28 overflow-y-auto whitespace-pre-wrap break-all">
-            {decoded.filter((d) => d.type === 'uart').map((d) => (d.byte === 10 || d.byte === 13 || d.byte === 9 || (d.byte >= 32 && d.byte < 127) ? String.fromCharCode(d.byte) : `\\x${d.byte.toString(16).padStart(2, '0')}`)).join('')}
-          </pre>
-        )}
-        {decoderId === 'ws2812' && decoded.some((d) => d.type === 'led') && (
-          <div className="flex flex-wrap gap-1 bg-slate-950 border border-slate-800 rounded p-2">
-            {decoded.filter((d) => d.type === 'led').map((d, i) => (
-              <span key={i} title={d.label} className="w-5 h-5 rounded border border-slate-700" style={{ background: `rgb(${d.r},${d.g},${d.b})` }} />
-            ))}
-          </div>
-        )}
-
-        {stackDef && (
-          <div className="max-h-48 overflow-y-auto border border-cyan-500/30 rounded">
-            <div className="px-2 py-1 text-[10px] text-cyan-300 font-bold bg-slate-900">{stackDef.label.toUpperCase()}</div>
-            <table className="w-full text-[11px]">
-              <tbody>
-                {stacked.slice(0, 1000).map((it, i) => (
-                  <tr key={i} onClick={() => jumpTo(it.start)} className="cursor-pointer hover:bg-slate-900 border-t border-slate-900">
-                    <td className="px-2 py-0.5 text-slate-400 whitespace-nowrap">{fmtTime(it.start / rate)}</td>
-                    <td className={`px-2 py-0.5 font-bold ${it.kind === 'error' ? 'text-rose-300' : it.kind === 'control' ? 'text-emerald-300' : 'text-cyan-200'}`}>{it.label}</td>
-                  </tr>
-                ))}
-                {!stacked.length && <tr><td className="px-2 py-3 text-center text-slate-500">Nothing recognised at this level. Check the base decoder settings first.</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        <div className="max-h-64 overflow-y-auto border border-slate-800 rounded">
-          <table className="w-full text-[11px]">
-            <thead className="sticky top-0 bg-slate-900 text-slate-500">
-              <tr><th className="text-left px-2 py-1">TIME</th><th className="text-left px-2 py-1">DURATION</th><th className="text-left px-2 py-1">TYPE</th><th className="text-left px-2 py-1">DECODED</th></tr>
-            </thead>
-            <tbody>
-              {decoded.slice(0, 2000).map((it, i) => (
-                <tr key={i} onClick={() => jumpTo(it.start)} className="cursor-pointer hover:bg-slate-900 border-t border-slate-900">
-                  <td className="px-2 py-0.5 text-slate-400">{fmtTime(it.start / rate)}</td>
-                  <td className="px-2 py-0.5 text-slate-500">{fmtTime((it.end - it.start) / rate)}</td>
-                  <td className="px-2 py-0.5 text-slate-400">{it.type}</td>
-                  <td className={`px-2 py-0.5 font-bold ${it.kind === 'error' ? 'text-rose-300' : it.kind === 'control' ? 'text-emerald-300' : 'text-cyan-200'}`}>{it.label}</td>
-                </tr>
-              ))}
-              {!decoded.length && (
-                <tr><td colSpan={4} className="px-2 py-3 text-center text-slate-500">{samples.length ? 'Nothing decoded on these channels. Check the channel mapping and options.' : 'Capture or open a file to decode.'}</td></tr>
+              right={(
+                <ResultsPane
+                  key={active?.key || 'none'}
+                  result={active} rate={rate} samples={samples} channels={channels}
+                  cursorA={cursorA} cursorB={cursorB} onJump={jumpTo} onCsv={exportDecodedCsv}
+                />
               )}
-            </tbody>
-          </table>
-          {decoded.length > 2000 && <div className="text-[10px] text-slate-500 px-2 py-1">Showing the first 2000 of {decoded.length}; export CSV for all.</div>}
-        </div>
-      </div>
-
-      {/* Channel measurements */}
-      {samples.length > 0 && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-3.5 shadow-xl">
-          <div className="font-bold text-xs text-slate-200 mb-2">CHANNEL MEASUREMENTS</div>
-          <table className="w-full text-[11px]">
-            <thead className="text-slate-500">
-              <tr><th className="text-left px-2">CH</th><th className="text-left px-2">NAME</th><th className="text-left px-2">EDGES</th><th className="text-left px-2">FREQ</th><th className="text-left px-2">DUTY</th><th className="text-left px-2">MIN PULSE</th><th className="text-left px-2">MAX PULSE</th></tr>
-            </thead>
-            <tbody>
-              {channels.map((c, i) => {
-                const m = measurements[i];
-                return (
-                  <tr key={c.id} className="border-t border-slate-900">
-                    <td className="px-2 py-0.5 font-bold" style={{ color: c.color }}>D{c.id}</td>
-                    <td className="px-2 py-0.5">
-                      <input value={c.name} onChange={(e) => setChannels((prev) => prev.map((p) => (p.id === c.id ? { ...p, name: e.target.value } : p)))} className="w-28 bg-slate-950 border border-slate-800 rounded px-1 text-slate-200" />
-                    </td>
-                    <td className="px-2 py-0.5 text-slate-300">{m?.edges ?? 0}{m?.level !== null && m?.level !== undefined ? ` (stuck ${m.level ? 'high' : 'low'})` : ''}</td>
-                    <td className="px-2 py-0.5 text-slate-300">{m?.frequency ? fmtHz(m.frequency) : '-'}</td>
-                    <td className="px-2 py-0.5 text-slate-300">{m?.duty !== null && m?.duty !== undefined ? `${m.duty.toFixed(1)}%` : '-'}</td>
-                    <td className="px-2 py-0.5 text-slate-300">{m?.minPulseUs !== null && m?.minPulseUs !== undefined ? fmtTime(m.minPulseUs / 1e6) : '-'}</td>
-                    <td className="px-2 py-0.5 text-slate-300">{m?.maxPulseUs !== null && m?.maxPulseUs !== undefined ? fmtTime(m.maxPulseUs / 1e6) : '-'}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          <p className="text-[10px] text-slate-500 mt-1">Frequency and duty assume a regular signal; for bursty traffic, use the cursors.</p>
-        </div>
+            />
+          </div>
+        </>
       )}
-    </div>
+    </ProductShell>
   );
 }

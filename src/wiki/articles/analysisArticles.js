@@ -255,497 +255,510 @@ The **WIDS Intrusion Alerts** tab lists the alerts Kismet itself raises (the too
     id: 'logic-analyzer',
     toolId: 'logic-analyzer',
     category: 'analysis',
-    title: '24MHz Logic Analyzer — Multi-Channel Waveforms & Protocol Decoders',
-    summary: 'Hardware digital signal analysis up to 24 MSps, SUMP (channel count from the device, level and edge triggers, pre-trigger) and fx2lafw (8 or 16 channels) capture, protocol decoders (I2C, UART, SPI, 1-Wire, CAN, WS2812, IR, SWD) with stacked decoders, edge/pattern search, sessions, and VCD / PulseView .sr export and import.',
-    tags: ['Logic Analyzer', '24MHz', 'Waveforms', 'Protocol Decoder', 'Sigrok', 'VCD', 'SPI', 'I2C', 'UART'],
-    readTime: '22 min read',
+    title: '24MHz Logic Analyzer: Capture, Triggers and Protocol Decoders',
+    summary: 'Step-by-step how-tos for the LA-8 logic analyzer: fx2lafw and SUMP capture, channel triggers, edge and glitch search, several protocol decoders at once, cursors and measurements, and VCD / PulseView .sr / session files. Includes a sample capture.',
+    tags: ['Logic Analyzer', '24MHz', 'Waveforms', 'Protocol Decoder', 'Sigrok', 'VCD', 'SPI', 'I2C', 'UART', 'Trigger', 'Saleae', 'PulseView'],
+    readTime: '9 min read',
     content: `
-# 24MHz Logic Analyzer — Digital Signal Workbench
+# 24MHz Logic Analyzer
 
-The **Logic Analyzer** workbench is a multi-channel digital logic analyzer (8 channels on most hardware; the count comes from the device) and protocol decoder in your browser. It captures from low-cost logic hardware (SUMP-protocol devices over Web Serial, such as Arduino / Raspberry Pi Pico sketches and the Open Bench Logic Sniffer, or Cypress FX2LP boards running sigrok's fx2lafw firmware over WebUSB), or opens existing \`.vcd\` / PulseView \`.sr\` files. It decodes I2C, UART, SPI, 1-Wire, CAN, WS2812, IR (NEC / RC-5) and SWD directly over the waveform.
+The **LA-8** logic analyzer records up to 8 digital lines (16 or 32 on wider hardware), shows them on a zoomable timeline and turns the edges into bytes. It stands in for desktop logic analyzer software such as PulseView or Saleae Logic, for the cheap boards those programs support. It captures from SUMP-protocol devices over Web Serial and from Cypress FX2 boards running sigrok's fx2lafw firmware over WebUSB, and it opens \`.vcd\`, PulseView \`.sr\` and saved session files.
 
----
-
-### 1. What Is This Tool & Why Do You Need It?
-
-When debugging communication between two chips (for example, an ESP32 talking to an OLED display or EEPROM), software serial print statements can't tell you if the clock line is glitching, if an acknowledgment bit was missed, or if timing setup/hold requirements were violated.
-
-An oscilloscope displays analog voltages, but a **Logic Analyzer** records the digital states (\`0\` and \`1\`) across multiple parallel channels simultaneously. It allows you to:
-- Verify exact clock frequencies.
-- Measure microsecond pulse widths.
-- Decode serial bytes right on top of the physical signal traces.
-- Catch intermittent bus lockups with edge triggers.
+![Start screen with no device](/wiki/shots/logic-analyzer-start.png)
 
 ---
 
-### 2. Hardware Specifications & Pinout
+## What you need
 
-| Channel | Function / Color | Voltage Tolerance | Recommended Use |
+- **To capture:** a "24MHz 8CH" FX2 board (Saleae Logic clones, USBee AX, a blank CY7C68013A) or a SUMP device (Open Bench Logic Sniffer, or an Arduino / Raspberry Pi Pico SUMP sketch).
+- **Browser:** Chrome or Edge on a desktop (Web Serial and WebUSB). Opening files and the sample capture work without either.
+- **FX2 firmware:** a board without fx2lafw needs the \`.fw\` file from the sigrok-firmware-fx2lafw package. It is loaded into RAM, so load it again after each power cycle.
+- **Drivers:** on Windows an FX2 board needs WinUSB (install it with Zadig).
+- **Wiring:** always connect the analyzer's **GND** to the target's ground. Inputs are logic level only; check your board's voltage limit before probing 5 V, and never probe RS-232, CANH/CANL or mains.
+
+---
+
+## How to: explore with the sample capture
+
+1. Press **Load sample capture**. It holds invented traffic: I2C on D0/D1, UART text on D2, pulses and one glitch on D3, a PWM signal on D4. The status lamp reads **SAMPLE**, a banner stays up, and Run and Connect are off.
+
+![Sample capture loaded](/wiki/shots/logic-analyzer-sample.png)
+
+2. Press **Zoom in** twice (or hold Ctrl and scroll) to read the decoded bytes. Drag the waveforms to pan. Hover a trace to read that pulse's width, period, frequency and duty under the timeline.
+
+![Zoomed in on the first I2C bytes](/wiki/shots/logic-analyzer-zoom.png)
+
+3. Press **Fit whole capture** to see all 8 ms. Click a trace to place cursor **A**, shift-click for cursor **B**, and read **ΔT** and **1/ΔT** above the timeline. **Zoom A-B** frames the two cursors.
+
+![Whole capture](/wiki/shots/logic-analyzer-fit.png)
+
+4. Press **Exit sample** to clear it.
+
+---
+
+## How to: capture from a board
+
+1. Wire GND, then the probes. Press **Connect FX2** or **Connect SUMP** and choose the device in the browser's list. The lamp changes to **FX2 READY** or **SUMP READY**. If a blank FX2 board reports **NEEDS FIRMWARE**, press **Load firmware file**, then connect again.
+2. Pick **Rate** and **Samples**. Sample at least 4 times faster than the fastest signal: 4 MS/s for 400 kHz I2C, 8 MS/s or more for WS2812.
+
+![Rate set to 8 MHz before a capture](/wiki/shots/logic-analyzer-rate.png)
+
+3. Optional: set a trigger with the **Trig** button beside each channel. It cycles through none, rising, falling, **H** (high) and **L** (low). Levels on several channels combine; only one channel can hold an edge. Set **Pre-trigger** to the share of the capture to keep from before it.
+
+![Trigger set on D0 high and D1 falling: an I2C START](/wiki/shots/logic-analyzer-trigger.png)
+
+4. Press **Run**. With no trigger set, the capture starts at once. The trigger point is marked **T**.
+
+How the trigger works depends on the hardware:
+
+- **SUMP:** the condition is programmed into the device. An edge uses two trigger stages, so the firmware must support stages.
+- **FX2:** fx2lafw has no trigger, so the tool reads up to 4 times the chosen depth (at most 4M samples) and cuts the window out in the browser. If the condition never occurs, a notice says so and you get the first stretch.
+
+**Find in capture** jumps to the first place the condition is met in the capture on screen, including a file or the sample.
+
+---
+
+## How to: find an edge or a glitch
+
+1. Choose what to find: rising edge, falling edge, any edge, **glitch (short pulse)** or a mask/value **pattern**.
+2. Choose the channel. For a glitch, set the longest width that still counts, in samples.
+3. Press **Next** or **Prev**. The search starts at cursor A and moves it to the hit.
+
+![The one-sample glitch on D3 found](/wiki/shots/logic-analyzer-search.png)
+
+---
+
+## How to: decode a protocol
+
+1. Pick a decoder in **Add decoder**: I2C, UART, SPI, 1-Wire, CAN, WS2812, IR (NEC / RC-5) or SWD. Each one adds a row of labels under the channels, so several can run at once.
+2. Select it in the list and map its signals (SCL/SDA, RX, CLK/MOSI/MISO/CS and so on) and options. For UART, **Auto-baud** estimates the baud rate.
+3. Optional: choose a **Stack**: SPI flash commands, I2C EEPROM / register names, NMEA 0183 or UDS / OBD / J1939 names.
+4. Read the **Decoded data** table. Type in the filter box to narrow it, and click a row to jump to it. **Table layer** switches between the stacked and raw items. **CSV** exports every row of the chosen layer (the filter does not apply to the file).
+
+![I2C register reads filtered in the table](/wiki/shots/logic-analyzer-decode.png)
+
+5. Open **Stream** for the bytes as text (UART), a list of transactions (I2C) or LED colours (WS2812).
+
+![UART text stream](/wiki/shots/logic-analyzer-uart.png)
+
+6. The bin button removes a decoder. A newly added one starts on its default channels, so set its mapping: here a new UART decoder has **RX** moved to D2 and **Auto-baud** pressed.
+
+![A new UART decoder mapped to D2](/wiki/shots/logic-analyzer-add-decoder.png)
+
+---
+
+## How to: measure channels
+
+1. Open **Measurements** to see edges, frequency, duty cycle and shortest and longest pulse per channel.
+2. Choose **Whole capture** or **Cursor A to B**.
+
+![Channel measurements](/wiki/shots/logic-analyzer-measure.png)
+
+---
+
+## How to: open, save and export
+
+1. Press **Open .VCD / .SR** and pick a file from PulseView, GTKWave or this tool. Channel names come with it. Add the decoder you need and map it.
+
+![A VCD file decoded as UART](/wiki/shots/logic-analyzer-import.png)
+
+2. **Save session** writes a \`.json\` file with the samples, names, decoders, triggers and cursors. **Open session** restores them. A session saved from the sample stays labelled as sample data.
+3. **VCD** and **PulseView .sr** export the capture. Files made from the sample have \`sample-\` in their names.
+
+---
+
+## Panels and controls
+
+| Control | What it does |
+| :--- | :--- |
+| **Status lamp** | NO DEVICE, SUMP READY, FX2 READY, NEEDS FIRMWARE, CAPTURING, SAMPLE, FILE, UNPLUGGED or ERROR |
+| **Run** | Captures one buffer from the connected device |
+| **Rate / Samples** | 20 kHz to 24 MHz; 1,024 to 1M samples (limited to what a SUMP device reports) |
+| **16-bit wide mode** | FX2 only, for boards with 16 inputs |
+| **Channel list** | Rename a channel, set its trigger |
+| **Hide idle** | Hides channels that never change in the capture |
+| **Zoom, Fit, Zoom A-B** | Also Ctrl+wheel to zoom, wheel or drag to pan, and the slider below |
+| **Decoded data / Stream / Measurements** | The three views of the lower right pane |
+
+A narrow window stacks the decoder settings above the table.
+
+![Narrow window](/wiki/shots/logic-analyzer-narrow.png)
+
+---
+
+## Limits
+
+- Digital only. No analog channels, and no voltage or rise-time measurement.
+- One buffer per Run. There is no continuous streaming or repeat capture.
+- At 12 MS/s and above the browser may not keep up with USB, which leaves gaps in FX2 captures.
+- The FX2 trigger is applied after capture, so it only finds events inside the stretch that was read.
+- fx2lafw cannot report how many inputs a board has. Tick 16-bit wide mode only on 16-input boards.
+- Saleae Logic Pro, DSLogic and other closed-protocol analyzers are not supported.
+- There is no SUMP run-length encoding and no sigrok-pico protocol.
+
+---
+
+## Troubleshooting
+
+| Symptom | What to do |
+| :--- | :--- |
+| Access denied or cannot claim interface (Windows) | Install WinUSB for the board with Zadig, and close PulseView |
+| Device answered something other than the SUMP ID "1ALS" | Wrong serial port, or the board is FX2: use Connect FX2 |
+| Every channel is flat | Check the ground lead, the probes and that the target is powered |
+| Capture times out with a trigger set | The condition never happened. Clear the trigger and Run |
+| Nothing decoded | Check the channel mapping and options for the selected decoder |
+| UART text is garbage or "Sample rate too low" | Raise the rate to at least 4 times the baud rate and press Auto-baud |
+| Gaps in an FX2 capture | Lower the rate to 8 MHz or less |
+| Status reads UNPLUGGED | Reconnect the cable and connect again. The last capture stays on screen |
+
+---
+
+## Source and attribution
+
+- [\`LogicAnalyzerWorkbench.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/LogicAnalyzerWorkbench.jsx), drivers in [\`logicAnalyzerDriver.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/logicAnalyzerDriver.js), decoders in [\`logicDecoders.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/logicDecoders.js) and [\`logicStacks.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/logicStacks.js).
+
+| Project / Component | Author(s) | Reference | License |
 | :--- | :--- | :--- | :--- |
-| **D0** | Brown | 0V to 5.5V TTL | Decoder defaults: I2C SCL |
-| **D1** | Red | 0V to 5.5V TTL | I2C SDA |
-| **D2** | Orange | 0V to 5.5V TTL | UART RX (default) |
-| **D3** | Yellow | 0V to 5.5V TTL | Free; any role can be remapped |
-| **D4 - D7**| Green/Blue/Violet/Grey | 0V to 5.5V TTL | SPI defaults: CS = D4, MOSI = D5, MISO = D6, CLK = D7 |
-| **GND** | Black | **0V Reference** | **MANDATORY**: Must connect to target board ground! |
-
-Wire colors vary by board (the colors shown are the usual 24 MHz 8-channel clone leads). The decoder defaults above can be changed with the role dropdowns in the Protocol Decoder bar.
-
-<details>
-<summary>Hardware Architecture: Cypress FX2LP GPIF Engine & 24 MSps Nyquist Limits</summary>
-
-#### Cypress FX2LP (CY7C68013A) Streaming Architecture
-Low-cost $8 USB logic analyzers utilize the Cypress FX2LP microcontroller running custom open-source Sigrok firmware:
-- **General Programmable Interface (GPIF)**: Bypasses the 8051 CPU core entirely. It latches Port B/D pins directly into internal FIFO buffers at 24 MHz driven by a 48 MHz crystal oscillator.
-- **USB 2.0 High-Speed Bulk Streaming**: Pours uncompressed 8-bit samples across USB Bulk Endpoint 2 (512-byte packets) at up to **192 Mbps** ($24 \text{ MSps} \times 8 \text{ bits}$).
-- **Host-Side Buffer**: Skon's USB Tool reads the bulk byte stream over WebUSB into the packed sample buffer, which is then drawn on the waveform canvas.
-
-#### Nyquist-Shannon Sampling Constraints
-To faithfully reconstruct digital square pulses without aliasing:
-$$\text{Sample Rate} \ge 4 \times f_{\text{signal}}$$
-- **115,200 baud UART**: Bit duration is $8.68\,\mu\text{s}$. At 2 MSps, each bit has 17 samples, providing excellent timing margin.
-- **400 kHz Fast-Mode I2C**: Clock half-period is $1.25\,\mu\text{s}$. Requires at least 8 MSps (10 samples per half-period) to verify clock stretching and setup/hold times.
-- **SPI at 4 MHz**: Requires the maximum 24 MSps rate (6 samples per clock cycle).
-
-</details>
-
-<details>
-<summary>Sigrok / PulseView VCD File Format Specification</summary>
-
-When clicking **VCD**, the analyzer generates standard IEEE 1364 **Value Change Dump** files compatible with Sigrok, PulseView, and GTKWave:
-
-\`\`\`text
-$date 2026-10-24T00:00:00.000Z $end
-$version Skon's USB Tool logic analyzer $end
-$comment samplerate 24000000 $end
-$timescale 1 ns $end
-$scope module logic $end
-$var wire 1 ! D0 $end
-$var wire 1 " D1 $end
-$var wire 1 # D2 $end
-$var wire 1 $ D3 $end
-...(eight signals, D0 to D7)
-$upscope $end
-$enddefinitions $end
-#0
-0!
-0"
-1#
-1$
-#42
-1!
-#83
-0!
-\`\`\`
-Every value change records a timestamp (\`#41\`, in the file's timescale unit) followed by the logic state and channel token (\`1!\`), minimizing file sizes compared to raw CSV dumps. Signals are named after the channel names (default \`D0\`..\`D7\`). The \`.sr\` export is a PulseView/sigrok session file for the same data, and both formats can be re-opened with **OPEN .VCD / .SR**.
-
-</details>
-
----
-
-### 3. Complete UI Control Mapping
-
-| UI Element | Type | Purpose & Behavior |
-| :--- | :--- | :--- |
-| **CONNECT SUMP (SERIAL)** | Button | Opens a SUMP device over Web Serial (115200 baud), checks its \`1ALS\` ID and reads its metadata. |
-| **CONNECT FX2 (USB)** | Button | Opens an FX2 board over WebUSB (fx2lafw \`1D50:608C\`, Saleae-clone / USBee IDs or a blank Cypress FX2). A board without fx2lafw shows **LOAD FIRMWARE FILE** (\`.fw\`, \`.bin\`, \`.hex\`, \`.ihx\`), uploads it to RAM, and re-enumerates; on Windows it needs the WinUSB driver (Zadig). Needs Chrome or Edge. |
-| **DISCONNECT** | Button | Closes the connected device. |
-| **OPEN .VCD / .SR** | Button | Loads a VCD or PulseView \`.sr\` file into the buffer for decoding. |
-| **CAPTURE SIGNAL** | Button | Acquires one buffer from the connected device (shows progress for FX2). Disabled without a device. |
-| **RATE** | Dropdown | 20 kHz up to 24 MHz (the device may use a nearby achievable rate, shown as "capture is ..."). |
-| **SAMPLES** | Dropdown | 1,024 up to 1M samples. For a SUMP device the list only offers depths up to the sample memory the device reports; a larger request is refused instead of returning a short or wrapped buffer. |
-| **HW TRIGGER MASK / VALUE** | Hex inputs | SUMP only, level trigger: channels in the mask must match the value to start capture; mask \`00\` starts immediately. |
-| **EDGE** | Dropdown | SUMP only: **none**, **rising** or **falling** on the masked channel. SUMP has no native edge trigger, so it is programmed as two trigger stages (old level, then new level); the device must support multi-stage triggers. |
-| **PRE-TRIGGER** | Slider | SUMP only, 0–90 %: how much of the buffer is kept from before the trigger. The trigger point is drawn as a red dashed marker and cursor A is placed on it. |
-| **16-bit wide mode** | Checkbox | FX2 (fx2lafw) only: captures 16 channels instead of 8. fx2lafw cannot report how many inputs a board has, so only tick it on 16-channel boards; on an 8-input board the upper channels are meaningless. |
-| **Zoom out / Zoom in / Fit whole capture** | Buttons | Zoom the waveform; also mouse wheel pans and Ctrl+wheel zooms. |
-| **Waveform canvas** | Viewport | Timing diagram with one row per channel: the channel count comes from the device (SUMP metadata reports up to 32 channels; FX2 gives 8, or 16 in wide mode), labelled **CHANNELS (D0 - Dn)**. Click sets cursor A, Shift-click cursor B; ΔT and 1/ΔT are shown. **TIMELINE PAN** slider scrolls. |
-| **FIND** | Dropdown + PREV / NEXT | Searches from cursor A for a rising edge, falling edge, any edge, glitch (short pulse) or pattern (mask/value) on a channel. |
-| **VCD / PULSEVIEW .SR** | Buttons | Export the capture as a Value Change Dump or a PulseView/sigrok session file. |
-| **Protocol Decoder buttons** | Buttons | Pick I2C, UART, SPI, 1-Wire, CAN, WS2812, IR or SWD; role dropdowns map decoder signals to D0-D7 and parameter fields (baud, parity, SPI mode...) appear. |
-| **AUTO-BAUD** | Button | UART only: estimates the baud rate from the shortest pulses. |
-| **STACK** | Dropdown | Adds a second decoder on top of the protocol decoder's output, drawn in its own annotation lane and listed in the table: **SPI flash commands** (names JEDEC commands and identifies the chip from a JEDEC ID read, e.g. Winbond W25Q128), **EEPROM / register names** for I2C (with an address-bytes field), **NMEA 0183 (GPS)** for UART (with checksum check) and **UDS / OBD / J1939 names** for CAN. Commands cut off by the end of the capture are marked "cut short". |
-| **CSV** | Button | Exports the decoded items. |
-| **OPEN SESSION / SAVE SESSION** | Buttons | Save the capture, channel names, decoder and stack settings to a JSON session file and open it again later (wide captures included). |
-| **Channel Measurements** | Table | Per channel name (editable), edges, frequency, duty and min/max pulse. |
-
----
-
-### 4. Step-by-Step Engineering Walkthroughs
-
-#### Walkthrough A: Decoding an I2C Sensor Bus
-1. Connect **GND** to target board ground. Connect **D0** to SCL (Clock) and **D1** to SDA (Data).
-2. Click **CONNECT SUMP (SERIAL)** or **CONNECT FX2 (USB)** and pick your device.
-3. Set **RATE** to **8 MHz** and **SAMPLES** to a depth your device supports (e.g. **100k Samples**).
-4. For a SUMP device, optionally set **HW TRIGGER MASK** / **VALUE** (hex, e.g. mask \`02\` value \`00\` to start when D1 is low). Mask \`00\` starts at once. FX2 captures start immediately.
-5. Click **CAPTURE SIGNAL**.
-6. In the **Protocol Decoder** bar choose **I2C** and make sure **SCL** is D0 and **SDA** is D1.
-7. The canvas shows START/STOP flags, address badges (e.g. \`W 0x68 ACK\`), data bytes and NACKs, and a transaction summary lists each READ/WRITE with its bytes. Click a row in the table to jump to it.
-8. Use **FIND** (rising edge, falling edge, any edge, glitch or pattern) with **PREV** / **NEXT** to hunt for events, and click the canvas for cursor A or Shift-click for cursor B to read ΔT and 1/ΔT.
-
----
-
-### 5. Complete Troubleshooting & Diagnostic Matrix
-
-| Error Message / Symptom | Root Cause | Engineering Solution |
-| :--- | :--- | :--- |
-| **\`USB transfer\` error / gaps in the capture** | Host computer USB bus cannot sustain the bulk transfer at 12 MS/s and above. | Lower sample rate to 8 MHz or less, or unplug other high-bandwidth USB devices. |
-| **Access denied / cannot claim interface (Windows)** | The FX2 board is not using the WinUSB driver. | Install WinUSB for the board with Zadig. |
-| **Device answered "...", not the SUMP ID "1ALS"** | The selected serial port is not a SUMP analyzer. | Pick the right port, or use **CONNECT FX2 (USB)** for FX2 boards. |
-| **Signals Always Read High (3.3V / 5V)** | Ground reference is not connected between analyzer and target. | Connect the black GND pin directly to the microcontroller or sensor ground plane. |
-| **Nothing decoded on these channels** | Wrong channel mapping or options in the Protocol Decoder bar. | Choose the right channel per role (SCL/SDA, RX, CLK/MOSI...) and check the parameters. |
-| **Decoded UART Characters are Gibberish / "Sample rate too low"** | Sample rate is too low or baud rate parameter in decoder is incorrect. | Use at least 4x the baud rate as sample rate (the decoder refuses below 2 samples per bit), or press **AUTO-BAUD**. |
-
----
-
-### Implementation & Architecture
-
-> **Capture hardware.** SUMP devices over Web Serial (115200 baud): the tool reads the
-> device metadata (channel count, sample memory), enables only the channel groups the device
-> has, programs the divider, sample count, pre-trigger and trigger stages, then reads the
-> buffer (newest sample first, reversed for display). FX2 boards over WebUSB with
-> fx2lafw: samples stream from bulk endpoint 2 at up to 24 MS/s (USB gaps are
-> possible above ~12 MS/s), 8 channels or 16 in wide mode. There is no demo / simulated capture mode in the tool; without hardware you can open a \`.vcd\` or PulseView \`.sr\` file instead.
-
-- **Component:** [\`src/components/tools/LogicAnalyzerWorkbench.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/LogicAnalyzerWorkbench.jsx) holds the sample rate (up to 24 MHz), the named channels (renameable in the Channel Measurements table), and a **packed digital sample buffer** with one bit per channel: a \`Uint8Array\` for up to 8 channels, \`Uint16Array\` for 16 and \`Uint32Array\` for up to 32.
-- **Stacked decoders:** [\`src/utils/logicStacks.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/logicStacks.js) runs the second-level decoders (SPI flash, I2C EEPROM, UART NMEA, CAN UDS/OBD/J1939) on the protocol decoder's items; each entry in \`DECODERS\` declares which stacks it supports.
-- **Decoders:** [\`src/utils/logicDecoders.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/logicDecoders.js) holds the edge-walking decoders (I2C, UART, SPI, 1-Wire, CAN, WS2812, IR NEC / RC-5, SWD), the trigger/pattern search, per-channel measurements and the VCD / \`.sr\` import and export. Decoded items are drawn as annotations under the waveforms and listed in a table (click a row to jump to it).
-- **Capture:** [\`src/utils/logicAnalyzerDriver.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/logicAnalyzerDriver.js) provides \`SumpAnalyzer\` (serial) and \`Fx2LogicAnalyzer\` (WebUSB, including firmware upload through the FX2's 0xA0 vendor request). Both fill the packed buffer; imported files fill it too.
-
----
-
-### 6. Upstream Project & Engineering Attribution
-
-| Project / Component | Author(s) / Organization | Repository & Reference | License |
-| :--- | :--- | :--- | :--- |
-| **The sigrok Project (libsigrok, PulseView)** | Uwe Hermann, Bert Vermeulen, and sigrok contributors | [sigrok.org](https://sigrok.org) | GPL-3.0 |
-| **fx2lafw Open-Source Logic Analyzer Firmware** | The sigrok Project (Cypress FX2LP GPIF streaming engine) | [sigrok.org/wiki/Fx2lafw](https://sigrok.org/wiki/Fx2lafw) | GPL-2.0 |
-| **Value Change Dump (VCD) Standard** | IEEE 1364-1995 / IEEE 1800 SystemVerilog specification | [IEEE Verilog Spec](https://standards.ieee.org) | Open IEEE Standard |
-| **EZ-USB FX2LP Microcontroller Silicon** | Cypress Semiconductor / Infineon Technologies | [CY7C68013A Datasheet](https://www.infineon.com) | Hardware Silicon |
+| sigrok (libsigrok, PulseView) | Uwe Hermann, Bert Vermeulen and contributors | [sigrok.org](https://sigrok.org) | GPL-3.0 |
+| fx2lafw firmware | The sigrok Project | [sigrok.org/wiki/Fx2lafw](https://sigrok.org/wiki/Fx2lafw) | GPL-2.0 |
+| Value Change Dump format | IEEE 1364 | [IEEE](https://standards.ieee.org) | Open standard |
 `
   },
   {
     id: 'can-bus',
     toolId: 'can-bus',
     category: 'analysis',
-    title: 'CAN Bus & OBD-II Scanner — Automotive Diagnostics & Reverse Engineering',
-    summary: 'SLCAN packet monitor for classic CAN and CAN FD (11-/29-bit IDs, RTR, hardware timestamps, listen-only, bit-rate auto-detect), OBD-II PIDs and DTCs, UDS diagnostics with confirmation-gated services, J1939 decoding, and candump record/replay.',
-    tags: ['CAN Bus', 'CAN FD', 'OBD-II', 'UDS', 'J1939', 'Automotive', 'SLCAN', 'Vehicle Diagnostics', 'ECU', 'DTC', 'PID'],
-    readTime: '24 min read',
+    title: 'CAN Scanner: CAN Bus & OBD-II Analyzer How-To',
+    summary: 'SLCAN CAN analyzer and scan tool: trace and by-ID views, DBC signals and plots, transmit list, candump record and replay, OBD-II codes and gauges, UDS, J1939, and a sample capture to explore without hardware.',
+    tags: ['CAN Bus', 'CAN FD', 'OBD-II', 'UDS', 'J1939', 'DBC', 'candump', 'Automotive', 'SLCAN', 'ECU', 'DTC', 'PID'],
+    readTime: '12 min read',
     content: `
-# CAN Bus & OBD-II Scanner — Automotive Workbench
+# CAN Scanner (CAN Bus & OBD-II)
 
-The **CAN Bus & OBD-II Scanner** interfaces with CAN-to-USB adapters running SLCAN firmware (such as Lawicel SLCAN adapters or CANable / Candlelight) over Web Serial to sniff automotive networks, reverse engineer CAN IDs, query vehicle engine telemetries and talk UDS to an ECU.
+**CAN Scanner** is a CAN bus analyzer and a diagnostic scan tool in one window. It stands in for a PC CAN analyzer (the SavvyCAN or PCAN-View class of program) plus a handheld OBD-II / UDS scanner, using a USB-CAN adapter that speaks the SLCAN serial protocol.
 
----
+It has a trace view, a by-ID view that lights changed bytes, DBC signal decoding with small plots, a transmit list, candump record and replay, OBD-II, UDS and J1939 pages.
 
-### 1. What Is This Tool & Why Do You Need It?
-
-Modern passenger vehicles contain between 30 and 100 electronic control units (ECUs) controlling the engine, transmission, anti-lock brakes (ABS), airbags, power steering, and infotainment. These computers communicate over a robust differential two-wire network called **CAN (Controller Area Network)**.
-
-The **CAN Bus & OBD-II Scanner** allows you to:
-- Connect directly to a vehicle's standard 16-pin OBD-II diagnostic port under the dashboard.
-- Sniff raw packet traffic on high-speed powertrain and comfort CAN buses.
-- Reverse engineer proprietary vehicle controls (steering wheel buttons, door locks, accelerator position).
-- Send standard SAE J1979 OBD-II diagnostic requests to read live engine metrics (RPM, speed, coolant temp) and clear **Check Engine** trouble codes.
+> Sending frames into a vehicle can move actuators, unlock doors or set fault codes. Only transmit on a bus you own, never while the vehicle is moving. To just watch, tick **listen-only** before you start.
 
 ---
 
-### 2. The Physical Layer & Termination Resistors
+## What you need
 
-CAN communicates over a twisted pair of copper wires:
-- **CAN_H (CAN High)**: Driven up to ~3.5V during dominant bits (\`0\`); relaxes to 2.5V during recessive bits (\`1\`).
-- **CAN_L (CAN Low)**: Driven down to ~1.5V during dominant bits (\`0\`); relaxes to 2.5V during recessive bits (\`1\`).
-- **Differential Voltage**: The receiver subtracts CAN_L from CAN_H:
-  - Recessive (\`1\`): \`Vdiff = 2.5V - 2.5V = 0.0V\`.
-  - Dominant (\`0\`): \`Vdiff = 3.5V - 1.5V = 2.0V\`.
-  - This differential noise immunity is what allows CAN to operate in electrically noisy engine bays.
+| Item | Detail |
+| --- | --- |
+| Adapter | Any SLCAN (Lawicel ASCII) USB-CAN adapter: CANable or candleLight boards flashed with slcan firmware, CANable 2.0 with canable2 firmware (CAN FD), Lawicel CANUSB / CAN232 |
+| Browser | One with Web Serial: desktop Chrome, Edge or another Chromium browser |
+| Drivers | Usually none: these adapters appear as a serial port. On Linux your user must be allowed to open it (often the \`dialout\` group) |
+| Wiring | CAN_H, CAN_L and ground. On most cars the OBD-II port carries high-speed CAN on pin 6 (CAN_H) and pin 14 (CAN_L); pins 4 and 5 are ground |
+| Termination | A bus needs 120 ohm at both ends. A car's OBD-II port is already terminated, so leave the adapter's resistor off there; on a bench with two nodes, fit both |
 
-<details>
-<summary>CAN 2.0A & 2.0B Frame Bitfield Specification (SOF, Arbitration, Control, CRC, ACK)</summary>
-
-Every physical CAN frame transmitted across the wire contains strict synchronization and error checking fields:
-
-#### Standard 11-Bit Frame (CAN 2.0A)
-\`\`\`
-+-----+----------------+-----+-----+----+---------+-------------+--------+-----+-----+------+
-| SOF | Identifier(11) | RTR | IDE | r0 | DLC (4) | Data (0-8B) | CRC(15)| CDel| ACK | EOF  |
-+-----+----------------+-----+-----+----+---------+-------------+--------+-----+-----+------+
-\`\`\`
-
-1. **SOF (Start of Frame)**: 1 dominant bit (\`0\`) that synchronizes all node oscillator PLLs.
-2. **Arbitration Field**:
-   - **Identifier (11 bits)**: Sets packet priority. Lower numerical values have higher priority! Because \`0\` is dominant, a transmitter outputting a \`0\` will override a transmitter outputting a \`1\` during simultaneous transmission (lossless non-destructive bitwise arbitration).
-   - **RTR (Remote Transmission Request)**: \`0\` for data frames, \`1\` to request data from another ECU.
-3. **Control Field**:
-   - **IDE (Identifier Extension Bit)**: \`0\` specifies standard 11-bit ID; \`1\` specifies extended 29-bit ID (CAN 2.0B).
-   - **r0 (Reserved Bit)**: Transmitted as dominant \`0\`.
-   - **DLC (Data Length Code, 4 bits)**: Binary count of payload bytes ($0$ to $8$).
-4. **Data Field**: 0 to 8 bytes of application payload.
-5. **CRC Field**: 15-bit CRC calculation followed by a 1-bit recessive CRC Delimiter.
-6. **ACK Field**:
-   - **ACK Slot**: The transmitter outputs a recessive \`1\`. Any ECU on the bus that received the frame without a CRC error pulls this line down to dominant \`0\` to acknowledge!
-   - **ACK Delimiter**: 1 recessive bit.
-7. **EOF (End of Frame)**: 7 consecutive recessive bits (\`1111111\`).
-8. **Bit Stuffing Rule**: To guarantee edge transitions for clock recovery, the hardware CAN controller automatically inserts 1 stuffed bit of opposite polarity after every 5 consecutive identical bits.
-
-</details>
-
-<details>
-<summary>Complete SLCAN ASCII Command Protocol Reference</summary>
-
-The Lawicel SLCAN protocol is the universal ASCII standard for serial CAN adapters:
-
-| Command | Syntax | Meaning & Example |
-| :--- | :--- | :--- |
-| **Open Bus** | \`O\\r\` | Puts CAN controller in active operational mode. |
-| **Close Bus** | \`C\\r\` | Puts CAN controller in standby/sleep mode. |
-| **Set Baud** | \`S<0-8>\\r\` | \`S4\`=125k, \`S5\`=250k, \`S6\`=500k (Standard Car), \`S8\`=1000k. |
-| **Tx Standard** | \`t<id><len><data>\\r\` | \`t123411223344\\r\` transmits 11-bit ID 0x123 with 4 bytes. |
-| **Tx Extended** | \`T<id><len><data>\\r\` | \`T0000123481122334455667788\\r\` transmits 29-bit extended ID. |
-| **Rx Frame** | \`t<id><len><data>\\r\` | Incoming frames formatted identically for client parsing. |
-| **Read Flags** | \`F\\r\` | Returns error status flags (bit 0=RX FIFO full, bit 2=Error passive, bit 7=Bus-off). |
-| **Version** | \`V\\r\` | Queries hardware and firmware build version. |
-
-</details>
-
-<details>
-<summary>Standard SAE J1979 OBD-II Diagnostic PIDs Master Table</summary>
-
-When communicating with vehicles on Mode 01 (Live Current Data), broadcast requests are addressed to ECU \`0x7DF\`. The engine computer answers from \`0x7E8\`:
-
-| PID (Hex) | Parameter Name | Formula / Scaling | Units | Typical Normal Range |
-| :--- | :--- | :--- | :--- | :--- |
-| **\`0x04\`** | Calculated Engine Load | \`A * 100 / 255\` | % | 15% - 35% (Idle) |
-| **\`0x05\`** | Engine Coolant Temp | \`A - 40\` | °C | 85°C - 105°C |
-| **\`0x0C\`** | Engine RPM | \`((A * 256) + B) / 4\` | RPM | 650 - 850 (Idle) |
-| **\`0x0D\`** | Vehicle Speed | \`A\` | km/h | 0 - 250 km/h |
-| **\`0x0F\`** | Intake Air Temp (IAT) | \`A - 40\` | °C | Ambient + 5°C to 15°C |
-| **\`0x11\`** | Absolute Throttle Position | \`A * 100 / 255\` | % | 10% - 15% (Closed) |
-| **\`0x1F\`** | Run Time Since Engine Start | \`(A * 256) + B\` | Seconds | 0 - 65,535 s |
-| **\`0x2F\`** | Fuel Tank Level Input | \`A * 100 / 255\` | % | 0% - 100% |
-| **\`0x33\`** | Absolute Barometric Pressure | \`A\` | kPa | 90 - 105 kPa |
-| **\`0x42\`** | Control Module Voltage | \`((A * 256) + B) / 1000\`| Volts | 13.8V - 14.6V (Alternator running) |
-
-</details>
+No hardware? Use **Sample capture**: a made-up vehicle with a small DBC. The screenshots below use it.
 
 ---
 
-### 3. Complete UI Control Mapping
+## How to: explore with the sample capture
 
-The CAN workbench rides on the app's **shared serial connection**: connect your
-SLCAN adapter once from the top bar (**Connect**), then this deck frames and
-transmits SLCAN ASCII over that port. All data is live; there is no simulation or demo mode.
+1. Open the tool. With no adapter the lamp reads **No adapter** and the middle of the window says what to plug in.
 
-| UI Element | Type | Purpose & Behavior |
-| :--- | :--- | :--- |
-| **(Top-bar Connect)** | Button | Attaches the SLCAN adapter via the shared Web Serial transport; the deck reads/writes through it. |
-| **CAN Bus Sniffer / OBD-II Scanner & Gauges / UDS Diagnostics / J1939 / Record & Replay** | Mode buttons | Switch between the five views. |
-| **CAN BAUD** | Dropdown | 100 kbps, 125 kbps (low-speed / body), 250 kbps, 500 kbps (standard automotive high-speed, default) or 1000 kbps. |
-| **AUTO-DETECT** | Button | Tries each bit rate in listen-only mode and keeps the first one that receives valid frames without errors. |
-| **Adapter** | Dropdown | **SLCAN (Lawicel / CANable 1.x)** or **CANable 2.0 (FD firmware)**. The two firmwares speak different dialects, so the options below change with it. |
-| **listen-only** | Checkbox | The adapter receives but never transmits or ACKs, so it cannot disturb the bus. Lawicel adapters open with \`L\`; CANable 2.0 uses silent mode (\`M1\`, then \`O\`). AUTO-DETECT uses the same silent open. |
-| **FD data rate** | Dropdown | CANable 2.0 only: **Classic CAN**, or a CAN FD data-phase rate. The canable2 firmware accepts only the \`Y2\` (2 Mbps) and \`Y5\` (5 Mbps) presets. |
-| **HW timestamps** | Checkbox | Lawicel adapters only: asks the adapter to append its own receive timestamp to each frame (\`Z1\`); the sniffer shows it in the **HW time** column, unwrapped across the 60 s rollover. CANable 2.0 firmware does not send timestamps, so the option is hidden for it. |
-| **START SNIFFER / PAUSE** | Button | Opens the SLCAN channel (\`C\`, \`S<n>\`, optional \`Y<n>\` / \`Z1\`, then \`O\` or \`L\`) and starts listening; PAUSE sends \`C\` to close it. |
-| **Clear captured packets** | Icon button | Empties the sniffer table. |
-| **LOAD DBC** | Button | Loads a \`.dbc\` file so known frames show their name and decoded signals (**×** unloads it). |
-| **IDs: 1DC, 200-2FF, !7DF** | Input | Comma-separated IDs or ranges to show; prefix \`!\` to hide. |
-| **changing only** | Checkbox | Hides frames whose data has not changed. |
-| **CAN Sniffer Table** | Table | CAN ID (hex), Type (STD 11b / EXT 29b, plus an **FD** or **RTR** tag), DLC, data bytes (changed bytes highlighted), Delta (ms), **HW time** and Count. Malformed adapter lines are dropped instead of showing invented bytes. |
-| **TRANSMIT CAN FRAME** | Inputs + Button | Hex ID, **29-bit**, **RTR**, **FD** and **BRS** checkboxes, data bytes and **SEND FRAME**; **PERIODIC** repeats it every N ms. A payload the frame type cannot carry (more than 8 bytes on classic CAN, or an FD length that is not a valid DLC size up to 64) is rejected before sending. |
-| **START LIVE GAUGES (MODE 01)** | Button | Polls Mode 01 PIDs for RPM, speed, coolant, load, throttle and module voltage. |
-| **READ VIN (09)** / **SCAN SUPPORTED PIDS** | Buttons | Read the VIN and list the PIDs the vehicle answers. |
-| **READ CODES (03)** | Button | Sends a live Mode 03 request and lists stored DTCs with descriptions where known. |
-| **CLEAR CODES (04)** | Button | Appears when codes are listed; asks for confirmation, then sends Mode 04 (clears codes and freeze-frame data). |
-| **UDS Diagnostics** | Panel | REQUEST ID / RESPONSE ID, **29-bit IDs**, **TesterPresent keep-alive**, DEFAULT / EXTENDED SESSION, READ IDENTIFICATION, READ DTCs (19 02), CLEAR DTCs (14), ECU RESET (11 01), READ DID and a RAW REQUEST box. Negative responses are shown with their NRC name (e.g. \`0x31 requestOutOfRange\`). |
-| **SERVICES THAT ACT ON THE ECU** | Panel | **ROUTINE (31)** start / stop / results, **WRITE DID (2E)**, **SECURITY ACCESS (27)** with **REQUEST SEED** and **SEND KEY**, **READ MEMORY (23)**, **COMM CONTROL (28)** **ENABLE (00)** / **DISABLE (03)** and **DTC SETTING (85)**. Every service that changes the ECU asks for confirmation first. The key for Security Access is one you supply (from the vehicle documentation); the tool only performs the standard seed/key exchange and never computes or guesses a key. |
-| **J1939** | Tab | Decodes 29-bit J1939 IDs into priority, PGN, source and destination, names ~56 common PGNs and decodes signals for the common ones (engine speed from EEC1, vehicle speed from CCVS, DM1/DM2 diagnostic messages, Address Claimed, VIN). Values the sender marks "not available" or "error" are shown as text, not numbers. **REQUEST PGN** sends a PGN request to a destination address from a chosen source address. Multi-packet transport (BAM / RTS-CTS) is not reassembled. |
-| **START RECORDING / STOP** | Button | Records frames; export as **CANDUMP .LOG** or **CSV**, or open a candump log with **OPEN CANDUMP LOG**. The candump format carries the RTR marker; FD flags are kept in recorded sessions but not in candump files. |
-| **REPLAY ONTO BUS** | Button | Replays recorded frames with original timing (**REPLAY SPEED** 0.25x to 10x, optional **loop**), keeping RTR, FD and BRS flags; **VIEW IN SNIFFER TABLE** shows a loaded log. |
+![The empty state before an adapter or a file is loaded](/wiki/shots/can-bus-start.png)
+
+2. Press **Sample capture**. A banner marks the data as simulated, the lamp reads **SAMPLE**, and the trace fills with decoded frames. Everything that would talk to a bus is disabled until you press **Exit sample**.
+
+![The sample capture in the trace view](/wiki/shots/can-bus-sample.png)
+
+## How to: capture from a real bus
+
+1. Wire the adapter to the bus, plug it into USB, then press **Connect** in the top bar (or **Connect adapter** in the empty state) and pick its serial port. The lamp changes to **Channel closed**.
+
+![The adapter strip and the empty state](/wiki/shots/can-bus-start.png)
+
+2. On the adapter strip pick the firmware type and the **Bitrate** (500 kbps for most car powertrain buses, 125 kbps for many body buses, 250 kbps for trucks and boats). If you do not know it, press **Auto-detect**: it listens at each rate without sending.
+3. Optionally tick **listen-only**, then press **Start capture**. The lamp reads **Bus on** or **Listen-only**. Frames appear as below (the picture shows sample data). **Bus load** and frames per second are worked out from the last second of traffic.
+
+![A running trace with bus load and frame rate](/wiki/shots/can-bus-sample.png)
+
+## How to: find which ID carries a control
+
+1. Open **By ID**: one row per identifier, updated in place, with period, rate and count. Bytes that changed in the last 0.6 s are lit pink. Press the button or move the control you are looking for and watch which byte lights up.
+
+![The by-ID view with changed bytes lit and the bit inspector](/wiki/shots/can-bus-by-id.png)
+
+2. Narrow the list with the ID box: \`0C0\`, a range such as \`0C0-1A0\`, or \`!7DF\` to hide one. Tick **changing only** to hide IDs that have not changed for two seconds. Click a row to see its bits on the right.
+
+![The by-ID view filtered to a range of identifiers](/wiki/shots/can-bus-filter.png)
+
+## How to: decode signals with a DBC
+
+1. Press **Load DBC** and choose a \`.dbc\` file for your vehicle or device (the opendbc project publishes many). Message names appear in the trace and by-ID views, and the inspector lists the signals.
+
+![A candump log decoded with a loaded DBC](/wiki/shots/can-bus-log-dbc.png)
+
+2. Open **Signals** for every signal with its live value, minimum, maximum and a history line. Click a row to plot it large. The history covers the frames held in the trace (the newest 5000).
+
+![The signal panel with live values and plots](/wiki/shots/can-bus-signals.png)
+
+## How to: send frames
+
+1. Start the capture with **listen-only** off and open **Transmit**. Press **Add frame** and fill in the ID and data bytes in hex. Tick **29-bit**, **RTR**, **FD** or **BRS** as needed. A typo is reported with the byte position and nothing is sent.
+
+![The transmit list with two frames](/wiki/shots/can-bus-transmit.png)
+
+2. Press **Send** for one frame, or **Cyclic** to repeat it every *Every ms* (5 ms minimum; the browser's timers are not exact). **Stop all**, **Stop capture** or unplugging the adapter ends cyclic sending. In the picture the buttons are off because the sample is loaded.
+
+## How to: record, export, open and replay
+
+1. Open **Log & replay**. With a channel open, **Start recording**; press **Stop** when done. **candump .log** saves received frames in the Linux can-utils format; **CSV** saves received and sent frames, with decoded signals if a DBC is loaded.
+
+![Record and export controls](/wiki/shots/can-bus-export.png)
+
+2. **Open candump log** reads a file from can-utils, SavvyCAN or this tool. This works without an adapter.
+
+![A candump file loaded](/wiki/shots/can-bus-log-open.png)
+
+3. Press **View in trace** to inspect it in the trace and by-ID views.
+
+![The loaded log shown in the trace view](/wiki/shots/can-bus-log-trace.png)
+
+4. To replay, connect, pick **Speed** and **loop**, and press **Replay onto bus**. You are asked to confirm the number of frames first.
+
+![The replay controls below the recorder](/wiki/shots/can-bus-export.png)
+
+## How to: read OBD-II data and trouble codes
+
+1. Connect to the car's OBD-II port, turn the ignition on and open **OBD-II**. Press **Start live gauges**: engine speed, vehicle speed, coolant, load, throttle and module voltage are polled one after another. A PID the car does not support shows **n/a**.
+
+![Live PID gauges, trouble codes and vehicle information](/wiki/shots/can-bus-obd.png)
+
+2. Press **Read codes** to query stored (mode 03), pending (mode 07) and permanent (mode 0A) trouble codes. Common codes get a description; manufacturer codes are marked as such.
+3. Press **Read VIN & ECU info** for the VIN, calibration IDs and ECU names (mode 09), and **Scan PIDs** for every mode 01 PID the car reports.
+4. **Clear codes (04)** asks for confirmation. It also erases freeze-frame data and readiness results. Permanent codes stay until the car clears them itself.
+
+## How to: talk UDS to one ECU
+
+1. Open **UDS** and set the request and response IDs (the engine ECU is usually 7E0 / 7E8). Use **Identification**, **Read DID**, **DTCs (19 02)** or a **Raw request**. Answers and negative response codes appear in the console.
+
+![The UDS page with its console](/wiki/shots/can-bus-uds.png)
+
+2. If a service is refused as not supported in the active session, choose **Extended** and tick **TesterPresent keep-alive**.
+3. The services that change the ECU (clear, reset, routine control, write DID, security key, communication control, DTC setting) each ask for confirmation. For **Security (27)** you request a seed and type the key yourself: the tool never computes or guesses one. There is no reflashing.
+
+## How to: read a J1939 network
+
+1. Capture at the network's rate (250 kbps on most trucks, tractors and NMEA 2000 boats) and open **J1939**. 29-bit IDs are split into priority, PGN, source and destination, and common PGNs are decoded. Multi-packet messages (BAM, and RTS/CTS between other nodes) are reassembled and shown above the table.
+
+![J1939 PGNs with a reassembled two-code DM1 message](/wiki/shots/can-bus-j1939.png)
+
+2. To ask for a parameter group, enter the PGN, destination (\`FF\` = all) and your source address (\`F9\` = diagnostic tool) and press **Request**.
 
 ---
 
-### 3b. Implementation & Architecture
+## Panels and controls
 
-- **Component:** [\`src/components/tools/CanBusWorkbench.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/CanBusWorkbench.jsx) uses \`useSerial()\` for \`isConnected\`/\`sendString\`, keeps a \`messages\` map keyed by CAN ID (for the de-duplicated sniffer table with delta/count and per-byte change highlighting), and five modes: \`sniffer\`, \`obd2\`, \`uds\`, \`j1939\` and \`log\`.
-- **Framing:** \`buildSlcanFrame\` and \`parseSlcanFrame\` in [\`src/utils/canBusDriver.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/canBusDriver.js) handle the Lawicel ASCII forms: \`t\` / \`T\` (data, 11-/29-bit), \`r\` / \`R\` (remote / RTR), and the CAN FD letters \`d\` / \`D\` (FD) and \`b\` / \`B\` (FD with bit-rate switch), with an optional trailing 4-hex-digit timestamp. The parser validates every character and the DLC and returns nothing for a malformed line. \`buildSlcanOpenSequence\` produces the open sequence (\`C\`, \`S<n>\`, optional \`Y<n>\` and \`Z1\`, then \`O\` or \`L\`).
-- **Diagnostics and tools:** \`src/utils/canTools.js\` provides the DBC parser, ID filter, candump/CSV logging, replay, the ISO-TP channel, the UDS client (including the confirmation-gated services above) and the J1939 decoder (\`decodeJ1939Id\`, \`decodeJ1939Frame\`, the PGN table). All traffic is real: there is no simulation mode, so a connected adapter and bus are required.
-- **Adapter dialects:** checked against the canable2-fw source (\`src/slcan.c\`): CANable 2.0 accepts FD frames (\`d\` / \`D\` / \`b\` / \`B\`), the \`Y2\` / \`Y5\` data-rate presets and \`M1\` silent mode, and rejects \`L\`, \`l\` and \`Z\`. Lawicel-style adapters use \`L\` and \`Z1\` and have no FD. Classic CAN frames work on both.
-- **Transport reuse:** because it shares \`SerialContext\`, the CAN deck inherits the same connection, RX loop, and byte-stats as the Terminal and other serial tools rather than opening its own port.
+| Control | What it does |
+| --- | --- |
+| Status lamp | No adapter, Adapter lost, Channel closed, Detecting rate, Bus on, Listen-only, Transmitting, Bus errors, SAMPLE |
+| Adapter | SLCAN (Lawicel / CANable 1.x) or CANable 2.0 (FD firmware); the two dialects differ |
+| Bitrate / FD rate | 100, 125, 250, 500, 1000 kbps; with CANable 2.0 also a 2 or 5 Mbps FD data phase |
+| Auto-detect | Listens at 500, 250, 1000, 125 and 100 kbps and keeps the first with clean frames |
+| listen-only | The adapter never transmits or acknowledges (\`L\`, or \`M1\` silent mode on CANable 2.0) |
+| HW timestamps | Lawicel only: the adapter stamps each frame (\`Z1\`) and those times are used |
+| status flags | Lawicel only: asks \`F\` once a second and lights Error warning, Data overrun, Error passive, Bus error |
+| Rejected / Bad lines | Commands the adapter refused (BELL) and frame lines that could not be parsed |
+| Trace | Time, direction, ID, DLC, data, decoded. **follow** keeps the newest in view. Shows the last 300 matching frames of 5000 held |
+| By ID | One row per ID with changed-byte highlight, period, Hz, count; bit inspector |
+| Clear capture | Empties the trace and tables (not a recording) |
 
----
+The window narrows to a single column; wide tables scroll sideways.
 
-### 4. Step-by-Step Engineering Walkthroughs
-
-#### Walkthrough A: Reverse Engineering Steering Wheel Controls
-1. Connect your CANable (SLCAN firmware) adapter to the vehicle's OBD-II port (Pins 6 and 14), and connect it to the app from the top bar.
-2. Open the **CAN Bus Sniffer** mode and set **CAN BAUD** to **500 kbps (Standard Automotive High-Speed)**.
-3. Click **START SNIFFER**. Frames begin to fill the table (CAN ID, Type, DLC, Data Bytes, Delta, Count).
-4. Keep the vehicle idling and do not touch any controls. Tick **changing only** to hide IDs whose bytes do not change.
-5. Repeatedly press the **Volume Up** button on the steering wheel while watching the screen.
-6. Bytes that just changed are highlighted in amber in the Data Bytes column, showing the exact CAN ID and byte offset carrying the button press.
-7. Record the CAN ID (e.g. \`0x2C4\`) and payload byte pattern. Use the **IDs** filter (e.g. \`2C4\` or \`!7DF\`) to isolate or hide IDs, and optionally **LOAD DBC** to decode known signals.
-8. In **Record & Replay**, **START RECORDING** to save a candump log or CSV and later **REPLAY ONTO BUS** (only on buses you own).
+![The tool in a narrow window](/wiki/shots/can-bus-narrow.png)
 
 ---
 
-### 5. Complete Troubleshooting & Diagnostic Matrix
+## Limits
 
-| Error Message / Symptom | Root Cause | Engineering Solution |
-| :--- | :--- | :--- |
-| **No frames / nothing after START SNIFFER** | No adapter connected, wrong CAN BAUD, or missing termination. | Connect the SLCAN adapter from the top bar first. Match **CAN BAUD** to the bus (500 kbps for most cars, 250 kbps for heavy trucks) and make sure the bus has two 120 Ω terminators. |
-| **No Packets on 2008+ Vehicle OBD-II Port**| Vehicle gateway ECU isolating OBD-II port from powertrain CAN. | Some modern vehicles require an active wakeup frame or direct tapping behind the gateway module. |
-| **OBD-II PIDs Return No Response / "--" or "n/a" gauges** | Ignition is off, or the ECU does not support that PID. | Turn ignition to **ON / RUN** position (engine can be off). Use **SCAN SUPPORTED PIDS** to see what the vehicle answers. |
-| **UDS requests time out** | Wrong REQUEST ID / RESPONSE ID or the ECU needs a non-default session. | Use the ECU's physical IDs (engine ECU is usually 7E0 / 7E8), tick **29-bit IDs** if needed, and try **EXTENDED SESSION** with **TesterPresent keep-alive**. |
+- **SLCAN only.** Native gs_usb / candleLight USB, PCAN, Vector, Kvaser and ELM327 dongles are not supported.
+- **No true error counters.** SLCAN does not report the transmit and receive error counters; only status flags, and only from firmware that answers \`F\`. Firmware that does not leaves the lamps hollow.
+- **Bus load is an estimate.** It ignores stuff bits, so real load is higher.
+- **Timing** of received frames (without HW timestamps) and of cyclic or replayed frames depends on the browser and USB. Do not use it for timing measurements, and expect dropped frames on a very busy 1 Mbps bus.
+- **J1939** reassembly only listens; it never sends CTS or acknowledgements. NMEA 2000 fast-packet and CANopen are not decoded.
+- **No ECU reflashing** (RequestDownload / TransferData) and no fuzzing.
+- A candump file stores no FD or bit-rate-switch flags.
+
+## Troubleshooting
+
+| Symptom | Likely cause and fix |
+| --- | --- |
+| No frames after Start capture | Wrong bitrate (try Auto-detect), CAN_H and CAN_L swapped, no common ground, or nothing is talking: turn the ignition on |
+| Frames stop, adapter lights red | Missing or doubled termination, or the wrong bitrate with listen-only off. Stop, fix, restart |
+| Nothing on a newer car's OBD-II port | A gateway may keep broadcast traffic off the port. OBD-II requests still work; raw traffic needs a tap behind the gateway |
+| Gauges show n/a | Ignition off, or the car does not support that PID: run **Scan PIDs** |
+| UDS times out | Wrong request or response ID, or 29-bit addressing is needed |
+| Rejected count climbs | The adapter type is set to the wrong firmware dialect, or it does not know a command (for example HW timestamps or status flags) |
+| Send buttons are grey | The channel is closed, listen-only is ticked, or the sample is loaded; the reason is written above the list |
 
 ---
 
-### 6. Upstream Standards & Engineering Attribution
+## Reference
 
-| Standard / Protocol | Authoring Organization / Creator | Specification & Reference |
-| :--- | :--- | :--- |
-| **CAN Specification 2.0A / 2.0B & ISO 11898** | Robert Bosch GmbH & ISO Technical Committee | [Bosch CAN Specification](https://www.bosch-semiconductors.com) |
-| **Lawicel SLCAN Serial Protocol** | Lars Wictorsson (Lawicel AB, Sweden) | [CAN232 / Lawicel ASCII Commands](https://www.can232.com) |
-| **SAE J1979 / ISO 15031-5 OBD-II Standard** | SAE International (Society of Automotive Engineers) | [SAE J1979 Diagnostic Test Modes](https://www.sae.org) |
+### SLCAN commands used
+
+| Command | Meaning |
+| --- | --- |
+| \`C\` / \`O\` / \`L\` | Close, open, open listen-only |
+| \`S3\` \`S4\` \`S5\` \`S6\` \`S8\` | 100k, 125k, 250k, 500k, 1M |
+| \`Y2\` / \`Y5\`, \`M1\` | CANable 2.0 FD data rate and silent mode |
+| \`t\` \`T\` \`r\` \`R\` | 11 and 29-bit data and remote frames |
+| \`d\` \`D\` \`b\` \`B\` | CAN FD without and with bit-rate switch |
+| \`Z1\`, \`F\` | Lawicel timestamps and status flags |
+
+### Common mode 01 PIDs
+
+| PID | Parameter | Formula |
+| --- | --- | --- |
+| \`04\` | Engine load | A * 100 / 255 % |
+| \`05\` | Coolant temperature | A - 40 °C |
+| \`0C\` | Engine speed | (256A + B) / 4 rpm |
+| \`0D\` | Vehicle speed | A km/h |
+| \`11\` | Throttle position | A * 100 / 255 % |
+| \`42\` | Control module voltage | (256A + B) / 1000 V |
+
 `
   },
   {
     id: 'bus-explorer',
     toolId: 'bus-explorer',
     category: 'analysis',
-    title: 'I2C & SPI Bus Explorer — 1-Click Chip Identification & Registers',
-    summary: 'Hardware bus interrogation, 7-bit I2C address scanner 0x08-0x77, known chip dictionary lookup, SPI mode 0-3 register watch, and memory dump.',
-    tags: ['I2C', 'SPI', 'Bus Explorer', 'Chip Identification', 'Sensors', 'Registers', 'EEPROM', 'OLED'],
-    readTime: '22 min read',
+    title: 'I2C & SPI Bus Explorer: Scan, Registers, Sensors, EEPROM and SPI Flash',
+    summary: 'Use a Bus Pirate v3/v4 from the browser: I2C address grid with chip identification, register map with change highlighting, live sensor readouts, EEPROM and SPI flash tools, raw commands and a transaction log.',
+    tags: ['I2C', 'SPI', 'Bus Pirate', 'Bus Explorer', 'Chip Identification', 'Sensors', 'Registers', 'EEPROM', 'SPI Flash', 'OLED'],
+    readTime: '12 min read',
     content: `
-# I2C & SPI Bus Explorer — Hardware Reverse Engineering
+# I2C & SPI Bus Explorer (Bus Probe)
 
-The **I2C & SPI Bus Explorer** is an interactive workbench for learning and
-reverse-engineering I2C/SPI peripherals — sensors, EEPROMs, displays — through
-address scanning, chip identification, and register read/write.
+A browser bus probe and protocol exerciser. It stands in for a Bus Pirate terminal plus \`i2cdetect\`, \`i2cget\`/\`i2cdump\` and a small flashrom front end: scan an I2C bus, identify what answers, read and write registers, watch sensors, dump and program 24Cxx EEPROMs and 25-series SPI flash, and keep a log of every transaction.
 
-> **Hardware: Bus Pirate v3/v4.** "Connect Bus Pirate" opens it over Web
-> Serial (115200 baud), switches it to binary (BBIO) mode and raw I2C, and every
-> scan, read and write goes to the real bus. Power, pull-ups and I2C bus speed are
-> set from the toolbar once connected; SPI transfers use the Bus Pirate's raw SPI mode. There is
-> no demo or simulated bus: the tool needs a Bus Pirate.
+## What you need
+- A **Bus Pirate v3 or v4** with binary (BBIO) mode in its firmware, on USB. Bus Pirate 5 and 6 use a different protocol and do **not** work.
+- **Chrome or Edge on desktop** (Web Serial). The port runs at 115200 baud. Install the adapter's USB serial driver if your system does not create a port; on Linux your user needs access to the serial device (usually the \`dialout\` group).
+- Jumper wires or a test clip, and the target's datasheet.
+- No hardware? **Sample device** fills the tool with invented registers so you can follow most of the steps below. While it is on, a "Simulated data" banner shows, the lamp reads SAMPLE, and power, writes, transfers and dumps are off.
 
----
+## Voltage warnings (read first)
+- **Power** switches the Bus Pirate's **3V3 and 5V pins on together**. Wire only the one the target is rated for; 5 V destroys most 3.3 V parts.
+- **Pull-ups** on a v3 pull to whatever is on the **VPU pin**. Wire VPU to the target's supply voltage, or the pull-ups do nothing.
+- Never power a board from the Bus Pirate while it has its own supply.
 
-### 1. I2C Bus Architecture & Protocol Basics
+## How to wire and connect
+1. Wire I2C: MOSI to SDA, CLK to SCL, GND to GND. Add 3V3 and VPU as the warnings above describe. The table beside the empty state lists the pins.
+![The tool before an adapter is connected, with the I2C wiring table](/wiki/shots/bus-explorer-start.png)
+2. For SPI, select **SPI** in the Mode strip; the table changes to MOSI, MISO, CLK, CS and GND.
+![SPI wiring table](/wiki/shots/bus-explorer-start-spi.png)
+3. Press **Connect Bus Pirate** and pick its serial port. The lamp turns to **Adapter ready**. Set the clock, then **Pull-ups** and **Power** if you need them (Power asks before it switches on).
+![Before connecting: the Connect Bus Pirate button and the adapter settings strip](/wiki/shots/bus-explorer-start.png)
 
-I2C (Inter-Integrated Circuit) is a synchronous, multi-master, multi-slave, packet-switched single-ended serial bus invented by Philips. It uses just two bidirectional lines:
-- **SDA (Serial Data)**
-- **SCL (Serial Clock)**
+## How to find and identify devices
+1. Leave **Probe ID registers** ticked and press **Scan bus**. Every address from 0x08 to 0x77 gets a START, its write address and a STOP. Addresses that ACK light up in the grid.
+![Address grid with found devices lit](/wiki/shots/bus-explorer-grid.png)
+2. Read the **Found** table. *ID reg* means a chip ID register confirmed the part. *address* means the name is only the usual owner of that address, and several parts may share it.
+![Found devices and how each was matched](/wiki/shots/bus-explorer-grid.png)
+3. Click a lit address (or its row). The right pane shows the device, what it is, and the ID value that matched.
+![Selected device with its register map](/wiki/shots/bus-explorer-registers.png)
 
-#### The Mandatory Pull-Up Resistors
-Both SDA and SCL are **open-drain** lines. A connected chip can only pull a line LOW (0V); it can never drive a line HIGH.
-- You **MUST** have pull-up resistors (typically **4.7kΩ** for 100kHz standard mode, or **2.2kΩ** for 400kHz fast mode) tied from SDA and SCL to +3.3V.
-- Without pull-ups, the lines float near 0V and the bus locks permanently in a NACK state.
+The ID probes only **read**, and only at addresses of parts that have registers. Untick the box for a bus with unknown hardware: sending a register number to a plain port expander sets its pins.
 
-<details>
-<summary>Complete 7-Bit I2C Address Register Map & Silicon Identifiers</summary>
+## How to read, watch and write registers
+1. Set **Start** (hex) and **Length**, then press **Read registers**. The map is 16 columns wide, with ASCII beside it in a wide window.
+![Register map of the selected device](/wiki/shots/bus-explorer-registers.png)
+2. Read again, or press **Watch** to re-read every second. Bytes that differ from the previous read are boxed in amber and counted.
+![Changed bytes highlighted after a second read](/wiki/shots/bus-explorer-changed.png)
+3. Click a byte to see it in hex, decimal and binary. Enter a new **Value** and press **Write register**. You are asked to confirm, and the register is read back.
+![Register 0x75 picked in the editor](/wiki/shots/bus-explorer-registers.png)
 
-When performing a bus sweep, cross-reference responding addresses against this silicon dictionary:
+Reading some registers has side effects (FIFOs and interrupt flags clear). Use a short range when that matters. Parts with 16-bit registers, such as INA219 and ADS1115, do not step through registers byte by byte; use **Readout** for those.
 
-| Address Range | Common Silicon Identified | Description & Default WHO_AM_I Registers |
-| :--- | :--- | :--- |
-| **\`0x00\` - \`0x07\`** | **Reserved** | General Call (\`0x00\`), START byte (\`0x01\`), CBUS, High-speed master codes. |
-| **\`0x18\` - \`0x1E\`** | LIS3DH / HMC5883L | 3-axis accelerometer (\`0x18\`/\`0x19\`) or 3-axis compass (\`0x1E\`). |
-| **\`0x20\` - \`0x27\`** | PCF8574 / MCP23008 | 8-bit GPIO port expanders (often found driving 1602 LCD backboards). |
-| **\`0x38\` - \`0x39\`** | AHT10 / AHT20 | High-precision digital temperature and humidity sensor. |
-| **\`0x3C\` / \`0x3D\`** | SSD1306 / SH1106 | 128x64 or 128x32 Monochrome OLED Display controller. |
-| **\`0x40\` - \`0x45\`** | INA219 / INA226 | High-side DC current and power sensor shunt monitor. |
-| **\`0x48\` - \`0x4B\`** | ADS1115 / TMP102 | 16-Bit High Precision 4-Channel ADC or digital temperature sensor. |
-| **\`0x50\` - \`0x57\`** | 24C02 - 24C512 | I2C Serial EEPROMs (Address set by A0, A1, A2 strapping pins). |
-| **\`0x5C\`** | DHT12 / AM2320 | Digital temperature and humidity sensor. |
-| **\`0x68\`** | MPU-6050 / DS3231 | 6-Axis Gyro/Accelerometer (\`WHO_AM_I\` reg \`0x75\` = \`0x68\`) or Precision RTC. |
-| **\`0x76\` / \`0x77\`** | Bosch BMP280 / BME280 | Barometric pressure & humidity sensor (\`ID\` reg \`0xD0\` = \`0x58\` or \`0x60\`). |
-| **\`0x78\` - \`0x7F\`** | **Reserved** | 10-bit slave addressing prefix bytes. |
+## How to get live sensor readings
+1. Select the device and open the **Readout** tab.
+![Readout tab for a BME280 with values](/wiki/shots/bus-explorer-readout.png)
+2. Press **Identify driver**, then **Read**, or **Live (1 s)** for continuous values. In the sample this happens on its own.
+![Temperature, pressure, humidity and altitude tiles](/wiki/shots/bus-explorer-readout.png)
 
-</details>
+Built-in drivers: BME280/BMP280, MPU-6050/6500/9250, DS3231, ADS1115, INA219 (0.1 ohm shunt assumed) and SSD1306, which gets **checker**, **full** and **clear** test patterns instead of readings. Reading writes the mode registers some sensors need.
 
-<details>
-<summary>SPI Protocol Timing & Mode Selection (Modes 0 to 3)</summary>
+## How to dump or program an I2C EEPROM
+1. Select an address from 0x50 to 0x57, open **EEPROM** and pick the exact part (24C01 to 24CM02).
+![EEPROM tab with the type selector](/wiki/shots/bus-explorer-eeprom.png)
+2. Press **Read EEPROM**, check the hex view, then **Save .bin**.
+![EEPROM contents in the hex view](/wiki/shots/bus-explorer-eeprom.png)
+3. To restore, press **Write file** and confirm. The file is written from address 0 and read back to verify. Keep a dump of the original first.
+![Write file button beside Read and Save](/wiki/shots/bus-explorer-eeprom.png)
 
-Serial Peripheral Interface (SPI) is a 4-wire full-duplex synchronous bus. Communication requires setting the matching **CPOL (Clock Polarity)** and **CPHA (Clock Phase)** mode. (The Bus Explorer's SPI transfer and flash dump use mode 0 only.)
+## How to send an SPI transaction
+1. Switch to **SPI**, then choose the clock and the SPI mode (0 to 3).
+![SPI mode with the transaction builder](/wiki/shots/bus-explorer-spi-transfer.png)
+2. Type the **MOSI** bytes in hex and set **+ read** to the number of extra bytes to clock in, or use a preset.
+![The Read 16 @ 0 preset loaded into the MOSI and read-count fields](/wiki/shots/bus-explorer-spi-preset.png)
+3. Press **Transfer**. CS stays low for the whole exchange, and MOSI and MISO line up byte by byte with the opcode named underneath. Write and erase opcodes ask first.
+![MOSI and MISO lanes of a JEDEC ID read](/wiki/shots/bus-explorer-spi-transfer.png)
 
-| SPI Mode | CPOL (Idle State) | CPHA (Sample Edge) | Description & Typical Silicon |
-| :--- | :--- | :--- | :--- |
-| **Mode 0** | \`0\` (Idle Low) | \`0\` (Leading / Rising) | Standard for SD cards, Winbond NOR flash, ST7789 displays. |
-| **Mode 1** | \`0\` (Idle Low) | \`1\` (Trailing / Falling) | Used by specialized ADCs and motor drivers. |
-| **Mode 2** | \`1\` (Idle High) | \`0\` (Leading / Falling) | Inverted clock baseline. |
-| **Mode 3** | \`1\` (Idle High) | \`1\` (Trailing / Rising) | Alternative mode supported by most SPI NOR flash memories. |
+## How to dump and write SPI flash
+1. Wire the chip (hold WP# and HOLD# high), then press **Read JEDEC ID**. Maker, part and capacity fill in.
+![Chip, JEDEC ID and capacity readouts](/wiki/shots/bus-explorer-spi-flash.png)
+2. Press **Read status** to check for block protection. **Unprotect** clears the protect bits after a confirmation.
+![SPI flash station and status register](/wiki/shots/bus-explorer-spi-flash.png)
+3. Press **Dump**. A progress bar with **Cancel** runs; page through the result and **Save .bin**. Dump twice and compare the files before trusting one.
+![Second page of a dump in the hex viewer](/wiki/shots/bus-explorer-spi-dump.png)
+4. **Write file** programs from address 0: each 4 KB sector that already matches is skipped, others are erased only if needed, programmed and verified. **Erase chip** clears everything. Both ask first and cannot be cancelled once running.
+![Write file and Erase chip controls](/wiki/shots/bus-explorer-spi-flash.png)
 
-#### SPI Flash Memory Basic Opcode Commands
-- **\`0x9F\`**: Read JEDEC Identification (Returns Manufacturer ID, Memory Type, Capacity).
-- **\`0x06\`**: Write Enable (WREN - Must precede every write/erase operation).
-- **\`0x05\`**: Read Status Register 1 (Bit 0 = \`WIP\` Write-In-Progress).
-- **\`0x03\`**: Read Data Bytes at 24-bit address.
-- **\`0x02\`**: Page Program (Writes up to 256 bytes to flash).
+## How to use the command line and the log
+1. Type Bus Pirate syntax after the \`I2C>\` or \`SPI>\` prompt, then press Enter or **Run**.
+![A raw command typed at the prompt](/wiki/shots/bus-explorer-command.png)
+2. Read the result in the log, newest first. **Export** saves it as text, **Clear** empties it, **Hide log** gives the workspace more room.
+![Transaction log under the command line](/wiki/shots/bus-explorer-command.png)
 
-</details>
+| Token | Meaning |
+| --- | --- |
+| \`[\` | START or repeated START (SPI: CS low) |
+| \`]\` | STOP (SPI: CS high) |
+| \`0x1F\`, \`31\`, \`0b11111\` | write one byte; add \`:4\` to repeat it |
+| \`r\`, \`r:8\` | read bytes |
+| \`%\`, \`%:50\` | wait 1 ms, or 50 ms |
 
----
+In I2C mode you type the 8-bit address bytes: device 0x68 is \`0xD0\` to write and \`0xD1\` to read. \`[0xD0 0x75 [0xD1 r]\` reads register 0x75. A command that ends an I2C write of two or more bytes after the address, or sends an SPI flash write or erase opcode, asks for confirmation. An I2C write followed directly by a repeated START is treated as setting the read position and does not ask, so check such commands yourself. Disconnecting or losing the adapter leaves Power and Pull-ups off for the next connection.
 
-### 2. Complete UI Control Mapping
+## Narrow windows
+In a narrow tool window the panes stack and the grid stays whole.
+![The sample bus in a narrow window](/wiki/shots/bus-explorer-narrow.png)
 
-| UI Element | Type | Purpose & Behavior |
-| :--- | :--- | :--- |
-| **CONNECT BUS PIRATE (SERIAL)** | Button | Opens a Bus Pirate v3/v4 over Web Serial (115200 baud), enters binary mode and raw I2C. |
-| **SCAN I2C BUS (7-BIT SWEEP)** | Button | Sends START + address for every address \`0x08\`–\`0x77\` and lists those that ACK. |
-| **3.3V/5V power, pull-ups, speed** | Checkboxes + Dropdown | Shown once connected: switch the Bus Pirate's supply and pull-ups, and set the I2C speed (5 / 50 / 100 / 400 kHz). |
-| **Address Grid** | Hex Matrix | Responding addresses with chip-identification badges from the built-in dictionary; click one to select it. |
-| **Chip Intelligence** | Panel | Device name, category and description of the selected address. |
-| **Quick Register Write (Hex)** | Inputs + **WRITE** | Writes one byte to a register, then reads the dump again. |
-| **Register Dump (32 from start)** | Input + **READ REGISTERS** | Reads 32 registers from the start register you enter (write pointer, repeated START, read). |
-| **SPI Transfer** | Input + **TRANSFER** | Sends hex bytes with CS held low (SPI mode 0) and shows the bytes clocked back as MISO (\`9F 00 00 00\` reads a flash JEDEC ID). |
-| **Sensor Readout** | Panel | **IDENTIFY** matches the selected address to a built-in driver (BME280/BMP280, MPU-6050 family, DS3231, ADS1115, INA219, SSD1306); **READ** and **LIVE (1 s)** show values, and SSD1306 OLEDs get **CHECKER / FULL / CLEAR** test patterns. |
-| **SPI Flash Dump** | Panel | **READ JEDEC ID** identifies the chip, then **DUMP** reads the entered number of bytes and **SAVE .BIN** downloads them. |
-| **DISCONNECT** | Button | Turns the supplies off and returns the Bus Pirate to its text console. |
+## Panels and controls
+| Control | What it does |
+| --- | --- |
+| Status lamp | No adapter, Adapter ready, the running job, Bus error, Adapter lost or SAMPLE |
+| Mode, Clock, SPI | Raw I2C (5, 50, 100, 400 kHz) or raw SPI (30 kHz to 8 MHz, modes 0 to 3) |
+| Power, Pull-ups | The adapter's supplies and pull-up resistors |
+| Address grid, Found | 7-bit scan results and how each was named |
+| Register map, Readout, EEPROM | Views of the selected I2C device |
+| Transaction builder, Status register, SPI flash | The SPI workspace |
+| Command line and log | Raw bus syntax and every transaction |
+| Disconnect | Turns the supplies off and returns the Bus Pirate to its text console |
 
----
+## Limits
+- Bus Pirate v3/v4 only. No Bus Pirate 5/6, FT232H, MCP2221A or CH341A here (the CH341A has its own programmer tool).
+- No bus sniffing, no UART, 1-Wire or raw-wire modes, no voltage measurement. Check voltages with a meter.
+- A browser serial link is slow: each I2C byte is a round trip, and flash dumps run at roughly 10 to 20 KB/s.
+- Dumping above 16 MB uses 4-byte read commands, which not every chip supports.
+- The device table is a guide, not proof. Trust an ID register match or the chip's markings over an address.
 
-### 2b. Implementation & Architecture
-
-- **Component:** [\`src/components/tools/BusExplorerWorkbench.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/BusExplorerWorkbench.jsx) renders the header, scan bar, address grid, and register panel, and holds \`isConnected\`, \`detectedDevices\`, and scan state.
-- **Driver:** [\`src/utils/busExplorerDriver.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/busExplorerDriver.js) drives a real Bus Pirate through its binary protocol (\`BusPirate\` class: BBIO entry, I2C START/STOP/bulk write/read with ACK checking, SPI transfers). \`scanI2cBus()\` walks \`0x08\`–\`0x77\` and reports which addresses ACK; \`readRegisters(start, count)\` / \`writeRegister(reg, val)\` operate on the device at \`activeAddress\` (set from the address you select); \`spiTransfer()\` / \`spiFlashId()\` cover SPI. A device must be connected — there is no simulated bus.
-- **Errors:** a missing ACK is reported as an error ("No ACK from 0x50") rather than read as zeros.
-
----
-
-### 3. Step-by-Step Engineering Walkthroughs
-
-#### Walkthrough A: Interrogating an Unknown I2C Sensor
-1. Connect SDA, SCL, 3.3V, and GND from your Bus Pirate to the sensor breakout.
-2. Ensure pull-up resistors are installed (or enable the Bus Pirate's **pull-ups** checkbox once connected).
-3. In Skon's USB Tool, click **CONNECT BUS PIRATE (SERIAL)** and pick its port; tick **3.3V/5V power** and **pull-ups** if the breakout needs them, and pick the I2C speed.
-4. Click **SCAN I2C BUS (7-BIT SWEEP)**.
-5. Address \`0x68\` responds with an ACK and turns green. Click it: **Chip Intelligence** shows the dictionary match, *MPU-6050 / DS3231* (6-DoF IMU / precision RTC).
-6. In the **Register Dump** panel set the start register to \`0x75\` and click **READ REGISTERS**. The first cell (\`R_0x75\`) is the WHO_AM_I register.
-7. The sensor returns \`0x68\`. This confirms beyond doubt that the chip is an **InvenSense MPU-6050**! (**IDENTIFY** in the Sensor Readout panel can also match a built-in driver.)
-8. In **Quick Register Write**, enter register \`0x6B\` (Power Management 1) and value \`0x00\`, then click **WRITE** to wake the accelerometer from sleep mode. The dump refreshes afterwards.
-
----
-
-### 4. Complete Troubleshooting & Diagnostic Matrix
-
-| Error Message / Symptom | Root Cause | Engineering Solution |
-| :--- | :--- | :--- |
-| **All Addresses Report ACK (Ghost Devices)** | SDA or SCL line shorted to GND or missing pull-up resistors. | Inspect wiring with a multimeter. Verify both lines sit at 3.3V when idle. |
-| **No Addresses Respond to Scan** | Inverted SDA/SCL lines or chip powered by wrong voltage rail. | Swap SDA and SCL connections. Check VCC voltage with a voltmeter. |
-| **Bus Hangs After Register Read** | Slave device performing clock stretching or master failed to issue STOP. | Send 9 manual clock pulses on SCL to clear slave shift register, then issue a clean STOP condition. |
-
----
-
-### 5. Upstream Standards & Engineering Attribution
-
-| Bus Architecture | Originator / Creator | Specification & Reference |
-| :--- | :--- | :--- |
-| **I2C (Inter-Integrated Circuit) Bus Specification** | Philips Semiconductors (now NXP Semiconductors) | [NXP UM10204 I2C Manual](https://www.nxp.com) |
-| **SPI (Serial Peripheral Interface) Bus** | Motorola Semiconductor Products Sector (now NXP / Freescale) | [Motorola SPI Block Guide](https://www.nxp.com) |
-| **i2c-tools / Bus Pirate Interrogation Architecture** | Linux i2c-tools maintainers & Dangerous Prototypes | [kernel.org i2c-tools](https://git.kernel.org/pub/scm/utils/i2c-tools/i2c-tools.git) |
+## Troubleshooting
+| Symptom | What to check |
+| --- | --- |
+| "No BBIO1 reply" | Wrong port, another program holds it, or the device is not a v3/v4. Replug and retry. |
+| Nothing ACKs | SDA/SCL swapped, no common ground, target not powered, or no pull-ups (VPU not wired). |
+| Every address ACKs | SDA is stuck low or shorted. Check wiring and that both lines idle high. |
+| JEDEC ID is FF FF FF | MISO/MOSI swapped, CS not wired, chip not powered, or the host board is holding the bus. |
+| Verify failed on write | Block protection, WP# held low, or a poor clip contact. Lower the SPI clock. |
+| "Connection lost" | The adapter was unplugged or another tool took the port. Plug in and connect again. |
 `
   },
   {
@@ -1726,64 +1739,174 @@ The **Presentation mode** button in the toolbar (next to the theme buttons), or 
     id: 'usbtmc',
     toolId: 'usbtmc',
     category: 'analysis',
-    title: 'USBTMC Instrument Control — SCPI over WebUSB',
-    summary: 'Drive oscilloscopes, DMMs, power supplies and signal generators from the browser with SCPI commands over the USB Test & Measurement Class — query values, change settings, and read waveform data.',
+    title: 'USBTMC Instrument Control: SCPI over WebUSB',
+    summary: 'A bench control app for scopes, multimeters, power supplies and generators over USB: SCPI console and command tree, waveform capture, meter logging with limits, supply control and scripts, with step-by-step how-tos.',
     tags: ['USBTMC', 'SCPI', 'Oscilloscope', 'DMM', 'Power Supply', 'Instrument', 'WebUSB', 'USB488', 'IEEE 488.2'],
-    readTime: '12 min read',
+    readTime: '9 min read',
     content: `
 # USBTMC Instrument Control
 
-The **USBTMC** workbench talks to bench test equipment the standard way: the **USB Test & Measurement Class** carrying **SCPI** text commands. Most modern oscilloscopes, digital multimeters, programmable power supplies and signal/function generators present a USBTMC interface, and they all answer \`*IDN?\`.
+**USBTMC Instrument** (model plate BENCH-TMC) is a bench control app in the browser. It does the job of the vendor "connectivity" and remote front panel programs: it shows what is connected, gives you a SCPI console with a command palette, a scope screen with channel and timebase readouts, a meter and supply page with logging, scripts and a transfer log. It talks **SCPI** text commands over the **USB Test & Measurement Class** (USBTMC, class FE, subclass 03).
 
 ---
 
-### 1. USBTMC framing
+## What you need
 
-USBTMC wraps your SCPI text in small bulk-transfer messages with a 12-byte header:
-
-- **DEV_DEP_MSG_OUT** — the host sends a command. Header: MsgID=1, a rolling \`bTag\` (1–255) and its complement, a 4-byte TransferSize, and a \`bmTransferAttributes\` byte whose bit 0 (**EOM**) marks the last fragment. The payload is padded to a 4-byte boundary.
-- **REQUEST_DEV_DEP_MSG_IN** then **DEV_DEP_MSG_IN** — to read a response, the host first asks (MsgID=2, the max size it will accept), then reads back a DEV_DEP_MSG_IN with the data and an EOM flag; long responses arrive as several fragments reassembled until EOM.
-
-Every transfer has a timeout, and the driver can recover a stuck instrument with the class control requests **INITIATE_ABORT_BULK_IN / OUT** (then the matching status check) and **INITIATE_CLEAR**. The **USB488** subclass adds **READ_STATUS_BYTE**, which the tool exposes as **STB?**.
-
-SCPI itself is the familiar hierarchical text: \`*IDN?\`, \`MEAS:VOLT:DC?\`, \`SOUR:VOLT 5.0\`, \`SYST:ERR?\`.
+- An oscilloscope, multimeter, power supply or signal generator with a **USB device port** that speaks USBTMC.
+- A Chromium browser (Chrome or Edge) over HTTPS or localhost. Firefox and Safari have no WebUSB.
+- **Windows:** the instrument must use the **WinUSB** driver. A USBTMC device bound to the NI-VISA or Keysight driver cannot be opened by a browser; swap the driver with a tool such as Zadig (swap it back to use VISA software again).
+- **Linux:** your user needs permission on the USB device (a udev rule), and the kernel \`usbtmc\` driver may need to be unbound.
+- No instrument? Press **Sample device**. You get an invented oscilloscope, multimeter or power supply with canned replies, computed traces and a yellow "Simulated data" notice. Controls that would talk to hardware are disabled.
 
 ---
 
-### 2. UI control mapping
+## How to connect
 
-| UI Element | Purpose |
+1. Plug the instrument in, switch it on and open the tool. The lamp reads NO INSTRUMENT.
+
+![Before connecting: the empty state says what to plug in](/wiki/shots/usbtmc-start.png)
+
+2. Press **Connect instrument** and pick the device in the browser's list. The tool reads \`*IDN?\`, fills the identity card (maker, model, serial, firmware) and opens the Scope page for a scope or the DMM / PSU page for a meter or supply. The lamp reads CONNECTED. (This step needs real hardware, so it has no screenshot.)
+
+3. To look around without hardware, press **Sample device** instead. Pick Oscilloscope, Multimeter or Power supply in the title strip.
+
+![Sample oscilloscope: identity card, status-byte lamps, command tree, console and error queue](/wiki/shots/usbtmc-sample.png)
+
+---
+
+## How to send SCPI commands
+
+1. Find a command in the tree on the left. It lists the common commands for the detected class and brand. Type in **Filter commands** to narrow it.
+
+![Filtering the command tree for trigger commands](/wiki/shots/usbtmc-filter.png)
+
+2. Click a **query** (it has a \`?\`) to run it at once. A command that changes something is only placed on the **SCPI>** line: edit the value, then press **Send** or Enter. **Tab** completes what you typed (press it again for the next match) and Up / Down recall earlier commands.
+
+![Queries and replies in the console transcript](/wiki/shots/usbtmc-query.png)
+
+3. Settings have no reply. On a sample instrument the console says they were not sent.
+
+![A setting on the sample instrument is logged but not sent](/wiki/shots/usbtmc-set.png)
+
+4. Tick **drain SYST:ERR? after each command**, or press **Read errors**, to move the instrument's error queue into the Error queue list. The ERR lamp counts them. **STB?** reads the status byte and lights EAV, MAV, ESB and RQS.
+
+The console also asks for confirmation before it sends a command that switches a source output on.
+
+---
+
+## How to capture a scope waveform
+
+1. Open **Scope**. Tick the channels you want in the panel on the right.
+
+![Scope page: channel and timebase readouts, graticule, measurements](/wiki/shots/usbtmc-scope.png)
+
+2. Press **Fetch waveform**. The tool reads each ticked channel, draws it and lists Vpp, min, max, mean, RMS, frequency and sample rate. It then reads each channel's V/div and offset and the timebase. The graticule picks its own V/div so all traces fit; the readout strip shows the instrument's settings.
+
+![One channel fetched](/wiki/shots/usbtmc-scope-fetch.png)
+
+3. **Screenshot** copies the instrument's own screen; **Screen** / **Trace** switches between that image and the graticule. **CSV** saves one file per channel and **Image** saves the screen.
+
+![The screen view, here with the sample screen image](/wiki/shots/usbtmc-scope-screen.png)
+
+**Run**, **Stop**, **Single** and **Auto** send the matching command for the detected brand.
+
+---
+
+## How to log a multimeter
+
+1. Open **DMM / PSU** and pick a function key (DCV, ACV, DCI, ACI, two or four wire ohms, FREQ, CAP, TEMP), or type your own query such as \`READ?\`.
+
+![Large reading, statistics, trend and reading table](/wiki/shots/usbtmc-meter.png)
+
+2. Set the interval (50 ms or more; the instrument's own measurement time may be longer) and press **Start logging**. **Stop** ends it.
+
+3. Type a **Low** and **High** limit to get PASS / FAIL, a count of readings outside the limits, limit lines on the trend and red rows in the table.
+
+![Limits set: the reading is judged and the trend shows the limit lines](/wiki/shots/usbtmc-limits.png)
+
+4. Press **CSV** to save \`time_iso,elapsed_s,value\`. The last 10000 readings are kept.
+
+---
+
+## How to set a power supply
+
+1. Connect a supply. The DMM / PSU page gains a supply strip and the logger query is preset to read its voltage.
+
+![Supply strip: channel, setpoints, output keys and read-back](/wiki/shots/usbtmc-supply.png)
+
+Steps 2 to 4 need a real supply: with the sample supply the keys in the strip above are disabled.
+
+2. Enter **Channel**, **Set V** and **Limit A**, then press **Apply** and confirm. If the output is already on, the change takes effect immediately.
+3. Press **Output on** and confirm. The supply puts out whatever setpoint it has stored, so apply first. **Output off** needs no confirmation.
+4. Press **Read back** to show the measured output voltage and current.
+
+---
+
+## How to run a script
+
+1. Open **Script**. Write one command per line; \`wait 500\` pauses 500 ms and lines starting with \`#\` are comments.
+
+![The script editor with the starting script](/wiki/shots/usbtmc-script-open.png)
+
+2. Press **Run script**. Replies appear beside the editor. It stops at the first command that fails (a timeout, for example).
+
+![A script and its replies](/wiki/shots/usbtmc-script.png)
+
+---
+
+## How to review the transfer log
+
+1. Open **Transfer log** for every command, reply and error with its time, length and reply time in milliseconds.
+2. Press **Save .txt** to keep it. The newest 500 entries are held; replies longer than 2000 characters are shortened.
+
+![Transfer log table](/wiki/shots/usbtmc-log.png)
+
+On a narrow window the panes stack.
+
+![The tool at phone width](/wiki/shots/usbtmc-narrow.png)
+
+---
+
+## Panels and controls
+
+| Control | Purpose |
 | :--- | :--- |
-| **CONNECT INSTRUMENT (WEBUSB)** | Opens a USBTMC device (class FE / subclass 03) from the browser's device picker and reads \`*IDN?\`. Needs a Chromium browser (Chrome / Edge) over HTTPS or localhost. After connecting, the tool picks a starting tab by instrument type. **DISCONNECT** closes it. |
-| **TIMEOUT (ms)** | Per-operation timeout (default 5000, minimum 100). Raise it for slow measurements such as long sweeps or averaged readings. Shown once connected. |
-| **ABORT / CLEAR** | Aborts a stuck bulk transfer and clears the instrument's USBTMC buffers without waiting for its busy queue; the log says whether the instrument confirmed. If it was not confirmed and the instrument still does not answer, reconnect. |
-| **STB?** | USB488 READ_STATUS_BYTE: shows the status byte and which of MAV, EAV, ESB and RQS/MSS are set (an error message if the instrument does not support it). |
-| **CONSOLE tab** | A **SCPI** line (Enter or **SEND**, <kbd>Up</kbd>/<kbd>Down</kbd> for history); commands containing \`?\` are queries and the reply is shown. |
-| **Preset buttons** | Common commands (\`*IDN?\`, \`*RST\`, \`*CLS\`, \`*OPC?\`, \`SYST:ERR?\`, \`*TST?\`) plus presets for the detected scope, DMM, power supply or signal generator and its brand's dialect. |
-| **check SYST:ERR? after each command** | Checkbox: queries the error queue after every command and logs a non-zero result as an instrument error. |
-| **SCOPE tab** | **CH1-CH4** checkboxes, **POINTS** (not shown for Rigol / Siglent), **FETCH WAVEFORM** (chart, Vpp / min / max / mean / RMS / frequency / sample rate per channel, CSV per channel), **SCREENSHOT** and **SAVE IMAGE**. Waveform and screenshot support depends on the instrument family. |
-| **DMM / PSU LOGGER tab** | **MEASURE** function (DC/AC voltage, DC/AC current, 2- and 4-wire resistance, frequency, capacitance, temperature) or a custom query, an interval in ms (min 50), **START / STOP**, **CLEAR**, **CSV**, with Now / Min / Max / Mean / Std Dev and a live chart. |
-| **SCRIPT tab** | One command per line, \`wait <ms>\` to pause, \`#\` comments. **RUN SCRIPT** stops at the first failing command. |
-| **Exchanges log** | Every command (») and response («), errors (✗), with a button to save the log as a text file. |
+| **Connect instrument / Disconnect** | Open or release the device. Disconnecting hands control back to the front panel when the instrument supports it. |
+| **Sample device** | Load an invented instrument. **Exit sample** leaves it. |
+| **STB lamps and STB?** | USB488 READ_STATUS_BYTE: EAV (error queued), MAV (reply waiting), ESB, RQS. |
+| **ERR lamp** | Number of errors read from the queue. |
+| **Abort / clear** | Abort a stuck bulk transfer and clear the instrument's USBTMC buffers. |
+| **Trigger, Blink, Local** | USB488 trigger, indicator pulse and return to front panel. Shown only when the instrument reports the capability. |
+| **Timeout** | Per operation, default 5000 ms, minimum 100. Raise it for slow measurements. Waveforms and screenshots get at least 30 s. |
 
 ---
 
-### 3. Implementation & Architecture
+## Limits
 
-- **Driver:** [\`src/utils/usbtmcDriver.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/usbtmcDriver.js) — \`buildMsgOut\`/\`buildRequestIn\`/\`parseMsgIn\` for the framing, \`UsbTmcDevice\` with a rolling bTag, \`write\`/\`read\`/\`query\`/\`queryBinary\`, and fragment reassembly until EOM.
-- **Workbench:** [\`src/components/tools/UsbTmcWorkbench.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/UsbTmcWorkbench.jsx).
-- **Instrument profiles:** [\`src/utils/scpiTools.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/scpiTools.js) detects the maker and family (Rigol, Keysight / Agilent, Siglent, Tektronix or generic) from the \`*IDN?\` reply and supplies the preset commands, IEEE 488.2 binary-block parsing, waveform scaling, screenshot capture and DMM function list.
-- **Tests:** [\`tests/usbtmc.test.js\`](https://github.com/olosnoks/usb-tool/blob/main/tests/usbtmc.test.js) checks the header building/parsing and runs \`*IDN?\` and measurement queries against a simulated instrument. The tool itself has no demo mode: it needs a real USBTMC device.
+- USB only. A browser has no raw network sockets, so LAN SCPI, VXI-11, HiSLIP, GPIB adapters and VISA resource strings are not possible.
+- Waveform and screenshot commands are written for Rigol, Keysight / Agilent, Siglent and Tektronix, with a generic Keysight-style fallback. Other models may not answer. Tektronix screenshots are not fetched.
+- Waveforms are the displayed record, not deep memory.
+- Service requests on the interrupt endpoint are not watched; read the status byte with **STB?**.
+- No function generator panel, FFT or arbitrary waveform upload. Use the console for generator settings.
+- Serial (CDC) instruments are not handled here; use the serial terminal.
 
 ---
 
-### 4. References
+## Troubleshooting
 
-| Resource | Source |
+| Symptom | Try |
 | :--- | :--- |
-| USBTMC | USB-IF USBTMC 1.0 and USBTMC-USB488 1.0 |
-| Command syntax | SCPI 1999 / IEEE 488.2 |
-| WebUSB | W3C WebUSB specification |
+| The instrument is not in the browser's list | Check the cable and that the USB port is set to USBTMC in the instrument's menu. On Windows install WinUSB. |
+| "Access denied" or "unable to claim interface" | Close VISA software, or fix the Linux udev rule. |
+| A query times out | The command may be wrong for this model. The tool aborts the transfer by itself; if the next command still fails, press **Abort / clear**, then reconnect. |
+| The lamp reads UNPLUGGED | The cable came out or the instrument turned off. Connect again. |
+| Empty error queue but the command did nothing | Read \`*ESR?\` and check the channel number in the command. |
+
+---
+
+## How it works
+
+Each message has a 12-byte header: DEV_DEP_MSG_OUT carries a command, REQUEST_DEV_DEP_MSG_IN asks for a reply, and long replies arrive in fragments until the end-of-message flag. Source: [\`usbtmcDriver.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/usbtmcDriver.js), [\`scpiTools.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/scpiTools.js), [\`UsbTmcWorkbench.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/UsbTmcWorkbench.jsx). References: USBTMC 1.0, USBTMC-USB488 1.0, SCPI 1999 and IEEE 488.2.
 `
   }
 ];

@@ -63,6 +63,7 @@ export function buildSurveyExport(devices, clients, meta = {}) {
   return {
     schemaVersion: SURVEY_SCHEMA_VERSION,
     tool: 'skons-usb-tool alfa-wifi-survey',
+    ...(meta.sample ? { sample: true } : {}),
     exportTimestamp: meta.exportTimestamp || new Date().toISOString(),
     monitorChannel: meta.monitorChannel ?? null,
     accessPoints: devices || {},
@@ -85,6 +86,24 @@ function sanitize(value, depth = 0) {
   }
   if (typeof value === 'string') return value.slice(0, 512);
   return value;
+}
+
+// Drop fields whose shape would break the views; the rest of the node is kept.
+function cleanShapes(node) {
+  for (const key of ['ssid', 'security', 'vendor', 'firstSeen', 'lastSeen']) {
+    if (node[key] != null && typeof node[key] !== 'string') delete node[key];
+  }
+  if (node.signalSeries != null) {
+    node.signalSeries = Array.isArray(node.signalSeries)
+      ? node.signalSeries.filter((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]))
+      : [];
+  }
+  if (node.elements != null) {
+    node.elements = Array.isArray(node.elements)
+      ? node.elements.filter((e) => e && isNum(e.id) && typeof e.data === 'string')
+      : null;
+  }
+  return node;
 }
 
 function checkRange(obj, key, min, max, label) {
@@ -141,7 +160,7 @@ export function parseSurveyExport(input) {
     if (!BSSID_RE.test(bssid)) return { ok: false, error: `Invalid BSSID "${String(key).slice(0, 40)}".` };
     const err = validateNode(aps[key], `AP ${bssid}`);
     if (err) return { ok: false, error: err };
-    devices[bssid] = { ...sanitize(aps[key]), bssid };
+    devices[bssid] = { ...cleanShapes(sanitize(aps[key])), bssid };
   }
   const clients = {};
   for (const key of clKeys) {
@@ -149,9 +168,9 @@ export function parseSurveyExport(input) {
     if (!BSSID_RE.test(mac)) return { ok: false, error: `Invalid client MAC "${String(key).slice(0, 40)}".` };
     const err = validateNode(cls[key], `Client ${mac}`);
     if (err) return { ok: false, error: err };
-    clients[mac] = { ...sanitize(cls[key]), clientMac: mac };
+    clients[mac] = { ...cleanShapes(sanitize(cls[key])), clientMac: mac };
   }
-  return { ok: true, devices, clients, version };
+  return { ok: true, devices, clients, version, sample: data.sample === true };
 }
 
 /**

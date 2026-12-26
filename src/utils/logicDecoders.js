@@ -852,13 +852,13 @@ function toBase64(bytes) {
 }
 
 /** Capture plus configuration as JSON text: samples (base64, little-endian), rate, names, decoder setup, cursors. */
-export function serializeLogicSession({ samples, sampleRate, channelNames = [], channelCount = 8, decoderId = null, decoderConfig = null, stackId = '', cursors = null, triggerIndex = null }) {
+export function serializeLogicSession({ samples, sampleRate, channelNames = [], channelCount = 8, decoderId = null, decoderConfig = null, stackId = '', cursors = null, triggerIndex = null, decoders = null, triggers = null, sample = false }) {
   const width = bytesPerSampleOf(samples);
   const raw = new Uint8Array(samples.length * width);
   for (let i = 0; i < samples.length; i++) for (let b = 0; b < width; b++) raw[i * width + b] = (samples[i] >>> (8 * b)) & 0xff;
   return JSON.stringify({
     format: LOGIC_SESSION_FORMAT, version: 1, sampleRate, channelCount, bytesPerSample: width, sampleCount: samples.length,
-    channelNames, decoderId, decoderConfig, stackId, cursors, triggerIndex, samples: toBase64(raw)
+    channelNames, decoderId, decoderConfig, stackId, cursors, triggerIndex, decoders, triggers, sample, samples: toBase64(raw)
   });
 }
 
@@ -880,6 +880,7 @@ export function parseLogicSession(text) {
   }
   return {
     samples, sampleRate: j.sampleRate, channelCount: j.channelCount || width * 8, channelNames: j.channelNames || [],
-    decoderId: j.decoderId ?? null, decoderConfig: j.decoderConfig ?? null, stackId: j.stackId || '', cursors: j.cursors ?? null, triggerIndex: j.triggerIndex ?? null
+    decoderId: j.decoderId ?? null, decoderConfig: j.decoderConfig ?? null, stackId: j.stackId || '', cursors: j.cursors ?? null, triggerIndex: j.triggerIndex ?? null,
+    decoders: Array.isArray(j.decoders) ? j.decoders : null, triggers: j.triggers ?? null, sample: j.sample === true
   };
 }

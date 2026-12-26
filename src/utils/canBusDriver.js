@@ -227,7 +227,8 @@ export const CAN_FD_DATA_RATES = [
 ];
 
 /**
- * Commands (without the "") that open an SLCAN channel:
+ * Commands (without the "
+") that open an SLCAN channel:
  * C (close), S<n> (nominal bit rate), Y<n> (FD data rate), Z1 (timestamps),
  * then O (normal), L (listen-only: never transmits or ACKs) or l (loopback).
  * Lawicel-style adapters understand L, l and Z1; the stock CANable 2.0 firmware does NOT
@@ -289,7 +290,9 @@ export async function autoDetectBitrate(probe, { codes = ['S6', 'S5', 'S8', 'S4'
 export class SlcanLineReader {
   constructor() { this.buf = ''; }
   push(text) {
-    this.buf += text;
+    // The BELL error reply has no "\r" of its own: give it one, so it does not
+    // glue itself to the next frame and spoil it.
+    this.buf += text.replace(/\x07/g, '\x07\r');
     const parts = this.buf.split(/[\r\n]/);
     this.buf = parts.pop();
     if (this.buf.length > 4096) this.buf = '';
@@ -410,15 +413,18 @@ export class ObdOverSlcan {
     return out.filter((pid) => pid % 0x20 !== 0);
   }
 
-  /** Mode 03: stored DTCs from every ECU that answers. */
-  async readDtcs() {
-    const replies = await this.request([0x03]);
+  /**
+   * DTCs from every ECU that answers: mode 03 stored (default), 07 pending or
+   * 0A permanent. All three reply with the same count + code-pair layout.
+   */
+  async readDtcs(service = 0x03) {
+    const replies = await this.request([service]);
     const dtcs = [];
     const ecus = Object.keys(replies).map(Number);
     for (const id of ecus) {
       const p = replies[id];
-      if (p[0] !== 0x43) continue;
-      // CAN replies carry a count byte after 0x43; fall back to pairs if it doesn't fit.
+      if (p[0] !== service + 0x40) continue;
+      // CAN replies carry a count byte; fall back to pairs if it doesn't fit.
       let start = 1;
       if (p.length >= 2 && p.length - 2 === p[1] * 2) start = 2;
       for (let i = start; i + 1 < p.length; i += 2) {
@@ -428,6 +434,27 @@ export class ObdOverSlcan {
       }
     }
     return { dtcs, ecus };
+  }
+
+  /**
+   * Mode 09: calibration IDs (PID 04, 16 characters each) and ECU name (PID 0A)
+   * per answering ECU. ECUs that report neither are left out.
+   */
+  async readEcuInfo() {
+    const info = new Map();
+    const text = (b) => String.fromCharCode(...b).replace(/\0/g, ' ').replace(/[^\x20-\x7e]/g, '').trim();
+    for (const pid of [0x04, 0x0a]) {
+      const replies = await this.request([0x09, pid]);
+      for (const [id, p] of Object.entries(replies)) {
+        if (p[0] !== 0x49 || p[1] !== pid) continue;
+        const e = info.get(Number(id)) || { ecu: Number(id), calibrationIds: [], name: '' };
+        const body = p.subarray(3); // after 49, PID and the item count
+        if (pid === 0x04) for (let i = 0; i < body.length; i += 16) { const t = text(body.subarray(i, i + 16)); if (t) e.calibrationIds.push(t); }
+        else e.name = text(body).replace(/\s+/g, ' ');
+        info.set(Number(id), e);
+      }
+    }
+    return [...info.values()];
   }
 
   /** Mode 04: clear DTCs. Resolves with the ECUs that confirmed (0x44). */

@@ -25,9 +25,10 @@ export default function GeospatialMap({
   devices = {},
   clients = {},
   currentGps = { latitude: null, longitude: null, accuracy: null },
-  onSelectDevice
+  onSelectDevice,
+  defaultBasemap = 'dark'
 }) {
-  const [mapType, setMapType] = useState('dark'); // 'dark' | 'standard' | 'satellite'
+  const [mapType, setMapType] = useState(defaultBasemap); // 'dark' | 'standard' | 'satellite' | 'none'
   const [isHeatmapActive, setIsHeatmapActive] = useState(true);
   const [isMarkersActive, setIsMarkersActive] = useState(true);
   const [nodeFilter, setNodeFilter] = useState('all'); // 'all' | 'aps' | 'clients'
@@ -140,9 +141,11 @@ export default function GeospatialMap({
         attributionControl: false
       });
 
-      tileLayerRef.current = L.tileLayer(tileProviders[mapType].url, {
-        maxZoom: tileProviders[mapType].maxZoom
-      }).addTo(map);
+      if (mapType !== 'none') {
+        tileLayerRef.current = L.tileLayer(tileProviders[mapType].url, {
+          maxZoom: tileProviders[mapType].maxZoom
+        }).addTo(map);
+      }
 
       markerLayerGroupRef.current = L.layerGroup().addTo(map);
       mapInstanceRef.current = map;
@@ -170,7 +173,9 @@ export default function GeospatialMap({
     try {
       if (tileLayerRef.current) {
         mapInstanceRef.current.removeLayer(tileLayerRef.current);
+        tileLayerRef.current = null;
       }
+      if (mapType === 'none') return;
       const provider = tileProviders[mapType] || tileProviders.dark;
       tileLayerRef.current = L.tileLayer(provider.url, {
         maxZoom: provider.maxZoom
@@ -328,7 +333,7 @@ export default function GeospatialMap({
   };
 
   return (
-    <div className="flex flex-col h-[650px] bg-slate-950 border border-slate-800 rounded-xl overflow-hidden shadow-2xl">
+    <div className="flex flex-col h-[460px] bg-slate-950 border border-slate-800 rounded-xl overflow-hidden shadow-2xl">
       {/* Map Control Action Bar */}
       <div className="px-4 py-2.5 bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
         {/* Layer & Map Style Toggles */}
@@ -357,6 +362,15 @@ export default function GeospatialMap({
               }`}
             >
               Satellite View
+            </button>
+            <button
+              onClick={() => setMapType('none')}
+              title="Plot the points without downloading any map tiles"
+              className={`px-2.5 py-1 rounded text-xs transition ${
+                mapType === 'none' ? 'bg-cyan-500/20 text-cyan-300 font-bold' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              No basemap
             </button>
           </div>
 
@@ -435,10 +449,10 @@ export default function GeospatialMap({
         {/* Empty State Banner if no coordinates collected */}
         {visibleNodes.length === 0 && !currentGps?.latitude && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 bg-slate-950/80 backdrop-blur-sm pointer-events-none text-center">
-            <MapPin className="w-12 h-12 text-slate-600 mb-3 animate-pulse" />
+            <MapPin className="w-12 h-12 text-slate-400 mb-3 animate-pulse" />
             <div className="text-sm font-bold text-slate-300 mb-1">No Geotagged RF Packets Captured</div>
-            <div className="text-xs text-slate-500 max-w-sm">
-              Enable "GPS Geotagging" in the workbench header to bind latitude and longitude coordinates to observed APs and client stations.
+            <div className="text-xs text-slate-400 max-w-sm">
+              Turn on "GPS Coordinate Tagging" under RF Options to bind latitude and longitude coordinates to observed APs and client stations.
             </div>
           </div>
         )}
@@ -461,14 +475,14 @@ export default function GeospatialMap({
         </div>
 
         {/* Live GPS Fix Status */}
-        <div className="flex items-center gap-2 font-mono text-[11px]">
+        <div className="flex items-center gap-2 font-mono text-xs">
           {currentGps?.latitude ? (
             <span className="text-emerald-400 flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
               <span>GPS Fix: {currentGps.latitude.toFixed(5)}, {currentGps.longitude.toFixed(5)} (±{Math.round(currentGps.accuracy || 0)}m)</span>
             </span>
           ) : (
-            <span className="text-slate-500">Live GPS Receiver: Inactive</span>
+            <span className="text-slate-400">Live GPS Receiver: Inactive</span>
           )}
         </div>
       </div>

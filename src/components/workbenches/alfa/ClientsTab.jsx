@@ -24,15 +24,15 @@ export default function ClientsTab({
     <div>
       <div className="overflow-x-auto max-h-[75vh] overflow-y-auto scrollbar-thin scrollbar-thumb-slate-800">
         {clientList.length === 0 ? (
-          <div className="p-12 text-center text-slate-600 text-xs space-y-2">
+          <div className="p-12 text-center text-slate-400 text-xs space-y-2">
             <div>No client devices detected yet.</div>
-            <div className="text-slate-500">
+            <div className="text-slate-400">
               Client devices are detected from live Data frames and Probe Requests.
             </div>
           </div>
         ) : (
           <table className="w-full text-left text-xs border-collapse">
-            <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 text-[11px] text-slate-400 font-semibold uppercase tracking-wider">
+            <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 text-xs text-slate-400 font-semibold uppercase tracking-wider">
               <tr>
                 <th className="py-2.5 px-3 w-8 text-center">⭐</th>
                 <th className="py-2.5 px-3">Client MAC</th>
@@ -76,7 +76,7 @@ export default function ClientsTab({
                         <Star className={`w-3.5 h-3.5 ${
                           watchlist.includes(cli.clientMac.toUpperCase()) 
                             ? 'text-amber-400 fill-amber-400' 
-                            : 'text-slate-600 hover:text-amber-300'
+                            : 'text-slate-400 hover:text-amber-300'
                         }`} />
                       </button>
                     </td>
@@ -89,7 +89,7 @@ export default function ClientsTab({
                               <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: cliAnnotation.customColor || '#a855f7' }} />
                               <span className="truncate max-w-[140px]">{cliAnnotation.customLabel}</span>
                             </div>
-                            <span className="text-[10px] text-slate-400 font-mono">
+                            <span className="text-xs text-slate-400 font-mono">
                               {cli.clientMac}
                             </span>
                           </div>
@@ -98,7 +98,7 @@ export default function ClientsTab({
                         )}
                         {isNew && (
                           <span 
-                            className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/40 shrink-0"
+                            className="px-1.5 py-0.5 rounded text-xs font-bold bg-purple-500/20 text-purple-300 border border-purple-500/40 shrink-0"
                             title="Discovered after saved baseline snapshot"
                           >
                             NEW
@@ -109,13 +109,13 @@ export default function ClientsTab({
                     <td className="py-2 px-3 font-mono whitespace-nowrap">
                       {cli.ipAddress ? (
                         <div className="flex flex-col">
-                          <span className="text-cyan-300 font-bold text-[11px]">{cli.ipAddress}</span>
+                          <span className="text-cyan-300 font-bold text-xs">{cli.ipAddress}</span>
                           {cli.dhcpHostname && (
-                            <span className="text-[10px] text-amber-300 font-sans">({cli.dhcpHostname})</span>
+                            <span className="text-xs text-amber-300 font-sans">({cli.dhcpHostname})</span>
                           )}
                         </div>
                       ) : (
-                        <span className="text-slate-600 font-mono text-[10px]">—</span>
+                        <span className="text-slate-400 font-mono text-xs">—</span>
                       )}
                     </td>
                   <td className="py-2 px-3 text-slate-300 whitespace-nowrap">
@@ -127,14 +127,14 @@ export default function ClientsTab({
                   <td className="py-2 px-3 whitespace-nowrap">
                     <div className="flex items-center gap-1.5">
                       <span 
-                        className="font-mono text-[10px] text-slate-400 max-w-[110px] truncate block" 
+                        className="font-mono text-xs text-slate-400 max-w-[110px] truncate block" 
                         title={cli.signature || 'No IE tags captured'}
                       >
                         {cli.signature || '—'}
                       </span>
                       {signatureRandomizedMacs.has(cli.clientMac) && (
                         <span 
-                          className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0"
+                          className="px-1.5 py-0.5 rounded text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0"
                           title="Multiple hardware addresses broadcast the exact same Information Element signature within 10 min window"
                         >
                           Potential Randomization
@@ -143,20 +143,20 @@ export default function ClientsTab({
                     </div>
                   </td>
                   <td className="py-2 px-3 whitespace-nowrap">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${getRssiBadge(cli.rssi)}`}>
+                    <span className={`px-2 py-0.5 rounded text-xs font-bold border ${getRssiBadge(cli.rssi)}`}>
                       {cli.rssi} dBm
                     </span>
                   </td>
                   <td className="py-2 px-3 whitespace-nowrap">
                     {cli.snr !== null && cli.snr !== undefined ? (
                       <span 
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold border ${getSnrBadge(cli.snr)}`}
+                        className={`px-2 py-0.5 rounded text-xs font-bold border ${getSnrBadge(cli.snr)}`}
                         title={`SNR: ${cli.snr} dB (RSSI: ${cli.rssi} dBm, Noise: ${cli.noiseFloor ?? -95} dBm)`}
                       >
                         {cli.snr} dB
                       </span>
                     ) : (
-                      <span className="text-slate-600 font-mono text-[10px]">—</span>
+                      <span className="text-slate-400 font-mono text-xs">—</span>
                     )}
                   </td>
                   <td className="py-2 px-3 whitespace-nowrap">
@@ -168,7 +168,7 @@ export default function ClientsTab({
                   <td className="py-2 px-3 text-cyan-300 font-semibold whitespace-nowrap">
                     {cli.packetCount}
                   </td>
-                  <td className="py-2 px-3 text-right text-slate-500 whitespace-nowrap">
+                  <td className="py-2 px-3 text-right text-slate-400 whitespace-nowrap">
                     {cli.lastSeen}
                   </td>
                 </tr>

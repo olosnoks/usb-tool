@@ -182,211 +182,149 @@ export default function CloudFirmwareCatalog({ onSelectFirmwareForFlashing }) {
     }
   };
 
+  const pigletSuite = filteredSuites.find((suite) => suite.isPigletSuite);
+  const rows = filteredSuites.filter((suite) => !suite.isPigletSuite);
+  const filterButton = (on) => `rounded border px-2 py-0.5 text-xs whitespace-nowrap ${on
+    ? 'border-orange-500/60 bg-orange-500/20 font-bold text-orange-200'
+    : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-slate-50'}`;
+
   return (
-    <div className="space-y-4">
-      {/* Search & Filter Header (Compact) */}
-      <div className="bg-[#171920] border border-[#2b303c] rounded-xl p-2.5 @sm:p-3 space-y-2">
-        <div className="flex flex-col @sm:flex-row items-stretch @sm:items-center justify-between gap-2">
-          <div className="relative flex-1 max-w-md">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+    <div className="flex min-w-0 shrink-0 flex-col gap-3">
+      {/* Search and filters */}
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[14rem] flex-1">
+            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              placeholder="Search 400+ cloud firmwares (Marauder, Meshtastic, Bruce, Piglet...)"
+              aria-label="Search the firmware catalog"
+              placeholder="Search firmware (Marauder, Meshtastic, Bruce, Piglet...)"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-[#1e212b] border border-[#2b303c] rounded-lg pl-8 pr-3 py-1.5 text-[11px] text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-400 font-mono transition"
+              className="w-full rounded border border-slate-700 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-400 focus:border-orange-400 focus:outline-none"
             />
           </div>
-
-          <div className="flex items-center gap-1.5 self-end @sm:self-auto shrink-0">
-            <button
-              onClick={() => loadCatalog(true)}
-              disabled={isLoading}
-              className="px-2.5 py-1.5 bg-[#1e212b] hover:bg-[#282d3b] text-slate-300 border border-[#2b303c] rounded-lg text-[10px] font-mono transition flex items-center gap-1"
-            >
-              <RefreshCw className={`w-3 h-3 text-amber-400 ${isLoading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </button>
-            <span className="text-[10px] font-mono text-slate-400 px-2 py-1 bg-[#101216] rounded-md border border-[#232733] whitespace-nowrap">
-              {filteredSuites.length} Suites ({totalBoardsCount} Boards)
-            </span>
-          </div>
+          <button type="button" onClick={() => loadCatalog(true)} disabled={isLoading} className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-slate-200 hover:border-orange-500/60">
+            <RefreshCw className={`h-3.5 w-3.5 text-orange-300 ${isLoading ? 'animate-spin' : ''}`} /> Refresh
+          </button>
+          <span className="whitespace-nowrap text-xs text-slate-300">{filteredSuites.length} Suites ({totalBoardsCount} Boards)</span>
         </div>
 
-        {/* Chip Target Filters */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-none text-[10px] font-mono">
-          <span className="text-slate-500 mr-1 flex items-center gap-1 text-[10px]"><Cpu className="w-2.5 h-2.5" /> Target:</span>
-          {CHIP_FILTERS.map(chip => (
-            <button
-              key={chip}
-              onClick={() => setSelectedChip(chip)}
-              className={`px-2 py-0.5 rounded-md border transition whitespace-nowrap text-[10px] ${
-                selectedChip === chip 
-                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300 font-bold' 
-                  : 'bg-[#1e212b] border-[#2b303c] text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {chip}
-            </button>
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="mr-1 w-16 text-xs font-bold uppercase text-slate-400">Target</span>
+          {CHIP_FILTERS.map((chip) => (
+            <button type="button" key={chip} aria-pressed={selectedChip === chip} onClick={() => setSelectedChip(chip)} className={filterButton(selectedChip === chip)}>{chip}</button>
           ))}
         </div>
-
-        {/* Category Filters */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-none text-[10px] font-mono border-t border-[#232733] pt-1.5">
-          <span className="text-slate-500 mr-1 flex items-center gap-1 text-[10px]"><Layers className="w-2.5 h-2.5" /> Category:</span>
-          {CATEGORY_FILTERS.map(cat => (
-            <button
-              key={cat.id}
-              onClick={() => setSelectedCategory(cat.id)}
-              className={`px-2 py-0.5 rounded-md border transition whitespace-nowrap flex items-center gap-1 text-[10px] ${
-                selectedCategory === cat.id 
-                  ? cat.id === 'piglet'
-                    ? 'bg-pink-500/25 border-pink-500/50 text-pink-300 font-bold shadow-sm shadow-pink-500/20'
-                    : 'bg-amber-500/20 border-amber-500/40 text-amber-300 font-bold' 
-                  : 'bg-[#1e212b] border-[#2b303c] text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {cat.id === 'piglet' && <span>🐽</span>}
-              <span>{cat.label}</span>
-            </button>
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="mr-1 w-16 text-xs font-bold uppercase text-slate-400">Type</span>
+          {CATEGORY_FILTERS.map((cat) => (
+            <button type="button" key={cat.id} aria-pressed={selectedCategory === cat.id} onClick={() => setSelectedCategory(cat.id)} className={filterButton(selectedCategory === cat.id)}>{cat.label}</button>
           ))}
         </div>
       </div>
 
-      {/* Download Alert Notification */}
       {downloadProgress && (
-        <div className={`p-3 rounded-xl border flex items-center gap-3 text-xs font-mono transition ${
+        <div role="status" className={`flex items-center gap-2 rounded border px-3 py-1.5 text-xs ${
           downloadProgress.status === 'error'
-            ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+            ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
             : downloadProgress.status === 'ready'
-            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-            : 'bg-amber-500/10 border-amber-500/30 text-amber-300 animate-pulse'
+            ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+            : 'border-orange-500/50 bg-orange-500/15 text-orange-200'
         }`}>
-          <RefreshCw className={`w-4 h-4 shrink-0 ${downloadProgress.status === 'downloading' ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-4 w-4 shrink-0 ${downloadProgress.status === 'downloading' ? 'animate-spin' : ''}`} />
           <span>{downloadProgress.message}</span>
         </div>
       )}
 
-      {/* Grid of Unified Firmware Suites */}
+      {pigletSuite && (
+        <PigletUnifiedCard
+          onSelectFirmwareForFlashing={handleDownloadAndFlash}
+          onInspect={setSelectedFirmware}
+          currentChipFilter={selectedChip}
+        />
+      )}
+
       {isLoading ? (
-        <div className="py-20 flex flex-col items-center justify-center text-slate-500 space-y-3 font-mono text-xs">
-          <RefreshCw className="w-8 h-8 text-amber-400 animate-spin" />
-          <span>Fetching cloud catalog manifest...</span>
+        <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-300">
+          <RefreshCw className="h-5 w-5 animate-spin text-orange-300" /> Fetching cloud catalog manifest...
         </div>
       ) : filteredSuites.length === 0 ? (
-        <div className="py-16 text-center text-slate-500 font-mono text-xs bg-[#171920] border border-[#2b303c] rounded-2xl">
-          No firmware matched your search criteria.
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 @md:grid-cols-2 @lg:grid-cols-3 gap-3.5">
-          {filteredSuites.map((suite, idx) => {
-            if (suite.isPigletSuite) {
-              return (
-                <PigletUnifiedCard
-                  key="piglet-unified-suite-card"
+        <div className="rounded border border-dashed border-slate-700 py-10 text-center text-xs text-slate-300">No firmware matched your search criteria.</div>
+      ) : rows.length > 0 && (
+        <div className="overflow-x-auto rounded-md border border-slate-700 bg-slate-950/80">
+          <table className="w-full border-collapse text-xs text-slate-100">
+            <thead>
+              <tr className="bg-slate-900 text-left uppercase tracking-wider text-slate-300">
+                <th scope="col" className="border-b border-slate-700 px-2 py-1">Firmware</th>
+                <th scope="col" className="border-b border-slate-700 px-2 py-1">Board / target</th>
+                <th scope="col" className="hidden border-b border-slate-700 px-2 py-1 @md:table-cell">Version / flavor</th>
+                <th scope="col" className="border-b border-slate-700 px-2 py-1 text-right">Load</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((suite, idx) => (
+                <FirmwareGroupCard
+                  key={suite.id + idx}
+                  group={suite}
                   onSelectFirmwareForFlashing={handleDownloadAndFlash}
                   onInspect={setSelectedFirmware}
                   currentChipFilter={selectedChip}
                 />
-              );
-            }
-
-            return (
-              <FirmwareGroupCard
-                key={suite.id + idx}
-                group={suite}
-                onSelectFirmwareForFlashing={handleDownloadAndFlash}
-                onInspect={setSelectedFirmware}
-                currentChipFilter={selectedChip}
-              />
-            );
-          })}
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
-      {/* Firmware Detail & Inspection Modal */}
+      {/* Firmware detail */}
       {selectedFirmware && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-[#171920] border border-[#2b303c] rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-2xl overflow-y-auto max-h-[85vh]">
-            <div className="flex items-start justify-between border-b border-[#232733] pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div role="dialog" aria-label={selectedFirmware.name} className="max-h-[85vh] w-full max-w-xl space-y-3 overflow-y-auto rounded-lg border border-slate-700 bg-slate-950 p-4 text-xs text-slate-200 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-700 pb-2">
               <div>
-                <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
-                  <span>{selectedFirmware.name}</span>
-                  <span className="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-normal">
-                    {selectedFirmware.device}
-                  </span>
-                </h3>
-                <span className="text-xs text-slate-400 font-mono">{selectedFirmware.version || 'Latest'}</span>
+                <h3 className="text-base font-bold text-slate-50">{selectedFirmware.name}</h3>
+                <span className="text-slate-300">{selectedFirmware.device} · {selectedFirmware.version || 'Latest'}</span>
               </div>
-              <button
-                onClick={() => setSelectedFirmware(null)}
-                className="text-slate-400 hover:text-slate-100 p-1 font-mono text-sm"
-              >
-                ✕
-              </button>
+              <button type="button" aria-label="Close" onClick={() => setSelectedFirmware(null)} className="p-1 text-sm text-slate-300 hover:text-slate-50">✕</button>
             </div>
-
-            <div className="space-y-3 text-xs text-slate-300">
-              <p className="leading-relaxed text-slate-300 bg-[#1e212b] p-3 rounded-xl border border-[#2b303c]">
-                {selectedFirmware.description}
-              </p>
-
-              {selectedFirmware.note && (
-                <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl space-y-1">
-                  <span className="font-bold text-amber-300 font-mono flex items-center gap-1">
-                    <AlertCircle className="w-3.5 h-3.5" /> Hardware & Flashing Notes:
-                  </span>
-                  <p className="text-[11px] text-amber-200/90 leading-relaxed font-mono">
-                    {selectedFirmware.note}
-                  </p>
-                </div>
-              )}
-
-              {selectedFirmware.features && (
-                <div className="space-y-1.5">
-                  <span className="text-[11px] uppercase font-bold text-slate-400 font-mono">Key Features:</span>
-                  <ul className="space-y-1 font-mono text-[11px] text-slate-300 pl-2">
-                    {selectedFirmware.features.map((feat, fIdx) => (
-                      <li key={fIdx} className="flex items-start gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-                        <span>{feat}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Partition layout breakdown */}
-              <div className="space-y-1.5 pt-2">
-                <span className="text-[11px] uppercase font-bold text-slate-400 font-mono">Partition Addresses:</span>
-                <div className="bg-[#12141a] rounded-xl p-2.5 border border-[#232733] font-mono text-[11px] space-y-1">
-                  {(selectedFirmware.files || [{ name: `${selectedFirmware.name}.bin`, address: '0x0' }]).map((f, fIdx) => (
-                    <div key={fIdx} className="flex items-center justify-between text-slate-300">
-                      <span className="text-amber-400">{f.address || '0x0'}</span>
-                      <span className="truncate max-w-[280px]">{f.name}</span>
-                    </div>
-                  ))}
-                </div>
+            <p className="leading-relaxed">{selectedFirmware.description}</p>
+            {selectedFirmware.note && (
+              <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-amber-200">
+                <span className="flex items-center gap-1 font-bold"><AlertCircle className="h-3.5 w-3.5" /> Hardware &amp; flashing notes</span>
+                <p className="leading-relaxed">{selectedFirmware.note}</p>
+              </div>
+            )}
+            {selectedFirmware.features && (
+              <ul className="space-y-1">
+                {selectedFirmware.features.map((feat, fIdx) => (
+                  <li key={fIdx} className="flex items-start gap-1.5"><CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-300" /><span>{feat}</span></li>
+                ))}
+              </ul>
+            )}
+            <div>
+              <span className="font-bold uppercase text-slate-300">Partition addresses</span>
+              <div className="rounded border border-slate-700 bg-slate-900 p-2">
+                {(selectedFirmware.files || [{ name: `${selectedFirmware.name}.bin`, address: '0x0' }]).map((f, fIdx) => (
+                  <div key={fIdx} className="flex justify-between gap-3">
+                    <span className="text-orange-300">{f.address || '0x0'}</span>
+                    <span className="truncate">{f.name}</span>
+                  </div>
+                ))}
               </div>
             </div>
-
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#232733]">
+            <div className="flex justify-end gap-2 border-t border-slate-700 pt-2">
+              <button type="button" onClick={() => setSelectedFirmware(null)} className="rounded border border-slate-700 px-3 py-1.5 text-slate-200 hover:bg-slate-800">Close</button>
               <button
-                onClick={() => setSelectedFirmware(null)}
-                className="px-4 py-2 bg-[#1e212b] hover:bg-[#282d3b] text-slate-300 border border-[#2b303c] rounded-xl text-xs font-mono transition"
-              >
-                Close
-              </button>
-              <button
+                type="button"
                 onClick={() => {
                   const fw = selectedFirmware;
                   setSelectedFirmware(null);
                   handleDownloadAndFlash(fw);
                 }}
-                className="px-4 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold rounded-xl text-xs font-mono transition shadow-lg shadow-amber-500/20 flex items-center gap-1.5"
+                className="inline-flex items-center gap-1.5 rounded bg-orange-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-orange-300"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Load into Flasher Slots</span>
+                <Download className="h-3.5 w-3.5" /> Load into flasher
               </button>
             </div>
           </div>

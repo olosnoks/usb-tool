@@ -274,8 +274,97 @@ export function presetsFor(profile) {
 }
 
 // ---------------------------------------------------------------------------
-// Simulated scope pieces
+// Scope front-panel controls and settings
 // ---------------------------------------------------------------------------
 
-/** A 24-bit BMP of a sine trace, for the demo instrument's screenshot. */
+const ACQUIRE_COLON = { run: [':RUN'], stop: [':STOP'], single: [':SING'], auto: [':AUT'] };
 
+/** Commands behind the Run / Stop / Single / Auto keys, per dialect. */
+export const SCOPE_ACQUIRE = {
+  rigol: ACQUIRE_COLON,
+  keysight: ACQUIRE_COLON,
+  generic: ACQUIRE_COLON,
+  siglent: { run: ['TRMD AUTO'], stop: ['STOP'], single: ['TRMD SINGLE'], auto: ['ASET'] },
+  tek: {
+    run: ['ACQUIRE:STOPAFTER RUNSTOP', 'ACQUIRE:STATE RUN'],
+    stop: ['ACQUIRE:STATE STOP'],
+    single: ['ACQUIRE:STOPAFTER SEQUENCE', 'ACQUIRE:STATE RUN'],
+    auto: ['AUTOSET EXECUTE']
+  }
+};
+
+const SETTING_QUERIES = {
+  siglent: { timebase: () => 'TDIV?', scale: (c) => `C${c}:VDIV?`, offset: (c) => `C${c}:OFST?` },
+  tek: { timebase: () => 'HORIZONTAL:SCALE?', scale: (c) => `CH${c}:SCALE?`, offset: (c) => `CH${c}:POSITION?` },
+  generic: { timebase: () => ':TIM:SCAL?', scale: (c) => `:CHAN${c}:SCAL?`, offset: (c) => `:CHAN${c}:OFFS?` }
+};
+
+/**
+ * Read the timebase and each channel's vertical scale / offset. Stops at the
+ * first query that fails (so a wrong dialect costs one timeout, not nine) and
+ * leaves the rest null. Tektronix "offset" is the trace position in divisions.
+ */
+export async function readScopeSettings(inst, profile, channels) {
+  const q = SETTING_QUERIES[profile.family] || SETTING_QUERIES.generic;
+  const out = { timebase: null, channels: {}, error: null };
+  const num = async (query) => {
+    const v = parseNumber(await inst.query(query));
+    return Number.isFinite(v) ? v : null;
+  };
+  try {
+    out.timebase = await num(q.timebase());
+    for (const c of channels) {
+      out.channels[c] = { scale: await num(q.scale(c)), offset: await num(q.offset(c)) };
+    }
+  } catch (err) {
+    out.error = err.message;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Power supply panel
+// ---------------------------------------------------------------------------
+
+/** Set / output / read-back commands for one supply channel, per dialect. */
+export function psuCommands(family, channel = 1, { volts, amps } = {}) {
+  if (family === 'rigol') {
+    const ch = `CH${channel}`;
+    return {
+      set: [`:APPL ${ch},${volts},${amps}`], on: [`:OUTP ${ch},ON`], off: [`:OUTP ${ch},OFF`],
+      volts: `:MEAS:VOLT? ${ch}`, amps: `:MEAS:CURR? ${ch}`
+    };
+  }
+  if (family === 'siglent') {
+    const ch = `CH${channel}`;
+    return {
+      set: [`${ch}:VOLT ${volts}`, `${ch}:CURR ${amps}`], on: [`OUTP ${ch},ON`], off: [`OUTP ${ch},OFF`],
+      volts: `MEAS:VOLT? ${ch}`, amps: `MEAS:CURR? ${ch}`
+    };
+  }
+  const select = `INST:NSEL ${channel}`;
+  return {
+    set: [select, `VOLT ${volts}`, `CURR ${amps}`], on: [select, 'OUTP ON'], off: [select, 'OUTP OFF'],
+    select, volts: 'MEAS:VOLT?', amps: 'MEAS:CURR?'
+  };
+}
+
+/** True for commands that switch a source output on (the console asks first). */
+export function turnsOutputOn(command) {
+  return /(^|[;:\s])OUTP(UT)?\d*(:STAT(E)?)?\s+([A-Z0-9]+\s*,\s*)?(ON|1)\b/i.test(String(command));
+}
+
+// ---------------------------------------------------------------------------
+// Meter limits
+// ---------------------------------------------------------------------------
+
+/** 'pass' / 'fail' against optional low and high limits; null when none are set or there is no reading. */
+export function limitResult(value, low, high) {
+  const lo = String(low ?? '').trim() === '' ? null : Number(low);
+  const hi = String(high ?? '').trim() === '' ? null : Number(high);
+  if ((lo === null || Number.isNaN(lo)) && (hi === null || Number.isNaN(hi))) return null;
+  if (value === null || value === undefined || Number.isNaN(value)) return null;
+  if (lo !== null && value < lo) return 'fail';
+  if (hi !== null && value > hi) return 'fail';
+  return 'pass';
+}

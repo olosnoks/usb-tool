@@ -494,7 +494,7 @@ export function looksLikeConfig(bytes) {
 }
 
 export function cfgReadKey(text, key) {
-  const m = text.match(new RegExp('^\\s*' + key + '\\s*=\\s*(.*)$', 'm'));
+  const m = text.match(new RegExp('^[ \\t]*' + key + '[ \\t]*=[ \\t]*(.*)$', 'm'));
   return m ? m[1].trim() : null;
 }
 

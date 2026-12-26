@@ -227,17 +227,17 @@ export default function HackRfFlasherWorkbench({ embedded = false, receiverConne
           {onDisconnectReceiver && <button onClick={onDisconnectReceiver} className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-slate-950 font-bold">Disconnect receiver</button>}
         </div>
       )}
-      <div className="bg-slate-900/90 border border-purple-500/30 rounded-xl px-4 py-2.5 shadow-xl flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-slate-900/90 border border-amber-500/30 rounded-xl px-4 py-2.5 shadow-xl flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="p-1.5 bg-purple-500/20 border border-purple-500/40 rounded-lg text-purple-400"><Zap className="w-4 h-4" /></div>
+          <div className="p-1.5 bg-amber-500/20 border border-amber-500/40 rounded-lg text-amber-400"><Zap className="w-4 h-4" /></div>
           <div>
             <div className="text-sm font-bold text-white tracking-wide">{embedded ? 'FLASH FIRMWARE & FIRST-TIME SETUP' : 'HACKRF / PORTAPACK FLASHER & FIRST-TIME SETUP'}</div>
-            <div className="text-[11px] text-slate-400">Writes the 1 MiB SPI flash over WebUSB exactly like hackrf_spiflash, boots a bricked board through the LPC43xx DFU ROM, and copies the Mayhem SD-card files.</div>
+            <div className="text-xs text-slate-400">Writes the 1 MiB SPI flash over WebUSB exactly like hackrf_spiflash, boots a bricked board through the LPC43xx DFU ROM, and copies the Mayhem SD-card files.</div>
           </div>
         </div>
         <div className="flex items-center gap-2">
           <StatusBadge status={device ? 'success' : 'warning'} label={device ? (kind || 'device').toUpperCase() : 'NO DEVICE'} />
-          <a href="https://github.com/portapack-mayhem/mayhem-firmware/wiki/Firmware-update-procedure" target="_blank" rel="noopener noreferrer" className="text-purple-300 underline flex items-center gap-1">Mayhem update guide <ExternalLink className="w-3 h-3" /></a>
+          <a href="https://github.com/portapack-mayhem/mayhem-firmware/wiki/Firmware-update-procedure" target="_blank" rel="noopener noreferrer" className="text-amber-300 underline flex items-center gap-1">Mayhem update guide <ExternalLink className="w-3 h-3" /></a>
         </div>
       </div>
 
@@ -256,23 +256,23 @@ export default function HackRfFlasherWorkbench({ embedded = false, receiverConne
             <button onClick={fetchFirmware} disabled={busy || !assets.firmwareZip} className={btn('bg-cyan-600 hover:bg-cyan-500 text-slate-950')}><Download className="w-3.5 h-3.5" /> Get firmware{assets.firmwareZip ? ` (${fmtKb(assets.firmwareZip.size)})` : ''}</button>
             {source === 'mayhem' && <button onClick={fetchSdZip} disabled={busy || !assets.sdcardZip} className={btn('bg-emerald-600/30 border border-emerald-500/40 text-emerald-200')}><HardDrive className="w-3.5 h-3.5" /> Get SD-card files{assets.sdcardZip ? ` (${fmtKb(assets.sdcardZip.size)})` : ''}</button>}
           </div>
-          {fetchMsg && <div className="text-[11px] text-slate-400">{fetchMsg}</div>}
-          <div className="flex flex-wrap gap-3 text-[11px] text-slate-400 border-t border-slate-800 pt-2">
+          {fetchMsg && <div className="text-xs text-slate-400">{fetchMsg}</div>}
+          <div className="flex flex-wrap gap-3 text-xs text-slate-400 border-t border-slate-800 pt-2">
             <label className="cursor-pointer text-slate-300 hover:text-white">Local .bin <input type="file" accept=".bin" className="hidden" onChange={(e) => onLocalFile(e, 'bin')} /></label>
             <label className="cursor-pointer text-slate-300 hover:text-white">Local .dfu <input type="file" accept=".dfu" className="hidden" onChange={(e) => onLocalFile(e, 'dfu')} /></label>
             <label className="cursor-pointer text-slate-300 hover:text-white">Local SD zip <input type="file" accept=".zip" className="hidden" onChange={(e) => onLocalFile(e, 'zip')} /></label>
           </div>
-          <div className="grid grid-cols-1 @md:grid-cols-3 gap-2 text-[11px]">
-            <div className="bg-slate-900/70 rounded p-2"><div className="text-slate-500">SPI image (.bin)</div><div className={image ? 'text-cyan-300 font-bold' : 'text-slate-600'}>{image ? `${image.name} · ${fmtKb(image.bytes.length)}` : 'none yet'}</div>{image && <div className="text-slate-500">{image.from}</div>}</div>
-            <div className="bg-slate-900/70 rounded p-2"><div className="text-slate-500">RAM image (.dfu, DFU rescue)</div><div className={dfuImage ? 'text-cyan-300 font-bold' : 'text-slate-600'}>{dfuImage ? `${dfuImage.name} · ${fmtKb(dfuImage.bytes.length)}` : 'none yet'}</div></div>
-            <div className="bg-slate-900/70 rounded p-2"><div className="text-slate-500">SD-card zip</div><div className={sdZip ? 'text-emerald-300 font-bold' : 'text-slate-600'}>{sdZip ? `${sdZip.name} · ${sdZip.files} files` : 'none yet'}</div></div>
+          <div className="grid grid-cols-1 @md:grid-cols-3 gap-2 text-xs">
+            <div className="bg-slate-900/70 rounded p-2"><div className="text-slate-400">SPI image (.bin)</div><div className={image ? 'text-cyan-300 font-bold' : 'text-slate-400'}>{image ? `${image.name} · ${fmtKb(image.bytes.length)}` : 'none yet'}</div>{image && <div className="text-slate-400">{image.from}</div>}</div>
+            <div className="bg-slate-900/70 rounded p-2"><div className="text-slate-400">RAM image (.dfu, DFU rescue)</div><div className={dfuImage ? 'text-cyan-300 font-bold' : 'text-slate-400'}>{dfuImage ? `${dfuImage.name} · ${fmtKb(dfuImage.bytes.length)}` : 'none yet'}</div></div>
+            <div className="bg-slate-900/70 rounded p-2"><div className="text-slate-400">SD-card zip</div><div className={sdZip ? 'text-emerald-300 font-bold' : 'text-slate-400'}>{sdZip ? `${sdZip.name} · ${sdZip.files} files` : 'none yet'}</div></div>
           </div>
         </div>
 
         {/* Step 2 */}
         <div className={card}>
-          <div className="font-bold text-slate-200 flex items-center gap-2"><Usb className="w-4 h-4 text-purple-400" /> 2 · BOARD</div>
-          <div className="text-[11px] text-slate-400 space-y-1">
+          <div className="font-bold text-slate-200 flex items-center gap-2"><Usb className="w-4 h-4 text-amber-400" /> 2 · BOARD</div>
+          <div className="text-xs text-slate-400 space-y-1">
             <div><strong className="text-slate-300">New or stock HackRF:</strong> plug it in and Connect; it shows as HackRF One.</div>
             <div><strong className="text-slate-300">PortaPack already on Mayhem:</strong> on its screen choose <em>HackRF</em> mode first (or use Mayhem's SD-card Flash utility with the .ppfw.tar).</div>
             <div><strong className="text-slate-300">Bricked / blank flash:</strong> hold <em>DFU</em> while plugging in. It enumerates as the LPC43xx bootloader (1fc9:000c); load the stock RAM image, then Connect again to flash. Windows may need the WinUSB driver (Zadig) on both ids.</div>
@@ -281,7 +281,7 @@ export default function HackRfFlasherWorkbench({ embedded = false, receiverConne
             {device ? (
               <button onClick={disconnect} disabled={busy} className={btn('bg-rose-600/20 border border-rose-500/30 text-rose-300')}>Disconnect</button>
             ) : (
-              <button onClick={connect} disabled={busy} className={btn('bg-purple-600 hover:bg-purple-500 text-white')}><Usb className="w-3.5 h-3.5" /> Connect WebUSB</button>
+              <button onClick={connect} disabled={busy} className={btn('bg-amber-600 hover:bg-amber-500 text-white')}><Usb className="w-3.5 h-3.5" /> Connect WebUSB</button>
             )}
             {identity && <span className="text-emerald-300"><CheckCircle2 className="w-3.5 h-3.5 inline" /> {identity.boardName || 'HackRF'} · fw {identity.firmwareVersion || '?'}</span>}
             {kind === 'mayhem-serial' && <span className="text-amber-300"><AlertTriangle className="w-3.5 h-3.5 inline" /> switch the PortaPack to HackRF mode</span>}
@@ -301,7 +301,7 @@ export default function HackRfFlasherWorkbench({ embedded = false, receiverConne
           {!confirmed ? (
             <div className="bg-amber-950/50 border border-amber-500/40 rounded-lg p-3 text-amber-200 space-y-2">
               <div className="flex items-center gap-2 font-bold"><ShieldCheck className="w-4 h-4" /> Before flashing</div>
-              <ul className="list-disc ml-4 text-[11px] space-y-0.5 text-amber-200/90">
+              <ul className="list-disc ml-4 text-xs space-y-0.5 text-amber-200/90">
                 <li>Use a data USB cable straight into the computer (no hub). Do not unplug during the write.</li>
                 <li>Flash the image for your hardware: Mayhem's <em>portapack-h1_h2-mayhem.bin</em> for a PortaPack, <em>hackrf_one_usb.bin</em> for a bare HackRF.</li>
                 <li>If the write is interrupted, the board is recoverable through the DFU button (step 2).</li>
@@ -314,13 +314,13 @@ export default function HackRfFlasherWorkbench({ embedded = false, receiverConne
                 <button onClick={runFlash} disabled={busy || !device || kind !== 'hackrf' || !image} className={btn('bg-rose-600 hover:bg-rose-500 text-white')}><Zap className="w-3.5 h-3.5" /> ERASE, WRITE &amp; VERIFY</button>
                 <label className="flex items-center gap-1.5 text-slate-400"><input type="checkbox" checked={allowOdd} onChange={(e) => setAllowOdd(e.target.checked)} /> flash even if the image lacks the LPC43xx header</label>
               </div>
-              {!image && <div className="text-slate-500 text-[11px]">Pick a firmware image in step 1 first.</div>}
-              {device && kind !== 'hackrf' && <div className="text-slate-500 text-[11px]">The connected device is not running HackRF firmware yet.</div>}
+              {!image && <div className="text-slate-400 text-xs">Pick a firmware image in step 1 first.</div>}
+              {device && kind !== 'hackrf' && <div className="text-slate-400 text-xs">The connected device is not running HackRF firmware yet.</div>}
             </>
           )}
           {progress && (
             <div className="space-y-1">
-              <div className="flex justify-between text-[11px] text-slate-300"><span>{progress.phase.toUpperCase()}</span><span>{fmtKb(progress.done)} / {fmtKb(progress.total)} · {pct}%</span></div>
+              <div className="flex justify-between text-xs text-slate-300"><span>{progress.phase.toUpperCase()}</span><span>{fmtKb(progress.done)} / {fmtKb(progress.total)} · {pct}%</span></div>
               <div className="h-2 bg-slate-800 rounded overflow-hidden"><div className={`h-full ${progress.phase === 'verify' ? 'bg-emerald-500' : progress.phase === 'erase' ? 'bg-amber-500 animate-pulse' : 'bg-cyan-500'}`} style={{ width: `${progress.phase === 'erase' ? 100 : pct}%` }} /></div>
             </div>
           )}
@@ -332,18 +332,18 @@ export default function HackRfFlasherWorkbench({ embedded = false, receiverConne
         {/* Step 4 */}
         <div className={card}>
           <div className="font-bold text-slate-200 flex items-center gap-2"><HardDrive className="w-4 h-4 text-emerald-400" /> 4 · SD CARD (MAYHEM)</div>
-          <div className="text-[11px] text-slate-400">Format the microSD as <strong className="text-slate-300">FAT32</strong>, put it in a reader, get the SD-card files in step 1, then pick the card's root folder. Existing files with the same names are replaced (that is how Mayhem updates work).</div>
+          <div className="text-xs text-slate-400">Format the microSD as <strong className="text-slate-300">FAT32</strong>, put it in a reader, get the SD-card files in step 1, then pick the card's root folder. Existing files with the same names are replaced (that is how Mayhem updates work).</div>
           <div className="flex flex-wrap items-center gap-2">
             <button onClick={runSdCopy} disabled={busy || !sdZip} className={btn('bg-emerald-600 hover:bg-emerald-500 text-white')}><FolderOpen className="w-3.5 h-3.5" /> Pick the SD card &amp; copy {sdZip ? `${sdZip.files} files` : ''}</button>
           </div>
           {sdProgress && (
             <div className="space-y-1">
-              <div className="flex justify-between text-[11px] text-slate-300"><span className="truncate">{sdProgress.path}</span><span>{sdProgress.done} / {sdProgress.total}</span></div>
+              <div className="flex justify-between text-xs text-slate-300"><span className="truncate">{sdProgress.path}</span><span>{sdProgress.done} / {sdProgress.total}</span></div>
               <div className="h-2 bg-slate-800 rounded overflow-hidden"><div className="h-full bg-emerald-500" style={{ width: `${Math.round((sdProgress.done / sdProgress.total) * 100)}%` }} /></div>
             </div>
           )}
           {sdResult && <div className="text-emerald-300"><CheckCircle2 className="w-4 h-4 inline" /> {sdResult.files} files written ({fmtKb(sdResult.bytes)}). Eject the card, insert it in the PortaPack, power on.</div>}
-          <div className="text-[11px] text-slate-500 border-t border-slate-800 pt-2">
+          <div className="text-xs text-slate-400 border-t border-slate-800 pt-2">
             First boot: accept the CPLD update if asked, calibrate the touchscreen (Settings → Display), set the clock, and come back to the <strong>PortaPack Mayhem SDR</strong> tool to receive.
           </div>
         </div>
@@ -351,10 +351,10 @@ export default function HackRfFlasherWorkbench({ embedded = false, receiverConne
 
       {/* Log */}
       <div ref={logRef} className="bg-slate-950 border border-slate-800 rounded-xl p-3 max-h-56 overflow-y-auto space-y-0.5">
-        {logs.length === 0 ? <div className="text-slate-500 text-center py-4">Pick a release or a local file to start.</div>
+        {logs.length === 0 ? <div className="text-slate-400 text-center py-4">Pick a release or a local file to start.</div>
           : logs.map((l, i) => (
             <div key={i} className={l.type === 'error' ? 'text-rose-400' : l.type === 'warning' ? 'text-amber-300' : l.type === 'success' ? 'text-emerald-400' : 'text-slate-300'}>
-              <span className="text-slate-600 mr-2">[{l.time}]</span>{l.text}
+              <span className="text-slate-400 mr-2">[{l.time}]</span>{l.text}
             </div>
           ))}
       </div>

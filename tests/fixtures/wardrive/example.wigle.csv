@@ -1,0 +1,11 @@
+WigleWifi-1.6,appRelease=1,model=Example,release=1,device=Example-Logger,display=,board=,brand=
+MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type
+02:00:5E:00:01:00,Example-Lighthouse,[WPA2-PSK-CCMP][ESS],2026-01-15 12:00:10,1,,-50,-48.876000,-123.393000,3,5,,,WIFI
+02:00:5E:00:01:01,Demo Harbor Guest,[WPA2-PSK-CCMP][ESS],2026-01-15 12:00:11,6,,-54,-48.875600,-123.392300,3,5,,,WIFI
+02:00:5E:00:01:02,sample-buoy-04,[WPA2-PSK-CCMP][ESS],2026-01-15 12:00:12,11,,-58,-48.875200,-123.391600,3,5,,,WIFI
+02:00:5E:00:01:03,Placeholder-5G,[WPA2-PSK-CCMP][ESS],2026-01-15 12:00:13,36,,-62,-48.874800,-123.390900,3,5,,,WIFI
+02:00:5E:00:01:04,Kelp Research (demo),[WPA2-PSK-CCMP][ESS],2026-01-15 12:00:14,40,,-66,-48.874400,-123.390200,3,5,,,WIFI
+02:00:5E:00:01:05,example-vessel,[WPA2-PSK-CCMP][ESS],2026-01-15 12:00:15,149,,-70,-48.874000,-123.389500,3,5,,,WIFI
+02:00:5E:00:01:06,Demo-Weather-Station,[WPA2-PSK-CCMP][ESS],2026-01-15 12:00:16,6,,-74,-48.873600,-123.388800,3,5,,,WIFI
+02:00:5E:00:01:07,sample-beacon,[WPA2-PSK-CCMP][ESS],2026-01-15 12:00:17,,,-78,-48.873200,-123.388100,3,5,,,BLE
+02:00:5E:00:01:08,no-fix-example,[ESS],2026-01-15 12:00:30,6,2437,-70,0,0,0,0,,,WIFI

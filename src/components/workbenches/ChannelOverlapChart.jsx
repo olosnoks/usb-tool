@@ -176,11 +176,11 @@ export default function ChannelOverlapChart({
           <div>
             <div className="flex items-center gap-2">
               <span className="font-bold text-slate-100 text-sm">2.4GHz Physical Channel Overlap & Interference Map</span>
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
+              <span className="px-2 py-0.5 rounded text-xs font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
                 20MHz Bandwidth
               </span>
             </div>
-            <p className="text-[11px] text-slate-400 mt-0.5">
+            <p className="text-xs text-slate-400 mt-0.5">
               802.11b/g/n channels are 20MHz wide but spaced 5MHz apart. Only channels 1, 6, and 11 do not overlap.
             </p>
           </div>
@@ -190,10 +190,10 @@ export default function ChannelOverlapChart({
         <div className="flex items-center gap-3 text-xs">
           <div className="flex items-center gap-1.5 bg-slate-950 px-2 py-1 rounded-lg border border-slate-800">
             <Sliders className="w-3.5 h-3.5 text-slate-400" />
-            <span className="text-slate-400 text-[11px] font-semibold">Height Metric:</span>
+            <span className="text-slate-400 text-xs font-semibold">Height Metric:</span>
             <button
               onClick={() => setMetricMode('packets')}
-              className={`px-2 py-0.5 rounded text-[11px] font-bold transition ${
+              className={`px-2 py-0.5 rounded text-xs font-bold transition ${
                 metricMode === 'packets'
                   ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-500/50'
                   : 'text-slate-400 hover:text-slate-200'
@@ -203,7 +203,7 @@ export default function ChannelOverlapChart({
             </button>
             <button
               onClick={() => setMetricMode('aps')}
-              className={`px-2 py-0.5 rounded text-[11px] font-bold transition ${
+              className={`px-2 py-0.5 rounded text-xs font-bold transition ${
                 metricMode === 'aps'
                   ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-500/50'
                   : 'text-slate-400 hover:text-slate-200'
@@ -220,7 +220,7 @@ export default function ChannelOverlapChart({
               onChange={(e) => setShowAll14(e.target.checked)}
               className="accent-cyan-500 rounded"
             />
-            <span className="text-[11px] font-semibold">Include CH 12-14 (JP/Global)</span>
+            <span className="text-xs font-semibold">Include CH 12-14 (JP/Global)</span>
           </label>
         </div>
       </div>
@@ -228,53 +228,53 @@ export default function ChannelOverlapChart({
       {/* KPI Cards Row */}
       <div className="grid grid-cols-1 @sm:grid-cols-4 gap-3">
         <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl">
-          <div className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider flex items-center justify-between">
+          <div className="text-xs text-slate-400 font-semibold uppercase tracking-wider flex items-center justify-between">
             <span>Cleanest Primary Channel</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="text-xl font-bold font-mono text-emerald-400 mt-1">
             Channel {recommendation?.cleanestChannel || '—'}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
+          <div className="text-xs text-slate-400 mt-0.5">
             {recommendation?.cleanestAps || 0} APs • {recommendation?.cleanestPkts || 0} pkts
           </div>
         </div>
 
         <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl">
-          <div className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider flex items-center justify-between">
+          <div className="text-xs text-slate-400 font-semibold uppercase tracking-wider flex items-center justify-between">
             <span>Primary Channels (1, 6, 11)</span>
             <Layers className="w-4 h-4 text-cyan-400" />
           </div>
           <div className="text-xl font-bold font-mono text-cyan-400 mt-1">
             {channelData.filter(d => d.isPrimary).reduce((acc, d) => acc + d.apCount, 0)} APs
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
+          <div className="text-xs text-slate-400 mt-0.5">
             Standard non-overlapping allocation
           </div>
         </div>
 
         <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl">
-          <div className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider flex items-center justify-between">
+          <div className="text-xs text-slate-400 font-semibold uppercase tracking-wider flex items-center justify-between">
             <span>Interfering Overlapping APs</span>
             <AlertTriangle className="w-4 h-4 text-amber-400" />
           </div>
           <div className="text-xl font-bold font-mono text-amber-400 mt-1">
             {channelData.filter(d => !d.isPrimary).reduce((acc, d) => acc + d.apCount, 0)} APs
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
+          <div className="text-xs text-slate-400 mt-0.5">
             Channels 2-5, 7-10, 12-14 causing collisions
           </div>
         </div>
 
         <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl">
-          <div className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider flex items-center justify-between">
+          <div className="text-xs text-slate-400 font-semibold uppercase tracking-wider flex items-center justify-between">
             <span>Overlapping Packet Waste</span>
             <ShieldAlert className="w-4 h-4 text-rose-400" />
           </div>
           <div className="text-xl font-bold font-mono text-rose-400 mt-1">
             {recommendation?.totalInterferingPkts?.toLocaleString() || 0}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
+          <div className="text-xs text-slate-400 mt-0.5">
             Interfering channel frames captured
           </div>
         </div>
@@ -286,11 +286,11 @@ export default function ChannelOverlapChart({
         <div className="flex items-center justify-between mb-2 text-xs text-slate-400">
           <div className="flex items-center gap-2">
             <span className="font-semibold text-slate-300">Spectral Bell Curves (2.400 GHz – 2.495 GHz)</span>
-            <span className="text-[10px] text-slate-500 italic">
+            <span className="text-xs text-slate-400 italic">
               Darker overlapping areas represent severe adjacent-channel collision zones
             </span>
           </div>
-          <div className="flex items-center gap-3 text-[11px]">
+          <div className="flex items-center gap-3 text-xs">
             <div className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>
               <span className="text-slate-300">CH 1</span>
@@ -496,7 +496,7 @@ export default function ChannelOverlapChart({
                       <div className="font-semibold text-slate-200">
                         Center: <span className="font-mono text-cyan-400">{d.centerFreq} MHz</span> ({d.startFreq} – {d.endFreq} MHz)
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-xs text-slate-400">
                         {d.isPrimary ? (
                           <span className="text-emerald-400 font-semibold">✓ Non-overlapping primary standard</span>
                         ) : (
@@ -508,15 +508,15 @@ export default function ChannelOverlapChart({
 
                   <div className="flex items-center gap-4 text-xs font-mono">
                     <div>
-                      <span className="text-slate-500 text-[10px] block">PACKETS</span>
+                      <span className="text-slate-400 text-xs block">PACKETS</span>
                       <span className="font-bold text-cyan-300">{d.packetCount.toLocaleString()}</span>
                     </div>
                     <div>
-                      <span className="text-slate-500 text-[10px] block">ACCESS POINTS</span>
+                      <span className="text-slate-400 text-xs block">ACCESS POINTS</span>
                       <span className="font-bold text-amber-300">{d.apCount}</span>
                     </div>
                     <div>
-                      <span className="text-slate-500 text-[10px] block">OVERLAPS WITH</span>
+                      <span className="text-slate-400 text-xs block">OVERLAPS WITH</span>
                       <span className="font-semibold text-rose-300">
                         {overlappingList.length > 0 ? `CH ${overlappingList.join(', ')}` : 'None'}
                       </span>
@@ -536,14 +536,14 @@ export default function ChannelOverlapChart({
             <Radio className="w-4 h-4 text-cyan-400" />
             <span>2.4GHz Channel Allocations & Physical Interference Matrix</span>
           </div>
-          <span className="text-[11px] text-slate-500 font-mono">
+          <span className="text-xs text-slate-400 font-mono">
             {channelData.filter(c => c.packetCount > 0 || c.apCount > 0).length} Active Channels Observed
           </span>
         </div>
 
         <div className="overflow-x-auto max-h-[360px] overflow-y-auto scrollbar-thin scrollbar-thumb-slate-800">
           <table className="w-full text-left text-xs border-collapse">
-            <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 text-[11px] text-slate-400 font-semibold uppercase tracking-wider">
+            <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 text-xs text-slate-400 font-semibold uppercase tracking-wider">
               <tr>
                 <th className="py-2.5 px-3">Channel</th>
                 <th className="py-2.5 px-3">Center Freq</th>
@@ -575,7 +575,7 @@ export default function ChannelOverlapChart({
                     }`}
                   >
                     <td className="py-2 px-3 font-mono font-bold whitespace-nowrap">
-                      <span className={`px-2 py-0.5 rounded text-[11px] ${
+                      <span className={`px-2 py-0.5 rounded text-xs ${
                         d.isPrimary 
                           ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' 
                           : 'bg-slate-800 text-slate-300'
@@ -586,16 +586,16 @@ export default function ChannelOverlapChart({
                     <td className="py-2 px-3 font-mono text-slate-300 whitespace-nowrap">
                       {d.centerFreq} MHz
                     </td>
-                    <td className="py-2 px-3 font-mono text-slate-400 text-[11px] whitespace-nowrap">
+                    <td className="py-2 px-3 font-mono text-slate-400 text-xs whitespace-nowrap">
                       {d.startFreq} – {d.endFreq} MHz
                     </td>
                     <td className="py-2 px-3 whitespace-nowrap">
                       {d.isPrimary ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400">
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
                           <CheckCircle2 className="w-3 h-3" /> Non-Overlapping
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-amber-400 font-semibold">
+                        <span className="inline-flex items-center gap-1 text-xs text-amber-400 font-semibold">
                           <AlertTriangle className="w-3 h-3" /> Interfering
                         </span>
                       )}
@@ -604,7 +604,7 @@ export default function ChannelOverlapChart({
                       {d.apCount > 0 ? (
                         <span className="text-cyan-400">{d.apCount} AP{d.apCount > 1 ? 's' : ''}</span>
                       ) : (
-                        <span className="text-slate-600">0</span>
+                        <span className="text-slate-400">0</span>
                       )}
                     </td>
                     <td className="py-2 px-3 font-mono text-amber-300 font-semibold whitespace-nowrap">
@@ -613,13 +613,13 @@ export default function ChannelOverlapChart({
                     <td className="py-2 px-3 whitespace-nowrap font-mono text-slate-300">
                       {d.maxRssi !== null ? `${d.maxRssi} dBm` : '—'}
                     </td>
-                    <td className="py-2 px-3 text-[11px] text-slate-400 whitespace-nowrap">
+                    <td className="py-2 px-3 text-xs text-slate-400 whitespace-nowrap">
                       {overlappingList.length > 0 ? (
                         <span className="text-slate-400">
                           Clashes with CH {overlappingList.join(', ')}
                         </span>
                       ) : (
-                        <span className="text-slate-600">Isolated</span>
+                        <span className="text-slate-400">Isolated</span>
                       )}
                     </td>
                   </tr>

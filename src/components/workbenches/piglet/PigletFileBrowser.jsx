@@ -20,7 +20,8 @@ import {
 } from 'lucide-react';
 import { fmtSize, baseName, extOf, parentOf, joinPath, parseWigle } from '../../../utils/pigletToolkit';
 import { mergeWigleLogs, rowsToWigleCsv } from '../../../utils/pigletGeo';
-import PigletGeoPanel from './PigletGeoPanel';
+import { sessionStats, mergeSessions } from '../../../utils/pigletSessions';
+import { confirmAction } from '../../../utils/sessionLog';
 
 // Same behaviour as the Piglet Toolkit in olosnoks/warhog web-flasher/toolkit.js:
 // folder navigation, sortable columns, click / Ctrl / Shift selection, toolbar
@@ -32,7 +33,6 @@ const PREVIEW_MAX = 256 * 1024;
 const CSV_PREVIEW_MAX = 10 * 1024 * 1024;     // CSV logs are capped at 9 MiB on the device
 const DL_CONFIRM_BYTES = 25 * 1024 * 1024;    // ask first above this (USB is ~100s of KB/s)
 const TEXT_LINES_MAX = 20000;                 // beyond this, plain <pre> (big logs)
-const CSV_ROWS_MAX = 2000;                    // rows drawn at once; filter to narrow down
 
 function typeOf(e) {
   if (e.dir) return 'Folder';
@@ -42,7 +42,7 @@ function typeOf(e) {
 }
 
 function EntryIcon({ entry }) {
-  if (entry.dir) return <Folder className="w-4 h-4 text-amber-400 shrink-0" />;
+  if (entry.dir) return <Folder className="w-4 h-4 text-orange-400 shrink-0" />;
   const x = extOf(entry.name);
   if (x === 'csv') return <FileText className="w-4 h-4 text-emerald-400 shrink-0" />;
   if (['cfg', 'ini', 'conf'].includes(x)) return <Sliders className="w-4 h-4 text-orange-400 shrink-0" />;
@@ -72,7 +72,7 @@ function ShowText({ text }) {
   let last = 0;
   text.replace(NON_TEXT, (m, off) => {
     if (off > last) parts.push(text.slice(last, off));
-    parts.push(<b key={off} className="text-slate-600 font-normal">{'·'.repeat(m.length)}</b>);
+    parts.push(<b key={off} className="text-slate-400 font-normal">{'·'.repeat(m.length)}</b>);
     last = off + m.length;
     return m;
   });
@@ -87,28 +87,28 @@ function TextView({ text, ext }) {
     return ls;
   }, [text]);
   if (lines.length > TEXT_LINES_MAX) {
-    return <pre className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap break-all p-3">{text}</pre>;
+    return <pre className="text-xs font-mono text-slate-300 whitespace-pre-wrap break-all p-3">{text}</pre>;
   }
   const kv = ['cfg', 'ini', 'conf', 'txt'].includes(ext);
   return (
-    <div className="font-mono text-[11px] leading-5 py-2">
+    <div className="font-mono text-xs leading-5 py-2">
       {lines.map((ln, n) => {
         let body;
-        if (kv && /^\s*[#;]/.test(ln)) body = <span className="text-slate-500"><ShowText text={ln} /></span>;
+        if (kv && /^\s*[#;]/.test(ln)) body = <span className="text-slate-400"><ShowText text={ln} /></span>;
         else if (kv && /^\s*\[[^\]]+\]\s*$/.test(ln)) body = <span className="text-violet-300"><ShowText text={ln} /></span>;
         else if (kv && /^\s*[\w.\-]+\s*=/.test(ln)) {
           const i = ln.indexOf('=');
           body = (
             <>
               <span className="text-sky-300"><ShowText text={ln.slice(0, i)} /></span>
-              <span className="text-slate-500">=</span>
-              <span className="text-amber-200"><ShowText text={ln.slice(i + 1)} /></span>
+              <span className="text-slate-400">=</span>
+              <span className="text-orange-200"><ShowText text={ln.slice(i + 1)} /></span>
             </>
           );
         } else body = <span className="text-slate-200"><ShowText text={ln} /></span>;
         return (
           <div key={n} className="flex hover:bg-slate-900/60">
-            <i className="not-italic select-none text-right text-slate-600 w-12 shrink-0 pr-3">{n + 1}</i>
+            <i className="not-italic select-none text-right text-slate-400 w-12 shrink-0 pr-3">{n + 1}</i>
             <span className="whitespace-pre-wrap break-all pr-3 min-w-0">{body}</span>
           </div>
         );
@@ -117,218 +117,31 @@ function TextView({ text, ext }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-//  CSV (WiGLE log) viewer
-// ---------------------------------------------------------------------------
-function CsvCard({ val, label, warn }) {
-  return (
-    <div className={`px-3 py-2 rounded-lg border ${warn ? 'border-rose-500/40 bg-rose-500/10' : 'border-slate-800 bg-slate-950'}`}>
-      <b className={`block text-sm ${warn ? 'text-rose-300' : 'text-slate-100'}`}>{val}</b>
-      <span className="text-[10px] text-slate-500">{label}</span>
-    </div>
-  );
-}
-
-function CsvCards({ data }) {
-  const { rows, bad } = data;
-  const wifi = rows.filter((r) => r.type === 'WIFI'), ble = rows.length - wifi.length;
-  const open = wifi.filter((r) => /^\[?(open|none)?\]?$/i.test(r.auth.replace(/\[ESS\]/i, '').trim())).length;
-  const ssids = new Set(wifi.map((r) => r.ssid).filter(Boolean)).size;
-  const gps = rows.filter((r) => r.lat && r.lon).length;
-  const times = rows.map((r) => r.seen).filter((t) => /^\d{4}-/.test(t)).sort();
-  const best = rows.reduce((m, r) => (r.rssi != null && (m == null || r.rssi > m.rssi) ? r : m), null);
-  let span = null;
-  if (times.length) {
-    const t0 = times[0], t1 = times[times.length - 1];
-    span = t0.slice(0, 10) === t1.slice(0, 10)
-      ? <CsvCard val={t0.slice(11, 16) + ' → ' + t1.slice(11, 16)} label={'on ' + t0.slice(0, 10)} />
-      : <CsvCard val={t0.slice(5, 10) + ' → ' + t1.slice(5, 10)} label={'dates seen (' + t0.slice(0, 4) + ')'} />;
-  }
-  return (
-    <div className="grid grid-cols-2 @sm:grid-cols-4 @lg:grid-cols-5 gap-2">
-      <CsvCard val={rows.length.toLocaleString()} label="networks logged" />
-      <CsvCard val={wifi.length.toLocaleString()} label="Wi-Fi" />
-      <CsvCard val={ble.toLocaleString()} label="BLE" />
-      <CsvCard val={ssids.toLocaleString()} label="unique SSIDs" />
-      <CsvCard val={open.toLocaleString()} label="open Wi-Fi" />
-      <CsvCard val={rows.length ? Math.round(100 * gps / rows.length) + '%' : '—'} label="with GPS fix" />
-      {span}
-      {best && <CsvCard val={best.rssi + ' dBm'} label={'strongest: ' + (best.ssid || best.mac)} />}
-      {bad > 0 && <CsvCard val={bad.toLocaleString()} label="unreadable lines skipped" warn />}
-    </div>
-  );
-}
-
-const CSV_COLS = [
-  ['type', 'Type'], ['ssid', 'SSID / name'], ['mac', 'MAC'], ['auth', 'Security'], ['ch', 'Ch', true],
-  ['rssi', 'Signal', true], ['seen', 'First seen'], ['loc', 'Location']
-];
-
-function CsvTable({ data }) {
-  const [q, setQ] = useState('');
-  const [type, setType] = useState('');
-  const [sort, setSort] = useState('seen');
-  const [dir, setDir] = useState(-1);
-
-  const rows = useMemo(() => {
-    const ql = q.trim().toLowerCase();
-    const out = data.rows.filter((r) => (!type || r.type === type) &&
-      (!ql || (r.ssid + ' ' + r.mac + ' ' + r.auth + ' ' + (r.ch ?? '') + ' ' + r.seen).toLowerCase().includes(ql)));
-    out.sort((a, b) => {
-      let x = a[sort], y = b[sort];
-      if (sort === 'loc') { x = a.lat; y = b.lat; }
-      if (x == null || x === '') return 1;
-      if (y == null || y === '') return -1;
-      return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: 'base' })) * dir;
-    });
-    return out;
-  }, [data, q, type, sort, dir]);
-
-  const onSort = (key) => {
-    if (sort === key) setDir(-dir);
-    else { setSort(key); setDir(key === 'rssi' || key === 'seen' ? -1 : 1); }
-  };
-
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          type="search"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Filter by SSID, MAC, auth, channel…"
-          className="flex-1 min-w-[12rem] bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-xs text-slate-200 outline-none focus:border-amber-500/50"
-        />
-        <div className="flex items-center gap-1 bg-slate-950 p-0.5 border border-slate-800 rounded">
-          {[['', 'All'], ['WIFI', 'Wi-Fi'], ['BLE', 'BLE']].map(([t, l]) => (
-            <button key={l} type="button" onClick={() => setType(t)}
-              className={`px-2 py-0.5 rounded text-[11px] font-bold ${type === t ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}>
-              {l}
-            </button>
-          ))}
-        </div>
-        <span className="text-[11px] text-slate-500">
-          {rows.length === data.rows.length
-            ? rows.length.toLocaleString() + ' rows'
-            : rows.length.toLocaleString() + ' of ' + data.rows.length.toLocaleString() + ' rows'}
-        </span>
-      </div>
-      <div className="max-h-[55vh] overflow-auto border border-slate-800 rounded-lg">
-        <table className="w-full text-left text-[11px]">
-          <thead className="bg-slate-900 text-slate-400 sticky top-0">
-            <tr>
-              {CSV_COLS.map(([key, label, num]) => (
-                <th key={key} onClick={() => onSort(key)}
-                  className={`py-1.5 px-2 cursor-pointer select-none whitespace-nowrap ${num ? 'text-right' : ''}`}>
-                  {label}{sort === key ? (dir > 0 ? ' ▴' : ' ▾') : ''}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/70">
-            {rows.slice(0, CSV_ROWS_MAX).map((r, i) => {
-              const sec = r.auth.replace(/\[ESS\]/ig, '').replace(/^\[|\]$/g, '').trim();
-              const isOpen = !sec || /^open$/i.test(sec), isWep = /wep/i.test(sec);
-              const lv = r.rssi == null ? 0 : r.rssi >= -55 ? 4 : r.rssi >= -67 ? 3 : r.rssi >= -78 ? 2 : 1;
-              return (
-                <tr key={r.mac + i} className="hover:bg-slate-800/40">
-                  <td className="py-1 px-2">
-                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${r.type === 'BLE' ? 'bg-indigo-500/20 text-indigo-300' : 'bg-sky-500/20 text-sky-300'}`}>
-                      {r.type === 'BLE' ? 'BLE' : 'Wi-Fi'}
-                    </span>
-                  </td>
-                  <td className={`py-1 px-2 max-w-[14rem] truncate ${r.ssid ? 'text-slate-100 font-semibold' : 'text-slate-500 italic'}`}>
-                    {r.ssid || (r.type === 'BLE' ? '(no name)' : '(hidden)')}
-                  </td>
-                  <td className="py-1 px-2 font-mono text-slate-400">{r.mac}</td>
-                  <td className="py-1 px-2">
-                    {r.type !== 'BLE' && (
-                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${isOpen ? 'bg-emerald-500/20 text-emerald-300' : isWep ? 'bg-rose-500/20 text-rose-300' : 'bg-slate-800 text-slate-300'}`}>
-                        {isOpen ? 'Open' : sec.replace(/\]\[/g, ' ')}
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-1 px-2 text-right">{r.ch ?? ''}</td>
-                  <td className="py-1 px-2 text-right whitespace-nowrap">
-                    {r.rssi != null && (
-                      <>
-                        <span className="inline-flex items-end gap-px h-2.5 mr-1.5 align-middle">
-                          {[1, 2, 3, 4].map((n) => (
-                            <i key={n} className={`w-0.5 ${n <= lv ? 'bg-emerald-400' : 'bg-slate-700'}`} style={{ height: (n * 25) + '%' }} />
-                          ))}
-                        </span>
-                        {r.rssi} dBm
-                      </>
-                    )}
-                  </td>
-                  <td className="py-1 px-2 font-mono text-slate-400 whitespace-nowrap">{r.seen}</td>
-                  <td className="py-1 px-2 font-mono whitespace-nowrap">
-                    {r.lat && r.lon ? (
-                      <a className="text-cyan-300 hover:underline" target="_blank" rel="noopener noreferrer"
-                        href={`https://www.openstreetmap.org/?mlat=${r.lat}&mlon=${r.lon}#map=18/${r.lat}/${r.lon}`}>
-                        {r.lat.toFixed(5)}, {r.lon.toFixed(5)}
-                      </a>
-                    ) : <span className="text-slate-600">—</span>}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {rows.length > CSV_ROWS_MAX && (
-          <div className="p-2 text-center text-[11px] text-slate-500">
-            Showing the first {CSV_ROWS_MAX.toLocaleString()} rows. Use the filter to narrow it down.
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
+// Text preview. WiGLE CSV logs open in the session view instead (PigletSessionView).
 function PreviewModal({ preview, onClose }) {
-  const [mode, setMode] = useState(preview.csv ? 'table' : 'text');
   useEffect(() => {
     const onKey = (ev) => { if (ev.key === 'Escape') onClose(); };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
-  const table = mode === 'table' && preview.csv;
   return (
     <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3" role="dialog" aria-modal="true"
       onClick={(ev) => { if (ev.target === ev.currentTarget) onClose(); }}>
-      <div className={`bg-[#12151c] border border-slate-700 rounded-xl shadow-2xl w-full ${table ? 'max-w-6xl' : 'max-w-3xl'} max-h-[90vh] flex flex-col`}>
+      <div className="bg-cyber-card border border-slate-700 rounded-xl shadow-2xl w-full max-w-3xl max-h-full flex flex-col">
         <div className="flex items-center gap-2 px-4 py-2.5 border-b border-slate-800">
           <b className="text-xs text-slate-100 font-mono truncate flex-1">{preview.path}  ({fmtSize(preview.bytes.length)})</b>
-          {preview.csv && (
-            <div className="flex items-center gap-1 bg-slate-950 p-0.5 border border-slate-800 rounded">
-              {[['table', 'Networks'], ['text', 'Text']].map(([m, l]) => (
-                <button key={m} type="button" onClick={() => setMode(m)}
-                  className={`px-2 py-0.5 rounded text-[11px] font-bold ${mode === m ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}>
-                  {l}
-                </button>
-              ))}
-            </div>
-          )}
           <button type="button" onClick={() => saveBytes(preview.name, preview.bytes)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200">
+            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200">
             <Download className="w-3 h-3" /> Download
           </button>
-          <button type="button" onClick={onClose} title="Close (Esc)" className="p-1 rounded hover:bg-slate-800 text-slate-400">
+          <button type="button" onClick={onClose} title="Close (Esc)" aria-label="Close" className="p-1 rounded hover:bg-slate-800 text-slate-300">
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="overflow-auto p-3 space-y-3">
-          {table ? (
-            <>
-              <CsvCards data={preview.csv} />
-              <PigletGeoPanel rows={preview.csv.rows} name={preview.name} />
-              <CsvTable data={preview.csv} />
-            </>
-          ) : (
-            <div className="bg-slate-950 border border-slate-800 rounded-lg">
-              <TextView text={preview.text} ext={extOf(preview.name)} />
-            </div>
-          )}
+        <div className="overflow-auto p-3">
+          <div className="bg-slate-950 border border-slate-800 rounded-lg">
+            <TextView text={preview.text} ext={extOf(preview.name)} />
+          </div>
         </div>
       </div>
     </div>
@@ -338,7 +151,7 @@ function PreviewModal({ preview, onClose }) {
 // ---------------------------------------------------------------------------
 //  File browser
 // ---------------------------------------------------------------------------
-export default function PigletFileBrowser({ client, connected, busy, setBusy, setStatus, log, onCsvRows }) {
+export default function PigletFileBrowser({ client, connected, busy, setBusy, setStatus, log, onOpenLog, readOnlyReason = '' }) {
   const [cwd, setCwd] = useState('/');
   const [entries, setEntries] = useState([]);       // [{ path, name, dir, size }]
   const [loadState, setLoadState] = useState({ loading: false, error: '' });
@@ -348,6 +161,7 @@ export default function PigletFileBrowser({ client, connected, busy, setBusy, se
   const [anchor, setAnchor] = useState(-1);
   const [dragOver, setDragOver] = useState(false);
   const [preview, setPreview] = useState(null);
+  const [notice, setNotice] = useState('');
   const busyRef = useRef(busy);
   busyRef.current = busy;
   const listRef = useRef(null);
@@ -500,7 +314,7 @@ export default function PigletFileBrowser({ client, connected, busy, setBusy, se
       const { files, dirs } = await collectTree(items);
       const total = files.reduce((t, f) => t + f.size, 0);
       if (total > DL_CONFIRM_BYTES &&
-          !window.confirm('Download ' + files.length + ' files (' + fmtSize(total) + ')?\nOver USB this can take a while.')) {
+          !confirmAction('Download ' + files.length + ' files (' + fmtSize(total) + ')?\nOver USB this can take a while.', 'Warhog')) {
         setStatus('download cancelled');
         return;
       }
@@ -517,38 +331,43 @@ export default function PigletFileBrowser({ client, connected, busy, setBusy, se
 
   const previewItem = async (it) => {
     setBusy(true);
+    setNotice('');
     try {
       const bytes = await fetchFile(it);
       const text = new TextDecoder().decode(bytes);
       const csv = extOf(it.name) === 'csv' ? parseWigle(text) : null;
-      setPreview({ path: it.path, name: it.name, bytes, text, csv });
-      if (csv && onCsvRows) onCsvRows(csv.rows, it.name);
+      if (csv && onOpenLog) {
+        onOpenLog({ name: it.name, source: 'SD card', rows: csv.rows, bad: csv.bad, text,
+          preHeader: text.startsWith('WigleWifi') ? text.split(/\r?\n/)[0] : '' });
+      } else {
+        setPreview({ path: it.path, name: it.name, bytes, text });
+      }
       setStatus('previewing ' + it.name);
     } catch (e) { log('GET failed: ' + e.message); setStatus('preview failed: ' + e.message); }
     finally { setBusy(false); }
   };
 
   // Merge the selected WiGLE CSV logs into one row per MAC (best-RSSI position,
-  // earliest FirstSeen) and open the result in the viewer; Download saves it.
+  // earliest FirstSeen) and open the result in the session view.
   const mergeSelected = async () => {
     const files = view.filter((e) => selected.has(e.path) && !e.dir && extOf(e.name) === 'csv');
     if (files.length < 2 || busyRef.current) return;
     setBusy(true);
+    setNotice('');
     try {
-      const logs = []; let preHeader = '', skipped = 0;
+      const logs = []; let skipped = 0;
       for (const it of files) {
         const text = new TextDecoder().decode(await fetchFile(it));
         const parsed = parseWigle(text);
         if (!parsed) { skipped++; continue; }
-        if (!preHeader && text.startsWith('WigleWifi')) preHeader = text.split(/\r?\n/)[0];
-        logs.push(parsed);
+        logs.push({ rows: parsed.rows, bad: parsed.bad, stats: sessionStats(parsed.rows),
+          preHeader: text.startsWith('WigleWifi') ? text.split(/\r?\n/)[0] : '' });
       }
       if (logs.length < 2) throw new Error('fewer than two of the selected files are readable WiGLE logs');
-      const rows = mergeWigleLogs(logs);
-      const text = rowsToWigleCsv(rows, { preHeader });
-      const bytes = new TextEncoder().encode(text);
-      setPreview({ path: 'merged ' + logs.length + ' logs', name: 'merged.csv', bytes, text, csv: { rows, bad: logs.reduce((t, l) => t + l.bad, 0), dev: '' } });
-      setStatus('merged ' + logs.length + ' logs into ' + rows.length + ' networks' + (skipped ? ' (' + skipped + ' unreadable file(s) skipped)' : ''));
+      const merged = mergeSessions(logs);
+      onOpenLog?.({ name: 'merged.csv', source: 'merged ' + logs.length + ' logs', ...merged,
+        text: rowsToWigleCsv(mergeWigleLogs(logs), { preHeader: merged.preHeader }) });
+      setStatus('merged ' + logs.length + ' logs into ' + merged.rows.length + ' networks' + (skipped ? ' (' + skipped + ' unreadable file(s) skipped)' : ''));
     } catch (e) { log('Merge failed: ' + e.message); setStatus('merge failed: ' + e.message); }
     finally { setBusy(false); busyRef.current = false; }
   };
@@ -566,17 +385,18 @@ export default function PigletFileBrowser({ client, connected, busy, setBusy, se
   // the Piglet is writing is refused by the firmware ("busy") and kept.
   const deleteSelected = async () => {
     const items = view.filter((e) => selected.has(e.path));
-    if (!items.length || busyRef.current) return;
+    if (!items.length || busyRef.current || readOnlyReason) return;
     setBusy(true);
+    setNotice('');
     let tree;
     try { tree = await collectTree(items); }
-    catch (e) { setBusy(false); window.alert('Could not list the selection: ' + e.message); return; }
+    catch (e) { setBusy(false); setNotice('Could not list the selection: ' + e.message); return; }
     const { files, dirs } = tree;
     const bytes = files.reduce((t, f) => t + f.size, 0);
     const what = !dirs.length
       ? (files.length === 1 ? files[0].path : files.length + ' files')
       : dirs.length + ' folder' + (dirs.length === 1 ? '' : 's') + ' and ' + files.length + ' file' + (files.length === 1 ? '' : 's') + ' (' + fmtSize(bytes) + ')';
-    if (!window.confirm('Permanently delete ' + what + ' from the SD card?\nThis cannot be undone.')) {
+    if (!confirmAction('Permanently delete ' + what + ' from the SD card?\nThis cannot be undone.', 'Warhog')) {
       setBusy(false); setStatus('delete cancelled'); return;
     }
     let failed = 0, inUse = 0, n = 0;
@@ -600,15 +420,15 @@ export default function PigletFileBrowser({ client, connected, busy, setBusy, se
     if (failed) notes.push(failed + ' item(s) could not be deleted — see the log.' +
       (dirs.length ? ' Deleting folders needs the latest Piglet firmware.' : ''));
     setStatus(notes.length ? 'delete finished with notes' : 'deleted ' + what);
-    if (notes.length) window.alert(notes.join('\n'));
+    if (notes.length) setNotice(notes.join(' '));
     refresh(cwd);
   };
 
   const uploadFiles = async (fileList) => {
     const list = Array.from(fileList || []);
-    if (!list.length || busyRef.current) return;
+    if (!list.length || busyRef.current || readOnlyReason) return;
     const clash = list.filter((f) => entries.some((e) => !e.dir && e.name === f.name)).map((f) => f.name);
-    if (clash.length && !window.confirm('Replace existing file' + (clash.length > 1 ? 's' : '') + ' in ' + cwd + '?\n' + clash.join('\n'))) return;
+    if (clash.length && !confirmAction('Replace existing file' + (clash.length > 1 ? 's' : '') + ' in ' + cwd + '?\n' + clash.join('\n'), 'Warhog')) return;
     setBusy(true);
     try {
       for (const file of list) {
@@ -619,7 +439,7 @@ export default function PigletFileBrowser({ client, connected, busy, setBusy, se
         log('Uploaded ' + path);
       }
       setStatus('uploaded ' + list.length + ' file' + (list.length === 1 ? '' : 's') + ' to ' + cwd);
-    } catch (e) { log('PUT failed: ' + e.message); window.alert('Upload failed: ' + e.message); }
+    } catch (e) { log('PUT failed: ' + e.message); setNotice('Upload failed: ' + e.message); }
     finally { setBusy(false); busyRef.current = false; }
     refresh(cwd);
   };
@@ -661,49 +481,36 @@ export default function PigletFileBrowser({ client, connected, busy, setBusy, se
   const tb = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-bold transition disabled:opacity-40 disabled:cursor-not-allowed';
 
   return (
-    <div className="bg-[#0d1016] border border-slate-700 rounded-xl overflow-hidden shadow-xl">
-      {/* Title bar */}
-      <div className="flex items-center gap-2 px-3 py-2 bg-slate-900 border-b border-slate-800">
-        <span className="flex gap-1.5" aria-hidden="true">
-          <i className="w-2.5 h-2.5 rounded-full bg-rose-500/80" />
-          <i className="w-2.5 h-2.5 rounded-full bg-amber-500/80" />
-          <i className="w-2.5 h-2.5 rounded-full bg-emerald-500/80" />
-        </span>
-        <span className="flex items-center gap-1.5 text-xs font-bold text-slate-200 mx-auto">
-          {segs.length ? <Folder className="w-3.5 h-3.5 text-amber-400" /> : <HardDrive className="w-3.5 h-3.5 text-slate-400" />}
-          {segs.length ? segs[segs.length - 1] : 'SD card'}
-        </span>
-      </div>
-
+    <div className="bg-cyber-card border border-slate-800 rounded-lg overflow-hidden min-w-0">
       {/* Toolbar + address bar */}
-      <div className="flex flex-wrap items-center gap-1.5 px-2 py-2 border-b border-slate-800 bg-[#12151c]">
-        <button type="button" className={`${tb} bg-slate-800 hover:bg-slate-700 text-slate-200`} title="Up one folder (Backspace)"
+      <div className="flex flex-wrap items-center gap-1.5 px-2 py-2 border-b border-slate-800 bg-cyber-card">
+        <button type="button" className={`${tb} bg-slate-800 hover:bg-slate-700 text-slate-200`} title="Up one folder (Backspace)" aria-label="Up one folder"
           disabled={busy || cwd === '/'} onClick={() => navigate(parentOf(cwd))}>
           <ArrowUp className="w-3.5 h-3.5" />
         </button>
-        <button type="button" className={`${tb} bg-slate-800 hover:bg-slate-700 text-slate-200`} title="Refresh"
+        <button type="button" className={`${tb} bg-slate-800 hover:bg-slate-700 text-slate-200`} title="Refresh" aria-label="Refresh"
           disabled={busy} onClick={() => refresh(cwd)}>
           <RefreshCw className={`w-3.5 h-3.5 ${loadState.loading ? 'animate-spin' : ''}`} />
         </button>
         <nav className="flex-1 min-w-[10rem] flex items-center gap-1 px-2 py-1 rounded-md bg-slate-950 border border-slate-800 text-xs font-mono overflow-x-auto" aria-label="Current folder">
-          <HardDrive className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+          <HardDrive className="w-3.5 h-3.5 text-slate-400 shrink-0" />
           {segs.length === 0 ? <span className="text-slate-100">SD</span> : (
-            <button type="button" className="text-amber-300 hover:underline" onClick={() => navigate('/')}>SD</button>
+            <button type="button" className="text-orange-300 hover:underline" onClick={() => navigate('/')}>SD</button>
           )}
           {segs.map((s, i) => (
             <React.Fragment key={i}>
-              <ChevronRight className="w-3 h-3 text-slate-600 shrink-0" />
+              <ChevronRight className="w-3 h-3 text-slate-400 shrink-0" />
               {i === segs.length - 1 ? <span className="text-slate-100">{s}</span> : (
-                <button type="button" className="text-amber-300 hover:underline" onClick={() => navigate('/' + segs.slice(0, i + 1).join('/'))}>{s}</button>
+                <button type="button" className="text-orange-300 hover:underline" onClick={() => navigate('/' + segs.slice(0, i + 1).join('/'))}>{s}</button>
               )}
             </React.Fragment>
           ))}
         </nav>
-        <button type="button" className={`${tb} bg-slate-800 hover:bg-slate-700 text-slate-200`} title="Upload into this folder (or drop files on the list)"
-          disabled={busy} onClick={() => uploadRef.current && uploadRef.current.click()}>
+        <button type="button" className={`${tb} bg-slate-800 hover:bg-slate-700 text-slate-200`} title={readOnlyReason || 'Upload into this folder (or drop files on the list)'}
+          disabled={busy || !!readOnlyReason} onClick={() => uploadRef.current && uploadRef.current.click()}>
           <Upload className="w-3.5 h-3.5" /><span>Upload</span>
         </button>
-        <button type="button" className={`${tb} bg-amber-500 hover:bg-amber-400 text-slate-950`}
+        <button type="button" className={`${tb} ${selItems.length ? 'bg-orange-400 hover:bg-orange-300 text-slate-950' : 'bg-slate-800 text-slate-200'}`}
           title={selItems.some((e) => e.dir) ? 'Download into a folder you choose' : 'Download selected'}
           disabled={busy || !selItems.length} onClick={downloadSelection}>
           <Download className="w-3.5 h-3.5" /><span>Download</span>
@@ -712,13 +519,16 @@ export default function PigletFileBrowser({ client, connected, busy, setBusy, se
           disabled={busy || selFiles.filter((e) => extOf(e.name) === 'csv').length < 2} onClick={mergeSelected}>
           <span>Merge selected logs</span>
         </button>
-        <button type="button" className={`${tb} bg-rose-600/80 hover:bg-rose-600 text-white`} title="Delete selected (Del)"
-          disabled={busy || !selItems.length} onClick={deleteSelected}>
+        <button type="button" className={`${tb} bg-rose-600/80 hover:bg-rose-600 text-white`} title={readOnlyReason || 'Delete selected (Del)'} aria-label="Delete selected"
+          disabled={busy || !selItems.length || !!readOnlyReason} onClick={deleteSelected}>
           <Trash2 className="w-3.5 h-3.5" />
         </button>
         <input ref={uploadRef} type="file" multiple className="hidden"
           onChange={(e) => { uploadFiles(e.target.files); e.target.value = ''; }} />
       </div>
+
+      {notice && <p role="alert" className="px-3 py-1.5 border-b border-rose-500/40 bg-rose-500/10 text-xs text-rose-200">{notice}</p>}
+      {readOnlyReason && <p className="px-3 py-1 border-b border-slate-800 text-xs text-amber-200">Upload and Delete are off: {readOnlyReason.replace(/^Off in sample mode: /, '')}</p>}
 
       {/* File list */}
       <div
@@ -730,27 +540,27 @@ export default function PigletFileBrowser({ client, connected, busy, setBusy, se
         onDragOver={(ev) => { if (!connected || busy) return; ev.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={(ev) => { ev.preventDefault(); setDragOver(false); if (connected && !busy) uploadFiles(ev.dataTransfer.files); }}
-        className={`min-h-[18rem] max-h-[28rem] overflow-y-auto outline-none select-none text-xs ${dragOver ? 'ring-2 ring-inset ring-amber-500 bg-amber-500/5' : ''}`}
+        className={`min-h-[14rem] max-h-[20rem] overflow-y-auto outline-none select-none text-xs ${dragOver ? 'ring-2 ring-inset ring-orange-500 bg-orange-500/5' : ''}`}
       >
-        <div className="grid grid-cols-[1fr_6rem_7rem] gap-2 px-3 py-1.5 sticky top-0 bg-slate-900 border-b border-slate-800 text-[10px] uppercase font-bold text-slate-400">
+        <div className="grid grid-cols-[minmax(0,1fr)_4rem_4.5rem] gap-2 px-3 py-1.5 sticky top-0 bg-slate-900 border-b border-slate-800 text-xs uppercase font-bold text-slate-400">
           <span className="cursor-pointer" onClick={() => onSort('name')}>Name{arrow('name')}</span>
           <span className="cursor-pointer text-right" onClick={() => onSort('size')}>Size{arrow('size')}</span>
           <span className="cursor-pointer" onClick={() => onSort('type')}>Type{arrow('type')}</span>
         </div>
         {cwd !== '/' && !loadState.loading && (
-          <div className="grid grid-cols-[1fr_6rem_7rem] gap-2 px-3 py-1.5 hover:bg-slate-800/50 cursor-default"
+          <div className="grid grid-cols-[minmax(0,1fr)_4rem_4.5rem] gap-2 px-3 py-1.5 hover:bg-slate-800/50 cursor-default"
             onDoubleClick={() => navigate(parentOf(cwd))}>
-            <span className="flex items-center gap-2"><FolderUp className="w-4 h-4 text-amber-400" /><b className="font-semibold text-slate-200">..</b></span>
+            <span className="flex items-center gap-2"><FolderUp className="w-4 h-4 text-orange-400" /><b className="font-semibold text-slate-200">..</b></span>
             <span />
-            <span className="text-slate-500">Parent folder</span>
+            <span className="text-slate-400">Up</span>
           </div>
         )}
         {loadState.loading ? (
-          <div className="py-12 text-center text-slate-500">Loading {cwd}…</div>
+          <div className="py-12 text-center text-slate-400">Loading {cwd}…</div>
         ) : loadState.error ? (
           <div className="py-12 text-center text-rose-400">{loadState.error}</div>
         ) : !view.length ? (
-          <div className="py-12 text-center text-slate-500">This folder is empty. Drop files here to upload.</div>
+          <div className="py-12 text-center text-slate-400">This folder is empty. Drop files here to upload.</div>
         ) : view.map((it, idx) => (
           <div
             key={it.path}
@@ -758,19 +568,19 @@ export default function PigletFileBrowser({ client, connected, busy, setBusy, se
             title={it.path}
             onClick={(ev) => onRowClick(ev, idx)}
             onDoubleClick={() => openItem(it)}
-            className={`grid grid-cols-[1fr_6rem_7rem] gap-2 px-3 py-1.5 cursor-default ${selected.has(it.path) ? 'bg-amber-500/20 text-amber-100' : 'hover:bg-slate-800/50 text-slate-200'}`}
+            className={`grid grid-cols-[minmax(0,1fr)_4rem_4.5rem] gap-2 px-3 py-1.5 cursor-default ${selected.has(it.path) ? 'bg-orange-500/20 text-orange-100' : 'hover:bg-slate-800/50 text-slate-200'}`}
           >
             <span className="flex items-center gap-2 min-w-0"><EntryIcon entry={it} /><b className="font-semibold truncate">{it.name}</b></span>
             <span className="text-right font-mono text-slate-400">{it.dir ? '—' : fmtSize(it.size)}</span>
-            <span className="text-slate-500 truncate">{typeOf(it)}</span>
+            <span className="text-slate-400 truncate">{typeOf(it)}</span>
           </div>
         ))}
       </div>
 
       {/* Status bar */}
-      <div className="px-3 py-1.5 border-t border-slate-800 bg-slate-900 text-[11px] text-slate-400 flex justify-between gap-2">
+      <div className="px-3 py-1.5 border-t border-slate-800 bg-slate-900 text-xs text-slate-400 flex flex-wrap justify-between gap-x-2">
         <span>{statusLine}</span>
-        <span className="hidden @sm:inline text-slate-600">Double-click to open · Ctrl/Shift to multi-select · Del to delete</span>
+        <span className="text-slate-400">Double-click to open · Ctrl/Shift to multi-select · Del to delete</span>
       </div>
 
       {preview && <PreviewModal preview={preview} onClose={() => { setPreview(null); listRef.current && listRef.current.focus(); }} />}

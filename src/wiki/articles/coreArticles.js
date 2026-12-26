@@ -401,95 +401,115 @@ High-speed serial streams (>230,400 baud) can overflow microcontroller internal 
     id: 'flasher',
     toolId: 'flasher',
     category: 'core',
-    title: 'Firmware Flasher — ESP32 & ESP8266 Memory Partition Studio',
-    summary: 'ESP ROM bootloader flashing from the browser: the cloud firmware catalog, multi-slot offset flashing, MD5 verification, partition table layout, and manual boot-mode recovery.',
+    title: 'Firmware Flasher: ESP32 and ESP8266 Flash Download Tool',
+    summary: 'Flash ESP chips from the browser: an image table with offsets, MD5 and verify results, a flash map with overlap checks, flash options, a cloud firmware catalog and step-by-step how-tos.',
     tags: ['Flasher', 'ESP32', 'ROM Bootloader', 'Partitions', 'esptool', 'Flash Memory', 'Firmware'],
-    readTime: '26 min read',
+    readTime: '14 min read',
     content: `
-# Firmware Flasher — Memory Partition Studio
+# Firmware Flasher
 
-The **Firmware Flasher** is an in-browser flashing engine for ESP chips. It speaks the Espressif ROM bootloader protocol (SLIP framing over WebSerial) directly, so you can write bootloaders, partition tables, applications and filesystem images to ESP32-family and ESP8266 flash without installing Python, pip, or esptool.py.
+The **Firmware Flasher** writes firmware into ESP8266 and ESP32-family flash. It stands in for Espressif's Flash Download Tool and the \`esptool.py write_flash\` command: one table of images and offsets, a map of where they land, flash options, a START button and a console. It speaks the ROM bootloader protocol over Web Serial itself, so there is nothing to install.
 
----
+## What you need
 
-### 1. What Is This Tool & Why Do You Need It?
+- A desktop Chromium browser (Chrome or Edge) for Web Serial.
+- An ESP board on a USB cable that carries data. Boards with a USB-UART bridge (CP210x, CH340, FTDI) may need its driver; native USB boards usually do not.
+- Firmware as \`.bin\`, Intel HEX (\`.hex\`) or UF2 (\`.uf2\`), and the offset each file belongs at.
 
-Microcontrollers execute code stored in non-volatile **SPI Flash Memory**. To update the program, the microcontroller's CPU must be halted and placed into a specialized hardware bootloader mode where it listens for write commands over its primary serial port.
+No board? Everything except reading and flashing works without one.
 
-Historically, this required:
-1. Installing Python.
-2. Installing Espressif command-line tools (\`esptool.py\`).
-3. Manually calculating hexadecimal byte offsets (\`0x1000\`, \`0x8000\`, \`0x10000\`).
-4. Typing complex terminal commands with exact COM port numbers.
+## The screen
 
-The **Firmware Flasher** handles this in your browser. It resets the chip into the ROM bootloader over DTR/RTS, syncs, identifies the silicon, writes each image at the offset you give it, and verifies each image with the chip's own MD5 (except on ESP8266, whose ROM cannot report one). You can load firmware from the built-in cloud catalog or flash your own multi-binary layout.
+| Part | What it does |
+| :--- | :--- |
+| Toolbar | **Download** and **Cloud catalog** views, layout preset, **Add files**, **Row** (up to 8), **Merge .bin**, **Load sample** |
+| Chip header | Chip, flash size, port, baud, **Read chip** and the state box: IDLE, SYNC, ERASE, DOWNLOAD, FINISH, STOPPED, FAIL (SENT for a raw stream) |
+| Image table | Enable box, file, image header, offset, size, end address, MD5 of the file and the progress or verify result of each image |
+| Flash map | One lane per image on a shared address scale, shared sectors in red, and the partitions if one of the files is a partition table |
+| Flash options | SPI mode, SPI speed, flash size, erase all, protocol, baud, compress, block size, reset timing |
+| Console | The messages of this tool (they also go to the Terminal log) |
+| Bottom bar | **START**, **Stop**, total progress, speed and ETA, or the reason START is off |
 
----
+![First open: preset rows, no files, START off](/wiki/shots/flasher-empty.png)
 
-### 2. Supported Silicon Families
+## How to flash your own files
 
-The chip is identified from the ROM's chip-detect register after sync. Recognised by name: **ESP8266, ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C2, ESP32-C6, ESP32-H2**. A chip whose ID is not in that list is reported as "ESP32-family (magic 0x...)" and flashing is still attempted (this is what happens with the ESP32-C5, which is not identified by name). Bootloader offsets come from the built-in layout presets:
+1. Pick the layout preset for your chip. It fills in the usual offsets: classic ESP32 has its bootloader at \`0x1000\`; S3, C3, C2 and C6 at \`0x0\`. The ESP32-S2 (\`0x1000\`), C5 and P4 (\`0x2000\`) have no preset: type the offsets.
 
-| Silicon Family | Preset | Bootloader Offset | Partition Table | App Offset |
-| :--- | :--- | :--- | :--- | :--- |
-| **ESP32 (classic)** | ESP32 (Classic) | \`0x1000\` | \`0x8000\` | \`0x10000\` |
-| **ESP32-S3 / C3 / C2 / C6** | ESP32-S3 / C3 / C2 / C6 | \`0x0000\` | \`0x8000\` | \`0x10000\` |
-| **ESP8266** | ESP8266 / NodeMCU | n/a (all-in-one image) | n/a | \`0x00000\` |
+![The ESP32-S3 / C3 preset](/wiki/shots/flasher-preset.png)
 
-The ESP32-S2 uses \`0x1000\` like the classic ESP32 but has no preset of its own; type the offsets yourself. Offsets for other chips (C5, H2, ...) follow your firmware's own documentation; merged images ("\`.merged.bin\`") are normally written at \`0x0\`.
+2. Press **Add files** and pick the bootloader, partition table and app together, or drop them on the table. Files are placed by name; you can also press **Choose file** on a row. Intel HEX and UF2 files that carry a start address set the offset.
 
-**Speed:** the flasher uses the ROM bootloader directly (no RAM stub). After sync it negotiates the **BAUD** dropdown rate (115200, 230400, 460800 or 921600) with CHANGE_BAUDRATE, reopens the port at that rate and re-syncs. If the chip stops answering at the faster rate, the tool logs the failure, drops back to 115200, resets the chip into the ROM again and carries on. The ESP8266 and USB-Serial/JTAG ports always stay at 115200. After flashing, the port is returned to the rate the Terminal was using. With **COMPRESS** ticked (default) ESP32-family images are sent as a zlib stream, which cuts transfer time for compressible images; the ESP8266 ROM always writes uncompressed. Reading flash back is not offered in this tab (it needs the stub); the **ESP Flash Dump** tool covers backups.
+![Three files loaded, with the flash map and partitions](/wiki/shots/flasher-files.png)
 
----
+3. Read the messages under the table. A red row blocks START: a bad offset, an offset that is not 4-byte aligned, two images sharing a 4 KB sector, an image past the end of the flash, or an app larger than its partition. Amber rows are warnings.
 
-### 3. Understanding Flash Memory Architecture & Partitions
+![A mistyped offset names the bad character](/wiki/shots/flasher-offset.png)
 
-When flashing an ESP32, you are not writing to a single monolithic hard drive. The SPI flash chip (typically 4MB, 8MB, or 16MB) is divided into strict memory sectors:
+4. Set **Flash options** only if you need them. **Keep** leaves your bootloader header as built. A chosen mode, speed or size is written into the header of the image at the chip's bootloader offset (and its SHA-256 is recomputed), as \`esptool\` does. **Erase all flash first** asks for confirmation.
 
-\`\`\`text
-FLASH MEMORY MAP (Standard 4MB ESP32)
-0x00000000 +-----------------------------------+
-           | ROM Bootloader Vector (S3/C3/C6)  |
-0x00001000 +-----------------------------------+
-           | First-Stage Bootloader (Classic)  | Loads the partition table and the app
-0x00008000 +-----------------------------------+
-           | Partition Table (partition.bin)   | Binary index table listing all flash zones below
-0x00009000 +-----------------------------------+
-           | NVS (Non-Volatile Storage)        | Stores Wi-Fi SSIDs, passwords, calibration data
-0x0000E000 +-----------------------------------+
-           | Boot App0 (otadata)               | Selects whether factory or OTA update partition boots
-0x00010000 +-----------------------------------+
-           | Factory Application (firmware.bin)| YOUR COMPILED C++ / ARDUINO CODE LIVES HERE
-0x00200000 +-----------------------------------+
-           | SPIFFS / LittleFS Filesystem      | Web files (HTML/CSS/JS), captive portals, wordlists
-0x003FFFFF +-----------------------------------+ (End of 4MB Flash)
-\`\`\`
+![Flash options and console](/wiki/shots/flasher-options.png)
 
-<details>
-<summary>Deep-Dive: The ESP-IDF SLIP Framing & Flash Command Protocol</summary>
+5. Press **CONNECT** in the top bar, then **Read chip** to check the chip and flash size before writing. The header fills in and the board is reset back into its application.
 
-All communication with the ESP ROM bootloader uses **SLIP (Serial Line Internet Protocol)** framing:
-- **Delimiter**: Packets begin and end with \`0xC0\`.
-- **Escaping**: If \`0xC0\` occurs in data, it is escaped as \`0xDB 0xDC\`. If \`0xDB\` occurs, it is escaped as \`0xDB 0xDD\`.
+6. Press **START**. The tool resets into the bootloader, syncs, detects the chip and flash, raises the baud rate, checks every image against the flash size, writes them in order and asks the chip for the MD5 of each. Each row ends with **MD5 OK** and the state box reads **FINISH**. If an image was built for another chip you are asked before anything is written. **Stop** cancels between blocks; the chip then holds a partial image, so flash again.
 
-#### ROM Bootloader Commands used by the tool:
-| Opcode (Hex) | Command Name | Description |
-| :--- | :--- | :--- |
-| **\`0x08\`** | **SYNC** | Sends \`0x07 0x07 0x12 0x20\` followed by 32 \`0x55\` bytes; retried up to 8 times |
-| **\`0x0A\`** | **READ_REG** | Reads the chip-detect register (\`0x40001000\`) to identify the silicon |
-| **\`0x0D\`** | **SPI_ATTACH** | Attaches the SPI flash (ESP32 family) |
-| **\`0x0B\`** | **SPI_SET_PARAMS** | Tells the ROM the flash geometry (the size detected from the JEDEC id, or 16 MB if it could not be read) |
-| **\`0x02\`** | **FLASH_BEGIN** | Erases the target range and announces block count / size |
-| **\`0x03\`** | **FLASH_DATA** | Streams 1,024-byte blocks, each with a sequence number and checksum |
-| **\`0x0F\`** | **CHANGE_BAUDRATE** | Switches the chip to the selected baud rate; the port is reopened and re-synced |
-| **\`0x10\` / \`0x11\` / \`0x12\`** | **FLASH_DEFL_BEGIN / DATA / END** | Compressed (zlib) writes on the ESP32 family; skipped for incompressible images and on ESP8266 |
-| **\`0x13\`** | **SPI_FLASH_MD5** | Asks the chip for the MD5 of the written range (not available on ESP8266) |
+(Steps 5 and 6 need a board, so they have no screenshot.)
 
-FLASH_END is not used on the plain path: the tool resets the chip into the app with DTR/RTS after flashing. Before the first erase, the JEDEC id (SPI command 0x9F, read through the SPI host registers) gives the flash size; an image that would end past the detected flash is refused with "Nothing was erased". If the size cannot be read, the check is skipped and the log says so.
+## How to try it without a board
 
-#### No RAM stub
-The Espressif \`esptool\` normally uploads a small "stub" flasher into RAM for higher speed, compression and flash reading. This tool does **not** load a stub; it relies on the ROM's own baud switch and compressed-write commands instead.
-</details>
+1. Press **Load sample**. A sample ESP32-S3 with 4 MB of flash and small filler images appear, the lamp reads **SAMPLE**, and reading and flashing are off.
+
+![Sample mode](/wiki/shots/flasher-sample.png)
+
+2. Tick **Storage (misplaced)**. It starts inside the app image, so both rows turn red and the shared sectors are marked on the map.
+
+![An overlap, in the table and on the map](/wiki/shots/flasher-overlap.png)
+
+3. Press **Whole flash** to see the images against the full flash size, then **Exit sample** to get your own rows back.
+
+![The same images on the whole 4 MB](/wiki/shots/flasher-whole.png)
+
+## How to load firmware from the cloud catalog
+
+1. Open **Cloud catalog**. Search, or filter by target and type. The Piglet Wardriver Suite is pinned on top with its own board, build and fork selectors.
+
+![The firmware library](/wiki/shots/flasher-catalog.png)
+
+2. Press **Inspect** (the info button on a table row) to read the notes, features and addresses of a build.
+
+![Details of a build](/wiki/shots/flasher-inspect.png)
+
+3. Press **Load** (or **Load Preset** / **Load into flasher**). The files are downloaded in the browser, GitHub release files through a CORS proxy, and replace the rows of the Download view. Then flash as above.
+
+## How to merge images into one file
+
+1. Load the images and make sure nothing is red.
+2. Press **Merge .bin**. One file is saved with every ticked image at its offset and \`0xFF\` in between, to be written at \`0x0\`. The limit is 32 MB, and header options are not applied to it.
+
+![The merged file is saved](/wiki/shots/flasher-merge.png)
+
+## Limits
+
+- ROM bootloader only, no RAM stub: reading flash back is not offered here (use **ESP Flash Dump**).
+- **Erase all** works by announcing an erase of the whole flash to the ROM; it needs a detected or chosen flash size and is not available on the ESP8266. It has been tested against a simulated ROM, not on every chip.
+- The ESP8266 and USB-Serial/JTAG ports stay at 115200 baud. The ESP8266 ROM cannot report an MD5, so its images read **Not verified**, and it always writes uncompressed.
+- ESP32-C5 and P4 are not identified by name; they are flashed as "ESP32-family".
+- **Raw UART stream** sends the bytes with no protocol, erase or verify. It can only report what was sent.
+- The built-in Proxmark flash manifests are disabled: they have no published SHA-256 hashes.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| :--- | :--- |
+| "The chip did not answer SYNC" | Hold **BOOT** (IO0), tap **RESET**, keep BOOT held and press **START**. Try a longer reset pulse, another cable or port. |
+| Falls back to 115200 | The adapter or cable cannot do the faster rate. Leave **BAUD** at 115200. |
+| "verify failed" | Flash again at 115200; if it repeats, the flash chip or power supply is suspect. |
+| Board bootloops with "flash read err" | Set **SPI mode** to DIO and **Flash size** to Detect, or use an image built for the board. |
+| "past the detected flash" | The layout is for a bigger board. Use a smaller partition scheme. |
+| "Port is busy" or cannot open | Close other serial programs; on Linux add yourself to the \`dialout\` group. |
+
+## Partition tables
 
 <details>
 <summary>Deep-Dive: Partition Table CSV Syntax & 32-Byte Binary Layout</summary>
@@ -517,55 +537,7 @@ coredump, data, coredump,0x3F0000,0x10000,
 
 </details>
 
-<details>
-<summary>Flash mode, frequency and size (QIO, DIO, ...)</summary>
-
-The flasher has **no** flash-mode, flash-frequency or flash-size options, and it does not patch the image header: bytes are written exactly as found in your file. The SPI mode (QIO / QOUT / DIO / DOUT), frequency and size are stored in the second-stage bootloader's header at build time. If a board bootloops with \`flash read err, 1000\` after flashing, rebuild with the correct flash mode for that board (DIO is the safest default) or use an image built for it.
-
-</details>
-
----
-
-### 4. Step-by-Step Flashing Procedure
-
-The tool has two sub-tabs: **Cloud Firmware Catalog (400+ Presets)** (the default) and **Multi-Slot Partition Flasher**. The serial port is connected with the normal **CONNECT** button (BAUD strip), not from inside this tool.
-
-#### Method A: Cloud Firmware Catalog
-1. Plug your ESP board in and click **CONNECT** (choose the baud first; the ROM flasher uses it).
-2. In **Cloud Firmware Catalog**, search ("Search 400+ cloud firmwares (Marauder, Meshtastic, Bruce, Piglet...)") and pick a suite and board variant. The list is downloaded from the ESP Terminator manifest (\`espterminator.com\`); **Refresh** reloads it, and a small bundled fallback list (Piglet builds) is used if it cannot be fetched.
-3. Click **Load into Flasher Slots**. The firmware is downloaded in the browser (GitHub release files go through a CORS proxy) and the tool switches to the Multi-Slot tab with the files and their addresses filled in.
-4. Click **FLASH n PARTITION(S)**.
-
-#### Method B: Multi-Slot Partition Flasher (your own files)
-1. Optionally click a layout preset: **ESP32 (Classic)**, **ESP32-S3 / C3 / C2 / C6**, **ESP8266 / NodeMCU** or **Single Custom Binary**. Presets fill in slot labels and offsets (bootloader \`0x1000\` or \`0x0000\`, partition table \`0x8000\`, app \`0x10000\`; optional storage slots are unticked by default).
-2. For each slot, set the **OFFSET** (hex, e.g. \`0x10000\`; "Invalid Hex" is shown otherwise), tick or untick it, and select a \`.bin\`, \`.hex\` (Intel HEX) or \`.uf2\` file. For HEX/UF2 files with a start address, the offset is filled in automatically.
-3. Use the add-slot button (up to **4** slots) or the trash icon on a slot (at least one must remain).
-4. Under **BOOTLOADER ENGINE & TIMING CONTROLS**, leave **PROTOCOL** on **ESP ROM Bootloader (SLIP / Sync)**. **Reset Pulse Duration** (50–500 ms, default 150) and **Boot Pin (IO0) Hold Duration** (20–250 ms, default 50) tune the DTR/RTS auto-reset. **BAUD** (115200–921600) and **COMPRESS** sit in the same strip. **BLOCK SIZE** offers 256–4096 bytes but the ROM mode caps writes at 1024.
-5. Click **FLASH n PARTITION(S) [size]**. The tool resets into the bootloader, syncs, detects the chip, negotiates the baud rate (falling back to 115200 on failure), checks the images against the detected flash size before erasing, flashes each enabled slot in order with a per-slot MD5 check, then resets the chip into the application. The final log line reports the baud rate used (and "fallback from ..." if it dropped), whether the write was compressed, and whether it was MD5-verified. Progress, speed, elapsed time and ETA are shown; **ABORT** (shown while flashing) stops both modes between blocks: an ESP ROM flash stops after the block in flight, skips the MD5 check and the reset, logs "Aborted", restores the port's baud rate and leaves the port connected and usable. The chip may be left with a partial image, so flash again before relying on it.
-
-The alternative **PROTOCOL: Raw UART Block Streamer** simply writes the file bytes to the serial port in blocks (with a configurable delay). It does not talk to any bootloader, does not erase or verify, and is for custom targets that accept a raw byte stream. The dropdown labels it "Raw UART stream (no protocol, unverified)", and the final log says the target gave no acknowledgement, so it does not prove the bytes were written.
-
-**Proxmark and other WebFlashService targets:** the built-in Proxmark flash manifests carry no real published SHA-256 hashes yet (the earlier placeholders were hashes of test strings), so those entries are disabled and flashing is refused until a real hash is supplied through a manifest generated from the release files.
-
-<details>
-<summary>Troubleshooting: Unbricking Boards with Failed Auto-Reset (Button Dance)</summary>
-
-If the flasher fails with:
-\`\`\`text
-The chip did not answer SYNC. Check that it is an ESP chip, the port and cable, and hold BOOT (IO0) while resetting if auto-reset does not work.
-\`\`\`
-**Perform the Manual Button Dance**:
-1. Locate the two physical push buttons on your board: **BOOT** (or GPIO0) and **RESET** (or EN).
-2. **Press and HOLD the BOOT button**.
-3. While continuing to hold BOOT, **press the RESET button once** and release it.
-4. Keep holding **BOOT** and click **FLASH** again (the tool's own reset pulse is harmless while BOOT is held); release BOOT once flashing starts.
-
-Boards with native USB (ESP32-S2/S3/C3 using USB-Serial/JTAG, VID \`0x303A\` PID \`0x1001\`) use a dedicated reset sequence automatically. Also try a longer reset pulse and a different baud rate.
-</details>
-
----
-
-### 5. Upstream Project & Engineering Attribution
+## Upstream Project & Engineering Attribution
 
 | Project / Entity | Role & Contribution | Repository / License |
 | :--- | :--- | :--- |

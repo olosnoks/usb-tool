@@ -97,10 +97,10 @@ export const TOOL_TO_ARTICLE_MAP = {
   ducky: 'ducky',
   'payload-studio': 'ducky',
   programmers: 'programmers',
-  ch341a: 'programmers',
-  'cmsis-dap': 'programmers',
-  'jtag-programmer': 'programmers',
-  'avr-isp': 'programmers',
+  ch341a: 'ch341a',
+  'cmsis-dap': 'cmsis-dap',
+  'jtag-programmer': 'jtag-programmer',
+  'avr-isp': 'avr-isp',
   'usb-pd': 'usb-pd',
   dfu: 'dfu',
   fastboot: 'fastboot',
@@ -493,6 +493,12 @@ export default function WikiApp() {
           <h1 key={`h1-${keyIdx++}`} className="text-2xl sm:text-3xl font-extrabold text-slate-100 tracking-tight mt-2 mb-4 pb-2 border-b border-[#222736]">
             {renderInline(line.replace('# ', ''))}
           </h1>
+        );
+      } else if (line.startsWith('## ')) {
+        elements.push(
+          <h2 key={`h2-${keyIdx++}`} className="text-lg sm:text-xl font-extrabold text-slate-100 tracking-tight mt-8 mb-3 pb-1.5 border-b border-[#222736]">
+            {renderInline(line.replace('## ', ''))}
+          </h2>
         );
       } else if (line.startsWith('### ')) {
         elements.push(

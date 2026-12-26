@@ -355,7 +355,7 @@ export default function TacticalMapDeck({
       {/* Top Map Controls & RocketGod Architecture Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-950/90 border border-slate-800 rounded-xl p-3 shadow-xl backdrop-blur">
         <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-purple-500/10 border border-purple-500/30 rounded-xl text-purple-400">
+          <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-400">
             <Plane className="w-5 h-5 animate-pulse" />
           </div>
           <div>
@@ -363,22 +363,22 @@ export default function TacticalMapDeck({
               <h3 className="text-sm font-bold text-slate-100 font-mono tracking-wider">
                 LIVE ADS-B & AIS REAL GEOGRAPHIC MAP
               </h3>
-              <span className="text-[10px] px-2 py-0.5 bg-emerald-950/70 border border-emerald-500/50 text-emerald-300 rounded font-mono flex items-center gap-1 font-bold">
+              <span className="text-xs px-2 py-0.5 bg-emerald-950/70 border border-emerald-500/50 text-emerald-300 rounded font-mono flex items-center gap-1 font-bold">
                 <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                 ZERO API KEY REQUIRED
               </span>
-              <span className="text-[10px] px-2 py-0.5 bg-purple-950/60 border border-purple-500/40 text-purple-300 rounded font-mono">
+              <span className="text-xs px-2 py-0.5 bg-amber-950/60 border border-amber-500/40 text-amber-300 rounded font-mono">
                 {aircraft.length} TARGETS
               </span>
             </div>
-            <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-400">
+            <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-400">
               <span>Powered by Leaflet GIS & OpenStreetMap / Esri Tiles</span>
               <span>•</span>
               <a 
                 href="https://github.com/RocketGod-git/mayhem-mobile" 
                 target="_blank" 
                 rel="noopener noreferrer"
-                className="text-purple-400 hover:text-purple-300 flex items-center gap-1 font-mono transition"
+                className="text-amber-400 hover:text-amber-300 flex items-center gap-1 font-mono transition"
                 title="View RocketGod's mayhem-mobile repo"
               >
                 <span>RocketGod Mayhem Architecture</span>
@@ -436,7 +436,7 @@ export default function TacticalMapDeck({
           <button
             onClick={() => setShowAis(!showAis)}
             className={`px-2.5 py-1 rounded text-xs font-mono transition flex items-center gap-1.5 ${
-              showAis ? 'bg-blue-600/30 border border-blue-500/40 text-blue-300' : 'bg-slate-900 text-slate-500 border border-slate-800'
+              showAis ? 'bg-blue-600/30 border border-blue-500/40 text-blue-300' : 'bg-slate-900 text-slate-400 border border-slate-800'
             }`}
           >
             <Ship className="w-3.5 h-3.5" /> AIS Ships ({vessels.length})
@@ -445,7 +445,7 @@ export default function TacticalMapDeck({
           <button
             onClick={() => setShowRangeRings(!showRangeRings)}
             className={`px-2.5 py-1 rounded text-xs font-mono transition flex items-center gap-1.5 ${
-              showRangeRings ? 'bg-cyan-600/30 border border-cyan-500/40 text-cyan-300' : 'bg-slate-900 text-slate-500 border border-slate-800'
+              showRangeRings ? 'bg-cyan-600/30 border border-cyan-500/40 text-cyan-300' : 'bg-slate-900 text-slate-400 border border-slate-800'
             }`}
           >
             <Crosshair className="w-3.5 h-3.5" /> Range Rings
@@ -490,7 +490,7 @@ export default function TacticalMapDeck({
               <div className="flex items-center gap-2">
                 <Plane className="w-4 h-4 text-cyan-400" />
                 <span className="text-sm font-bold text-white">{selectedTarget.callsign}</span>
-                <span className="text-[10px] text-slate-400">({selectedTarget.icao})</span>
+                <span className="text-xs text-slate-400">({selectedTarget.icao})</span>
               </div>
               <button 
                 onClick={() => setSelectedTarget(null)}
@@ -500,30 +500,30 @@ export default function TacticalMapDeck({
               </button>
             </div>
 
-            <div className="text-[11px] text-slate-300 font-semibold">
+            <div className="text-xs text-slate-300 font-semibold">
               {selectedTarget.desc}
             </div>
-            <div className="text-[10px] text-cyan-400">
+            <div className="text-xs text-cyan-400">
               Route: {selectedTarget.route}
             </div>
 
             <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/60">
               <div>
-                <span className="text-slate-500 text-[10px] block">ALTITUDE</span>
+                <span className="text-slate-400 text-xs block">ALTITUDE</span>
                 <span className="font-bold text-emerald-400">
                   {selectedTarget.altFt.toLocaleString()} ft (FL{Math.round(selectedTarget.altFt / 100)})
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 text-[10px] block">GROUND SPEED</span>
+                <span className="text-slate-400 text-xs block">GROUND SPEED</span>
                 <span className="font-bold text-cyan-300">{selectedTarget.spdKts} kts</span>
               </div>
               <div>
-                <span className="text-slate-500 text-[10px] block">HEADING</span>
+                <span className="text-slate-400 text-xs block">HEADING</span>
                 <span className="font-bold text-slate-200">{selectedTarget.heading}°</span>
               </div>
               <div>
-                <span className="text-slate-500 text-[10px] block">SQUAWK</span>
+                <span className="text-slate-400 text-xs block">SQUAWK</span>
                 <span className={`font-bold ${selectedTarget.squawk === '7700' ? 'text-rose-400' : 'text-slate-200'}`}>
                   {selectedTarget.squawk}
                 </span>
@@ -536,7 +536,7 @@ export default function TacticalMapDeck({
                   mapInstanceRef.current.setView([selectedTarget.lat, selectedTarget.lon], 11);
                 }
               }}
-              className="w-full mt-2 py-1.5 bg-cyan-600/30 hover:bg-cyan-600/50 text-cyan-300 border border-cyan-500/40 rounded text-center text-[11px] font-bold transition"
+              className="w-full mt-2 py-1.5 bg-cyan-600/30 hover:bg-cyan-600/50 text-cyan-300 border border-cyan-500/40 rounded text-center text-xs font-bold transition"
             >
               Center Map on Aircraft
             </button>
@@ -544,7 +544,7 @@ export default function TacticalMapDeck({
         )}
 
         {/* Map Legend (Bottom Left) */}
-        <div className="absolute bottom-4 left-4 z-[1000] bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-1.5 text-[10px] font-mono text-slate-300 flex items-center gap-3 backdrop-blur shadow-lg">
+        <div className="absolute bottom-4 left-4 z-[1000] bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-300 flex items-center gap-3 backdrop-blur shadow-lg">
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-cyan-400"></span> &gt;30k ft
           </div>
@@ -567,7 +567,7 @@ export default function TacticalMapDeck({
             DETECTED FLIGHT TARGETS ({filteredAircraft.length})
           </span>
           <div className="relative w-48">
-            <Search className="w-3.5 h-3.5 absolute left-2 top-2 text-slate-500" />
+            <Search className="w-3.5 h-3.5 absolute left-2 top-2 text-slate-400" />
             <input
               type="text"
               value={filterQuery}
@@ -598,28 +598,28 @@ export default function TacticalMapDeck({
                 <div className="flex items-center gap-1.5">
                   <Plane className="w-3 h-3 text-cyan-400" />
                   <span className="font-bold text-cyan-300">{ac.callsign}</span>
-                  <span className="text-[10px] text-slate-500">{ac.type || ac.icaoHex}</span>
+                  <span className="text-xs text-slate-400">{ac.type || ac.icaoHex}</span>
                 </div>
-                <div className="text-[10px] text-slate-400 mt-0.5">
+                <div className="text-xs text-slate-400 mt-0.5">
                   {ac.distNm > 0 ? `${ac.distNm} NM away` : 'Overhead'} • {ac.msgCount || 1} msgs
                 </div>
               </div>
 
               <div className="text-right">
                 <div className="text-emerald-400 font-bold">FL{Math.round(ac.altFt / 100)}</div>
-                <div className="text-[10px] text-slate-400">{ac.spdKts} kts</div>
+                <div className="text-xs text-slate-400">{ac.spdKts} kts</div>
               </div>
             </div>
           ))}
         </div>
 
         {filteredAircraft.length === 0 && (
-          <div className="p-8 text-center text-slate-500 font-mono text-xs border border-dashed border-slate-800 rounded-lg space-y-1">
+          <div className="p-8 text-center text-slate-400 font-mono text-xs border border-dashed border-slate-800 rounded-lg space-y-1">
             <div className="flex items-center justify-center gap-2 text-cyan-400 font-bold">
               <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>
               <span>LISTENING LIVE ON 1090.000 MHz (MODE-S EXTENDED SQUITTERS)</span>
             </div>
-            <p className="text-slate-400 text-[11px] max-w-lg mx-auto">
+            <p className="text-slate-400 text-xs max-w-lg mx-auto">
               Zero simulated data. Real aircraft overhead will populate this live map as their Mode-S frames are received and decoded from your HackRF.
             </p>
           </div>

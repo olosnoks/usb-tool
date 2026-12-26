@@ -115,6 +115,7 @@ export const DEFAULT_DSP_CONFIG = {
   fftN: 4096,
   mode: 'WFM',
   offsetHz: 0,
+  bandwidthHz: null,   // NFM / AM channel filter width; null = mode default
   audioOn: false,
   squelchDb: -200,     // dBFS of the channel power; -200 = always open
   audioChunk: 2048
@@ -140,9 +141,10 @@ export class DspCore {
     }
     if (cfg.sampleRate !== prev.sampleRate) this.demod = null;
     if (cfg.audioOn) {
-      if (!this.demod) this.demod = new Demodulator({ inRate: cfg.sampleRate, audioRate: 48000, mode: cfg.mode, offsetHz: cfg.offsetHz });
+      if (!this.demod) this.demod = new Demodulator({ inRate: cfg.sampleRate, audioRate: 48000, mode: cfg.mode, offsetHz: cfg.offsetHz, bandwidthHz: cfg.bandwidthHz });
       else {
         if (this.demod.mode !== cfg.mode) this.demod.setMode(cfg.mode);
+        if (this.demod.bandwidthHz !== cfg.bandwidthHz) this.demod.setBandwidth(cfg.bandwidthHz);
         if (this.demod.offsetHz !== cfg.offsetHz) this.demod.setOffset(cfg.offsetHz);
       }
     } else if (!cfg.audioOn && this.demod) {

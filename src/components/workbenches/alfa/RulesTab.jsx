@@ -24,33 +24,33 @@ export default function RulesTab({
       {/* Top KPI Cards */}
       <div className="grid grid-cols-1 @sm:grid-cols-4 gap-3">
         <div className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-3">
-          <div className="text-[11px] text-amber-300 uppercase font-semibold">Total Rules</div>
+          <div className="text-xs text-amber-300 uppercase font-semibold">Total Rules</div>
           <div className="text-2xl font-bold text-amber-400 mt-1">{rules.length}</div>
-          <div className="text-[10px] text-slate-500 mt-0.5">Persisted in local storage</div>
+          <div className="text-xs text-slate-400 mt-0.5">Persisted in local storage</div>
         </div>
 
         <div className="bg-slate-900/90 border border-emerald-500/30 rounded-xl p-3">
-          <div className="text-[11px] text-emerald-300 uppercase font-semibold">Active Rules</div>
+          <div className="text-xs text-emerald-300 uppercase font-semibold">Active Rules</div>
           <div className="text-2xl font-bold text-emerald-400 mt-1">
             {rules.filter(r => r.enabled !== false).length}
           </div>
-          <div className="text-[10px] text-slate-500 mt-0.5">Actively evaluating events</div>
+          <div className="text-xs text-slate-400 mt-0.5">Actively evaluating events</div>
         </div>
 
         <div className="bg-slate-900/90 border border-purple-500/30 rounded-xl p-3">
-          <div className="text-[11px] text-purple-300 uppercase font-semibold">Webhooks Configured</div>
+          <div className="text-xs text-purple-300 uppercase font-semibold">Webhooks Configured</div>
           <div className="text-2xl font-bold text-purple-400 mt-1">
             {rules.filter(r => r.actionType === RULE_ACTION_TYPES.WEBHOOK).length}
           </div>
-          <div className="text-[10px] text-slate-500 mt-0.5">HTTP POST integrations</div>
+          <div className="text-xs text-slate-400 mt-0.5">HTTP POST integrations</div>
         </div>
 
         <div className="bg-slate-900/90 border border-cyan-500/30 rounded-xl p-3">
-          <div className="text-[11px] text-cyan-300 uppercase font-semibold">Notifications & Audio</div>
+          <div className="text-xs text-cyan-300 uppercase font-semibold">Notifications & Audio</div>
           <div className="text-2xl font-bold text-cyan-400 mt-1">
             {rules.filter(r => r.actionType === RULE_ACTION_TYPES.NATIVE_NOTIFICATION || r.actionType === RULE_ACTION_TYPES.AUDIO_BEEP).length}
           </div>
-          <div className="text-[10px] text-slate-500 mt-0.5">Real-time alert actions</div>
+          <div className="text-xs text-slate-400 mt-0.5">Real-time alert actions</div>
         </div>
       </div>
 
@@ -61,13 +61,13 @@ export default function RulesTab({
             <Sliders className="w-4 h-4 text-amber-400" />
             <span className="font-bold text-xs uppercase text-slate-200">Create Automation Rule</span>
           </div>
-          <span className="text-[11px] text-slate-500">Configure triggers, targets, and reactive actions</span>
+          <span className="text-xs text-slate-400">Configure triggers, targets, and reactive actions</span>
         </div>
 
         <div className="grid grid-cols-1 @md:grid-cols-3 gap-3">
           {/* Rule Name */}
           <div>
-            <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+            <label className="text-xs text-slate-400 font-semibold block mb-1">
               Rule Name:
             </label>
             <input
@@ -81,7 +81,7 @@ export default function RulesTab({
 
           {/* Trigger Event Type */}
           <div>
-            <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+            <label className="text-xs text-slate-400 font-semibold block mb-1">
               Trigger Event Type:
             </label>
             <select
@@ -97,7 +97,7 @@ export default function RulesTab({
 
           {/* Target MAC */}
           <div>
-            <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+            <label className="text-xs text-slate-400 font-semibold block mb-1">
               Target MAC Address (* for Any):
             </label>
             <input
@@ -113,7 +113,7 @@ export default function RulesTab({
         <div className="grid grid-cols-1 @md:grid-cols-3 gap-3 pt-1">
           {/* Action Type */}
           <div>
-            <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+            <label className="text-xs text-slate-400 font-semibold block mb-1">
               Action Type:
             </label>
             <select
@@ -129,7 +129,7 @@ export default function RulesTab({
 
           {/* Action Payload */}
           <div className="@md:col-span-2">
-            <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+            <label className="text-xs text-slate-400 font-semibold block mb-1">
               Action Payload / Parameters:
             </label>
             <div className="flex items-center gap-2">
@@ -181,14 +181,14 @@ export default function RulesTab({
         <div className="p-12 text-center bg-slate-900/40 border border-slate-800/80 rounded-xl space-y-2">
           <Bell className="w-10 h-10 text-amber-400/60 mx-auto" />
           <div className="text-sm font-bold text-slate-300">No Automation Rules Configured</div>
-          <div className="text-xs text-slate-500 max-w-md mx-auto">
+          <div className="text-xs text-slate-400 max-w-md mx-auto">
             Define custom rules above to dispatch HTTP webhooks, trigger desktop notifications, or sound audible chimes when devices connect, disconnect, or exhibit security anomalies.
           </div>
         </div>
       ) : (
         <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950 shadow-lg">
           <table className="w-full text-left text-xs text-slate-300 border-collapse">
-            <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 text-[11px] text-slate-400 font-semibold uppercase tracking-wider">
+            <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 text-xs text-slate-400 font-semibold uppercase tracking-wider">
               <tr>
                 <th className="py-2.5 px-3">Status</th>
                 <th className="py-2.5 px-3">Rule Name</th>
@@ -207,10 +207,10 @@ export default function RulesTab({
                       onClick={() => {
                         setRules(prev => prev.map(r => r.id === rule.id ? { ...r, enabled: !r.enabled } : r));
                       }}
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold border transition ${
+                      className={`px-2 py-0.5 rounded text-xs font-bold border transition ${
                         rule.enabled !== false
                           ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                          : 'bg-slate-800 text-slate-500 border-slate-700'
+                          : 'bg-slate-800 text-slate-400 border-slate-700'
                       }`}
                     >
                       {rule.enabled !== false ? 'ENABLED' : 'DISABLED'}
@@ -220,7 +220,7 @@ export default function RulesTab({
                     {rule.name}
                   </td>
                   <td className="py-2 px-3 whitespace-nowrap">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                    <span className={`px-2 py-0.5 rounded text-xs font-bold border ${
                       rule.eventType === RULE_EVENT_TYPES.DEVICE_CONNECTED
                         ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
                         : rule.eventType === RULE_EVENT_TYPES.DEVICE_DISCONNECTED
@@ -231,12 +231,12 @@ export default function RulesTab({
                     </span>
                   </td>
                   <td className="py-2 px-3 font-mono font-bold text-cyan-300 whitespace-nowrap">
-                    <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[11px]">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-xs">
                       {rule.targetMac || '*'}
                     </span>
                   </td>
                   <td className="py-2 px-3 whitespace-nowrap">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                    <span className={`px-2 py-0.5 rounded text-xs font-bold border ${
                       rule.actionType === RULE_ACTION_TYPES.WEBHOOK
                         ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
                         : rule.actionType === RULE_ACTION_TYPES.AUDIO_BEEP
@@ -246,7 +246,7 @@ export default function RulesTab({
                       {rule.actionType}
                     </span>
                   </td>
-                  <td className="py-2 px-3 font-mono text-slate-400 text-[11px] max-w-xs truncate" title={rule.actionPayload || 'Default'}>
+                  <td className="py-2 px-3 font-mono text-slate-400 text-xs max-w-xs truncate" title={rule.actionPayload || 'Default'}>
                     {rule.actionPayload || '—'}
                   </td>
                   <td className="py-2 px-3 text-right whitespace-nowrap">
@@ -269,7 +269,7 @@ export default function RulesTab({
                             setStatusLevel('error');
                           }
                         }}
-                        className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-semibold transition"
+                        className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold transition"
                       >
                         Test
                       </button>
@@ -279,7 +279,7 @@ export default function RulesTab({
                           setStatusMessage(`Deleted rule "${rule.name}"`);
                           setStatusLevel('info');
                         }}
-                        className="p-1 rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-[11px] border border-rose-500/30 transition"
+                        className="p-1 rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs border border-rose-500/30 transition"
                         title="Delete Rule"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

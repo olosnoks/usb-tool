@@ -8,7 +8,7 @@
 import { DapProbe, SwdTarget, requestDapTransport, describeCpuid, CORTEX, CORE_REG_SELECT } from './dapLink';
 import {
   RttClient, findRttControlBlock, configureSwoTarget, ItmParser, Breakpoints, Watchpoints, dumpMemory, programFlash, eraseChipWithAlgorithm, nrf52EraseAll,
-  buildSymbolTable, formatSymbol, symbolAddress, parseElf
+  buildSymbolTable, formatSymbol, symbolAddress, parseElf, compareImage, readFaultReport
 } from './cortexDebug';
 
 export const DAP_CMD = {
@@ -79,7 +79,7 @@ export class CmsisDapClient {
     try {
       if (p.capabilities && !p.capabilities.swd) throw new Error(`${p.product} does not support SWD.`);
       const target = new SwdTarget(p);
-      const { dpidr } = await target.connect({ clockHz, underReset });
+      const { dpidr, apIdr } = await target.connect({ clockHz, underReset });
       const cpuid = await target.readWord(CORTEX.CPUID);
       const status = await target.coreStatus();
       this.probe = p;
@@ -96,7 +96,13 @@ export class CmsisDapClient {
         firmware: p.firmware,
         transport: p.transport.kind === 'hid' ? 'WebHID (CMSIS-DAP v1)' : 'WebUSB (CMSIS-DAP v2)',
         dpidr,
+        apIdr,
         cpuid,
+        vendor: p.vendor,
+        serial: p.serial,
+        packetSize: p.packetSize,
+        capabilities: p.capabilities,
+        clockHz,
         core: describeCpuid(cpuid),
         underReset
       };
@@ -348,6 +354,18 @@ export class CmsisDapClient {
     await this.target.connect({ clockHz: this.clockHz });
     const status = await this.target.coreStatus();
     this.targetState = status.halted ? 'halted' : 'running';
+  }
+
+  /** Compare flash (or RAM) with an image without changing it. */
+  async verifyImage(segments, onProgress) {
+    this._hw('Verify');
+    return compareImage(this.target, segments, onProgress);
+  }
+
+  /** Fault status registers, decoded, and the stacked frame if the core is in a handler. */
+  async readFaultReport(registers) {
+    this._hw('Fault analyzer');
+    return readFaultReport(this.target, { cpuid: this.info?.cpuid, registers });
   }
 
   // --- Symbols (from an ELF) -----------------------------------------------------
