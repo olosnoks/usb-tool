@@ -571,3 +571,107 @@ export class TerminalText {
     return this.text;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Sideload, app details, file operations, gestures
+// ---------------------------------------------------------------------------
+
+export const SIDELOAD_BLOCK = 64 * 1024;
+
+/**
+ * `adb sideload`: with the device in recovery's "Apply update from ADB" screen,
+ * open `sideload-host:<size>:<block>`. The device asks for blocks by number (8
+ * ASCII digits) until it answers DONEDONE or FAILFAIL. Blocks are sliced from
+ * the Blob on demand, so the zip is never held in memory.
+ */
+export async function sideload(conn, file, { onProgress, signal, blockSize = SIDELOAD_BLOCK } = {}) {
+  if (!file?.size) throw new Error('Choose an OTA .zip file.');
+  const blocks = Math.ceil(file.size / blockSize);
+  const stream = await conn.open(`sideload-host:${file.size}:${blockSize}`);
+  let furthest = 0;
+  try {
+    for (;;) {
+      if (signal?.aborted) throw new Error('Cancelled.');
+      const req = new TextDecoder().decode(await stream.readBytes(8));
+      if (req === 'DONEDONE') return { blocks, size: file.size };
+      if (req === 'FAILFAIL') throw new Error('The recovery rejected the package (see the message on the device screen).');
+      const n = /^\s*\d+\s*$/.test(req) ? Number(req) : NaN;
+      if (!(n >= 0 && n < blocks)) throw new Error(`Unexpected sideload request "${req}".`);
+      const part = file.slice(n * blockSize, Math.min((n + 1) * blockSize, file.size));
+      await stream.write(new Uint8Array(await part.arrayBuffer()));
+      furthest = Math.max(furthest, n + 1);
+      onProgress?.(furthest / blocks, Math.min(furthest * blockSize, file.size), file.size);
+    }
+  } finally {
+    await stream.close();
+  }
+}
+
+/** `dumpsys package <name>` -> version fields, target SDK and permissions with their grant state. */
+export function parsePackageDetails(text) {
+  const t = String(text);
+  const perms = new Map();
+  let requested = false;
+  for (const line of t.split(/\r?\n/)) {
+    const l = line.trim();
+    if (l === 'requested permissions:') { requested = true; continue; }
+    if (/^[\w ]+permissions:$/.test(l)) { requested = false; continue; }
+    const grant = l.match(/^([\w.]+): granted=(true|false)/);
+    if (grant) { perms.set(grant[1], grant[2] === 'true'); requested = false; continue; }
+    if (requested) {
+      const name = l.match(/^([\w.]+)(?::.*)?$/)?.[1];
+      if (name?.includes('.')) { if (!perms.has(name)) perms.set(name, null); } else requested = false;
+    }
+  }
+  return {
+    versionName: t.match(/versionName=(\S+)/)?.[1] || null,
+    versionCode: t.match(/versionCode=(\d+)/)?.[1] || null,
+    targetSdk: t.match(/targetSdk=(\d+)/)?.[1] || null,
+    firstInstall: t.match(/firstInstallTime=(.+)/)?.[1]?.trim() || null,
+    lastUpdate: t.match(/lastUpdateTime=(.+)/)?.[1]?.trim() || null,
+    permissions: [...perms].map(([name, granted]) => ({ name, granted })).sort((a, b) => a.name.localeCompare(b.name))
+  };
+}
+
+export async function packageDetails(conn, name) {
+  if (!/^[\w.]+$/.test(name)) throw new Error('Not a package name.');
+  return parsePackageDetails(await conn.shell(`dumpsys package ${name}`));
+}
+
+/** True when deleting `path` touches something other than shared storage or the temp folder. */
+export function isRiskyDelete(path) {
+  const p = String(path);
+  return /(^|\/)\.\.(\/|$)/.test(p) || !/^\/(sdcard|storage\/[^/]+|data\/local\/tmp)\/[^/]/.test(p);
+}
+
+function fileName(name) {
+  const n = String(name).trim();
+  if (!n || n === '.' || n === '..' || n.includes('/')) throw new Error('Enter a name without "/".');
+  return n;
+}
+
+async function quietCommand(conn, command) {
+  const out = (await conn.shell(command)).trim();
+  if (out) throw new Error(out);
+}
+
+export async function makeFolder(conn, dir, name) {
+  await quietCommand(conn, `mkdir ${quote(dir + fileName(name))}`);
+}
+
+export async function renameEntry(conn, dir, from, to) {
+  const target = quote(dir + fileName(to));
+  await quietCommand(conn, `if [ -e ${target} ]; then echo 'That name already exists.'; else mv ${quote(dir + from)} ${target}; fi`);
+}
+
+export const DUMPSYS_SERVICES = ['battery', 'meminfo', 'cpuinfo', 'activity activities', 'window displays', 'wifi', 'connectivity', 'diskstats', 'usb'];
+
+export async function dumpsysSnapshot(conn, service) {
+  if (!DUMPSYS_SERVICES.includes(service)) throw new Error('Unknown dumpsys service.');
+  return conn.shell(`dumpsys ${service}`);
+}
+
+/** A pointer press/release in screen pixels: a short movement is a tap, a longer one a swipe. */
+export function gestureCommand(from, to, slop = 12) {
+  return Math.hypot(to.x - from.x, to.y - from.y) < slop ? tapCommand(from.x, from.y) : swipeCommand(from.x, from.y, to.x, to.y);
+}

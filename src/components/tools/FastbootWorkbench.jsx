@@ -1,31 +1,17 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
-  Usb,
-  Smartphone,
-  AlertTriangle,
-  ShieldAlert,
-  Unlock,
-  Lock,
-  Power,
-  RefreshCw,
-  Upload,
-  Trash2,
-  Rocket,
-  Info,
-  Loader2,
-  Package
+  Usb, AlertTriangle, ShieldAlert, Unlock, Lock, Power, RefreshCw, Upload, Trash2, Rocket, Info, Loader2, Package, Layers, Zap, FlaskConical
 } from 'lucide-react';
 import {
-  FastbootDevice,
-  FastbootUsbTransport,
-  findFastbootInterface,
-  requestFastbootDevice,
-  summarizeVars
+  FastbootDevice, FastbootUsbTransport, findFastbootInterface, requestFastbootDevice, summarizeVars
 } from '../../utils/fastbootDriver';
 import {
-  isSparse, parseSparse, imageParts, resolvePartition, flashImage, readFactoryZip, flashFactory, checkRequirements
+  isSparse, parseSparse, imageParts, resolvePartition, flashImage, readFactoryZip, flashFactory, checkRequirements, runLogical, logicalCommand
 } from '../../utils/fastbootTools';
-import StatusBadge from '../common/StatusBadge';
+import { SAMPLE_FASTBOOT_VARS } from '../../data/samples/androidSample';
+import { EmptyState } from '../common/product';
+import { DeviceManager, Btn, Bar, Heading, DroidTable, Facts, INPUT, SAMPLE_REASON } from './android/droidUi';
+import { droidStatus, watchUnplug, fmtBytes } from './android/deviceState';
 
 import { confirmAction, record } from '../../utils/sessionLog';
 const REBOOT_TARGETS = [
@@ -34,10 +20,32 @@ const REBOOT_TARGETS = [
   { id: 'fastboot', label: 'Fastbootd (userspace)' },
   { id: 'recovery', label: 'Recovery' }
 ];
+const NAV = [
+  ['info', 'Info', Info], ['flash', 'Flash', Zap], ['factory', 'Factory', Package], ['slots', 'Slots', Layers],
+  ['unlock', 'Unlock', Unlock], ['reboot', 'Reboot', Power]
+];
+const sizeOf = (v) => (v ? fmtBytes(parseInt(v, String(v).startsWith('0x') ? 16 : 10)) : '—');
+const connectError = (err) => {
+  if (err?.name === 'NotFoundError') return 'No device was selected.';
+  if (err?.name === 'SecurityError' || /claim|access denied|busy|in use/i.test(err?.message || '')) {
+    return `Another program owns this device (a running fastboot command, or another tab). Close it and connect again. On Windows the bootloader also needs a WinUSB driver. (${err.message})`;
+  }
+  return err.message;
+};
 
-export default function FastbootWorkbench() {
+export default function FastbootWorkbench({ initialTab = 'info', sample: sampleProp, onSample, onMode }) {
   const [dev, setDev] = useState(null);
-  const [status, setStatus] = useState('offline');
+  const [sampleState, setSampleState] = useState(false);
+  const sample = sampleProp ?? sampleState;
+  const setSample = onSample || setSampleState;
+  const [tab, setTab] = useState(initialTab);
+  const [failed, setFailed] = useState(false);
+  const [unplugged, setUnplugged] = useState(false);
+  const [lpName, setLpName] = useState('');
+  const [lpSize, setLpSize] = useState('64M');
+  const [oem, setOem] = useState('');
+  const [varFilter, setVarFilter] = useState('');
+  const rebootingRef = useRef(false);
   const [statusMsg, setStatusMsg] = useState('No fastboot device connected');
   const [summary, setSummary] = useState(null);
   const [vars, setVars] = useState(null);
@@ -104,43 +112,88 @@ export default function FastbootWorkbench() {
       const transport = await requestFastbootDevice();
       const device = new FastbootDevice(transport, { logger: addLog });
       await device.open();
+      devRef.current = device;
+      setSample(false);
+      setFailed(false);
+      setUnplugged(false);
       setDev(device);
       await refreshVars(device);
-      setStatus('online');
       setStatusMsg('Fastboot device connected');
       addLog('Connected to fastboot device.', 'ok');
     } catch (err) {
-      setStatus('warning');
-      setStatusMsg(err.message);
-      addLog(`Connect failed: ${err.message}`, 'err');
+      const msg = connectError(err);
+      setFailed(true);
+      setStatusMsg(msg);
+      addLog(`Connect failed: ${msg}`, 'err');
     } finally {
       setBusy('');
     }
   };
 
   const disconnect = async () => {
-    try { await dev?.close(); } catch (e) { /* ignore */ }
+    try { await devRef.current?.close(); } catch (e) { /* ignore */ }
+    devRef.current = null;
     setDev(null);
     setSummary(null);
     setVars(null);
-    setStatus('offline');
     setStatusMsg('No fastboot device connected');
     addLog('Disconnected.', 'info');
+  };
+
+  // Release the WebUSB claim when the tool is closed or the mode is switched.
+  useEffect(() => () => { devRef.current?.close?.().catch?.(() => {}); }, []);
+
+  // Unplugging: drop the handle. Expected re-enumeration during a reboot is left to reconnect().
+  useEffect(() => {
+    if (!dev || typeof navigator === 'undefined') return undefined;
+    return watchUnplug(navigator.usb, dev.transport?.device, () => {
+      if (rebootingRef.current) return;
+      addLog('The device was unplugged.', 'err');
+      setUnplugged(true);
+      setBusy('');
+      setProgress(null);
+      disconnect();
+    });
+  }, [dev]);
+
+  const loadSample = () => {
+    setSample(true);
+    setFailed(false); setUnplugged(false);
+    addLog('Sample device loaded. No phone is connected.', 'info');
   };
 
   const guard = async (label, fn, confirmMsg) => {
     if (!dev || busy) return;
     if (confirmMsg && !confirmAction(confirmMsg)) return;
     setBusy(label);
+    rebootingRef.current = label === 'reboot' || label === 'factory';
     try {
       await fn();
     } catch (err) {
       addLog(`${label} failed: ${err.message}`, 'err');
     } finally {
+      rebootingRef.current = false;
       setBusy('');
       setProgress(null);
     }
   };
+
+  const handleSlot = (s) => guard('slot', async () => { await dev.setActiveSlot(s); await refreshVars(dev); addLog(`Active slot set to ${s}.`, 'ok'); });
+
+  const handleLogical = (op) => {
+    let command;
+    try { command = logicalCommand(op, lpName, lpSize); } catch (e) { addLog(e.message, 'err'); return; }
+    guard('logical', async () => {
+      await runLogical(dev, op, lpName, lpSize);
+      addLog(`Done: ${command}`, 'ok');
+      await refreshVars(dev);
+    }, `Run "${command}"? Changing logical partitions or a pending update can leave the phone unable to boot.`);
+  };
+
+  const handleOem = () => guard('oem', async () => {
+    const { payload, info } = await dev.command(`oem ${oem.trim()}`);
+    addLog(`oem ${oem.trim()}: ${[...info, payload].join(' ').trim() || 'OKAY'}`, 'ok');
+  }, `Send "oem ${oem.trim()}" to the bootloader? OEM commands are vendor specific and some change or erase data.`);
 
   const handleUnlock = () => guard('unlock', async () => {
     const msg = await dev.unlock();
@@ -234,270 +287,253 @@ export default function FastbootWorkbench() {
     await disconnect();
   });
 
-  const unlocked = summary?.unlocked === 'yes' || vars?.unlocked === 'yes';
+  const connected = !!dev;
+  const live = connected && !busy;
+  const off = sample ? SAMPLE_REASON : undefined;
+  const viewVars = sample ? SAMPLE_FASTBOOT_VARS : vars;
+  const info = sample ? summarizeVars(SAMPLE_FASTBOOT_VARS) : summary;
+  const unlocked = info?.unlocked === 'yes' || viewVars?.unlocked === 'yes';
+  const userspace = viewVars?.['is-userspace'] === 'yes';
+  const slot = info?.currentSlot?.replace(/^_/, '');
+  const maxDownload = dev?.maxDownloadSize || (sample ? parseInt(SAMPLE_FASTBOOT_VARS['max-download-size'], 16) : 256 * 1024 * 1024);
+  const partitions = (info?.partitionTypes || []).map((name) => ({ name, type: viewVars?.[`partition-type:${name}`], size: viewVars?.[`partition-size:${name}`] }));
 
-  return (
-    <div className="space-y-4 font-mono text-xs">
+  let imageInfo = null;
+  if (image) {
+    try {
+      const sparse = isSparse(image.data);
+      const raw = sparse ? parseSparse(image.data).rawSize : image.data.length;
+      const parts = imageParts(image.data, maxDownload).length;
+      imageInfo = [['Image', image.name], ['Format', sparse ? 'Android sparse image' : 'Raw image'], ['File size', fmtBytes(image.data.length)], ['Written size', fmtBytes(raw)], ['Transfer', parts > 1 ? `${parts} sparse pieces` : 'one download']];
+    } catch (e) {
+      imageInfo = [['Image', image.name], ['Problem', e.message]];
+    }
+  }
 
-      {/* Header + connect */}
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
-          <div>
-            <p className="text-[11px] text-slate-400 max-w-3xl">
-              Talk to an Android device in fastboot/bootloader mode over WebUSB: read variables, unlock your own bootloader,
-              flash (sparse images split automatically, either or both A/B slots) or erase partitions, boot an image, flash a whole
-              factory image zip, and reboot. Put the phone in fastboot mode first
-              (power off, then hold Volume-Down + Power, or <code>adb reboot bootloader</code>).
-            </p>
-          </div>
-          <StatusBadge
-            status={status}
-            label={status === 'online' ? 'FASTBOOT' : status === 'warning' ? 'ERR' : 'IDLE'}
-            value={status === 'online' ? 'Connected' : 'Offline'}
-          />
-        </div>
+  const facts = [
+    ['Product', info?.product],
+    ['Serial', info?.serialno],
+    ['Bootloader', info?.bootloaderVersion],
+    ['Active slot', slot ? slot.toUpperCase() : null],
+    ['Lock', info ? (unlocked ? 'UNLOCKED' : 'LOCKED') : null],
+    ['Mode', userspace ? 'Fastbootd' : 'Fastboot']
+  ];
 
-        {!webUsbAvailable && (
-          <div className="mt-3 flex items-start gap-2 p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200">
-            <ShieldAlert className="w-4 h-4 shrink-0" /> WebUSB needs a Chromium browser (Chrome/Edge) over HTTPS or localhost.
-          </div>
-        )}
+  const actions = (
+    <>
+      {connected && <Btn icon={RefreshCw} spin={busy === 'refresh'} onClick={() => guard('refresh', () => refreshVars(dev))} disabled={!!busy}>Re-read vars</Btn>}
+      {connected && <Btn variant="danger" icon={Power} onClick={disconnect}>Disconnect</Btn>}
+      {sample && <Btn icon={FlaskConical} onClick={() => setSample(false)}>Exit sample</Btn>}
+    </>
+  );
 
-        <div className="pt-3 flex flex-wrap items-center gap-2">
-          {!dev ? (
-            <button
-              onClick={() => connect()}
-              disabled={!webUsbAvailable || !!busy}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-600 text-slate-950 text-xs font-bold disabled:opacity-40"
-            >
-              {busy === 'connect' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Usb className="w-3.5 h-3.5" />}
-              <span>CONNECT FASTBOOT (WEBUSB)</span>
-            </button>
-          ) : (
-            <>
-              <button onClick={disconnect} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs font-bold">
-                <Power className="w-3.5 h-3.5" /> DISCONNECT
-              </button>
-              <button onClick={() => guard('refresh', () => refreshVars(dev))} disabled={!!busy} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-cyan-300 border border-slate-800 text-xs font-bold disabled:opacity-40">
-                <RefreshCw className={`w-3.5 h-3.5 ${busy === 'refresh' ? 'animate-spin' : ''}`} /> RE-READ VARS
-              </button>
-            </>
-          )}
-        </div>
-        <p className="mt-2 text-[11px] text-slate-500">{statusMsg}</p>
-      </div>
-
-      {/* Device summary */}
-      {dev && summary && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3">
-          <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-            <span className="font-bold text-slate-200">DEVICE</span>
-            <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${unlocked ? 'bg-amber-500/15 text-amber-300 border-amber-500/40' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'}`}>
-              {unlocked ? 'BOOTLOADER UNLOCKED' : 'BOOTLOADER LOCKED'}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 @sm:grid-cols-4 gap-3">
-            <Field label="Product" value={summary.product} />
-            <Field label="Bootloader" value={summary.bootloaderVersion} />
-            <Field label="Serial" value={summary.serialno} />
-            <Field label="Active slot" value={summary.currentSlot || '(none / A-only)'} />
-            <Field label="Baseband" value={summary.basebandVersion} />
-            <Field label="Secure" value={summary.secure} />
-            <Field label="Max download" value={summary.maxDownloadSize} />
-            <Field label="Partitions" value={summary.partitionTypes.length ? `${summary.partitionTypes.length} known` : '—'} />
-          </div>
-          {summary.currentSlot && (
-            <div className="flex items-center gap-2">
-              <span className="text-slate-500">Set active slot:</span>
-              {['a', 'b'].map((s) => (
-                <button key={s} disabled={!!busy} onClick={() => guard('slot', async () => { await dev.setActiveSlot(s); await refreshVars(dev); addLog(`Active slot set to ${s}.`, 'ok'); })}
-                  className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 disabled:opacity-40">slot {s.toUpperCase()}</button>
-              ))}
-            </div>
-          )}
-        </div>
+  const empty = connected || sample ? null : (
+    <EmptyState icon={Usb} title="Put a phone in fastboot mode"
+      body={(
+        <>
+          Power it off, then hold Volume-Down + Power (keys vary by model), or run <code>adb reboot bootloader</code>. Plug it in and connect to read its
+          variables, flash partitions or a factory image, switch slots, unlock a bootloader you own and reboot.
+        </>
       )}
+      action={(
+        <>
+          <Btn variant="primary" icon={busy === 'connect' ? Loader2 : Usb} spin={busy === 'connect'} onClick={connect} disabled={!webUsbAvailable || !!busy}>CONNECT FASTBOOT (WEBUSB)</Btn>
+          <Btn icon={FlaskConical} onClick={loadSample}>Load sample device</Btn>
+        </>
+      )} />
+  );
 
-      {/* Bootloader lock */}
-      {dev && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3">
-          <span className="font-bold text-slate-200 flex items-center gap-2"><Unlock className="w-4 h-4 text-amber-400" /> BOOTLOADER LOCK</span>
-          <div className="flex items-start gap-2 p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>Unlocking lets you flash custom images, but <b>erases all user data</b> and the phone asks you to confirm on its own screen. Only works on a device you own; it can&apos;t bypass a screen-lock PIN or a Google/Samsung account lock.</span>
+  const locked = !unlocked && <span className="text-amber-300">The bootloader is locked, so it will refuse this until you unlock it.</span>;
+  const filePick = 'max-w-full text-xs text-slate-300 file:mr-2 file:rounded file:border file:border-slate-700 file:bg-slate-900 file:px-2 file:py-0.5 file:text-xs file:text-slate-100';
+  const vf = varFilter.toLowerCase();
+
+  const panes = {
+    info: () => (
+      <>
+        <Heading>Bootloader</Heading>
+        {info ? (
+          <Facts rows={[['Product', info.product], ['Variant', info.variant], ['Serial', info.serialno], ['Bootloader', info.bootloaderVersion], ['Baseband', info.basebandVersion], ['Secure', info.secure], ['Lock state', unlocked ? 'unlocked' : 'locked'], ['Active slot', slot], ['Max download', sizeOf(info.maxDownloadSize)], ['Partitions', partitions.length || null]]} />
+        ) : <p className="px-3 py-3 text-slate-300">Variables were not read. Press Re-read vars.</p>}
+        <Heading right={<input aria-label="Filter variables" value={varFilter} onChange={(e) => setVarFilter(e.target.value)} placeholder="filter" className={`${INPUT} w-32 py-0.5 font-normal normal-case`} />}>All variables ({Object.keys(viewVars || {}).length})</Heading>
+        <DroidTable rowKey="name" rows={Object.entries(viewVars || {}).map(([name, value]) => ({ name, value })).filter((r) => !vf || r.name.toLowerCase().includes(vf))} empty="No variables."
+          columns={[{ key: 'name', label: 'Variable', className: 'break-all' }, { key: 'value', label: 'Value', className: 'break-all' }]} />
+      </>
+    ),
+
+    flash: () => (
+      <>
+        <Bar>
+          <label className="flex items-center gap-1.5 text-slate-300">Partition
+            <input value={partition} onChange={(e) => setPartition(e.target.value)} list="fb-parts" className={`${INPUT} w-32`} />
+          </label>
+          <datalist id="fb-parts">
+            {(info?.partitionTypes?.length ? info.partitionTypes : ['boot', 'recovery', 'system', 'vbmeta', 'userdata', 'dtbo', 'vendor_boot']).map((p) => <option key={p} value={p} />)}
+          </datalist>
+          {slot && (
+            <label className="flex items-center gap-1.5 text-slate-300">Slot
+              <select value={slotChoice} onChange={(e) => setSlotChoice(e.target.value)} className={INPUT}>
+                <option value="current">current ({slot})</option>
+                <option value="a">A</option>
+                <option value="b">B</option>
+                <option value="both">both</option>
+              </select>
+            </label>
+          )}
+        </Bar>
+        <div className="space-y-2 p-3">
+          <label className="flex flex-wrap items-center gap-2 text-slate-300">Image file
+            <input type="file" ref={fileRef} onChange={pickFile} disabled={!!busy} className={filePick} />
+          </label>
+          {imageInfo ? <Facts rows={imageInfo} /> : <p className="text-slate-300">Choose a raw or Android sparse .img to see how it will be sent.</p>}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Btn variant="primary" icon={Upload} title={off} onClick={handleFlash} disabled={!live || !image}>{busy === 'flash' ? 'Flashing…' : 'Flash image'}</Btn>
+            <Btn icon={Rocket} title={off || 'Run the image once without writing it'} onClick={handleBoot} disabled={!live || !image}>Boot once</Btn>
+            <Btn variant="danger" icon={Trash2} title={off} onClick={handleErase} disabled={!live}>Erase {partition || 'partition'}</Btn>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button onClick={handleUnlock} disabled={!!busy || unlocked} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold disabled:opacity-40">
-              <Unlock className="w-3.5 h-3.5" /> {busy === 'unlock' ? 'REQUESTING...' : 'UNLOCK BOOTLOADER'}
-            </button>
-            <button onClick={handleLock} disabled={!!busy || !unlocked} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-slate-300 border border-slate-700 font-bold disabled:opacity-40">
-              <Lock className="w-3.5 h-3.5" /> RE-LOCK
-            </button>
-          </div>
+          {locked}
+          {sample && <p className="text-amber-300">{SAMPLE_REASON} Choosing a file still shows its real format and size.</p>}
         </div>
-      )}
+        <Heading>Partitions</Heading>
+        <DroidTable rowKey="name" rows={partitions} selected={partition} onRowClick={(p) => setPartition(p.name)} empty="The bootloader did not list partitions; type the name."
+          columns={[{ key: 'name', label: 'Partition' }, { key: 'type', label: 'Type' }, { key: 'size', label: 'Size', align: 'right', render: (p) => sizeOf(p.size) }]} />
+      </>
+    ),
 
-      {/* Flash / erase / boot */}
-      {dev && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3">
-          <span className="font-bold text-slate-200 flex items-center gap-2"><Upload className="w-4 h-4 text-cyan-400" /> FLASH / ERASE / BOOT</span>
-          {!unlocked && <p className="text-[11px] text-amber-300/80">The bootloader is locked, so flashing and erasing will be refused until you unlock.</p>}
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="text-slate-500">Partition</label>
-            <input value={partition} onChange={(e) => setPartition(e.target.value)} list="fb-parts" className="w-32 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200" />
-            <datalist id="fb-parts">
-              {(summary?.partitionTypes || ['boot', 'recovery', 'system', 'vbmeta', 'userdata', 'dtbo', 'vendor_boot']).map((p) => <option key={p} value={p} />)}
-            </datalist>
-            <input type="file" ref={fileRef} onChange={pickFile} className="hidden" />
-            <button onClick={() => fileRef.current?.click()} disabled={!!busy} className="px-3 py-1 rounded bg-slate-900 text-cyan-300 border border-slate-800 font-bold disabled:opacity-40">
-              {image ? image.name : 'CHOOSE IMAGE...'}
-            </button>
-            {summary?.currentSlot && (
+    factory: () => (
+      <>
+        <div className="space-y-2 p-3">
+          <p className="max-w-2xl text-slate-200">Open a factory image zip or its inner <code className="text-emerald-300">image-*.zip</code>. Steps follow flash-all.sh: bootloader and radio with a reboot after each, boot images, then dynamic partitions in fastbootd. The zip is read into memory.</p>
+          <label className="flex flex-wrap items-center gap-2 text-slate-300">Factory zip
+            <input type="file" ref={zipRef} accept=".zip" onChange={onFactoryFile} disabled={!!busy} className={filePick} />
+          </label>
+          {factory && <p className="font-bold text-slate-100">{factory.fileName}</p>}
+          {busy === 'zip' && <p className="text-amber-300">Reading…</p>}
+        </div>
+        {factory && (
+          <>
+            {factory.requirements.length > 0 && viewVars && (
               <>
-                <label className="text-slate-500">Slot</label>
-                <select value={slotChoice} onChange={(e) => setSlotChoice(e.target.value)} className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200">
-                  <option value="current">current ({summary.currentSlot})</option>
-                  <option value="a">A</option>
-                  <option value="b">B</option>
-                  <option value="both">both</option>
-                </select>
+                <Heading>Requirements</Heading>
+                <ul className="px-3 py-1">
+                  {checkRequirements(factory.requirements, viewVars).map((r) => (
+                    <li key={r.name} className={r.ok ? 'text-emerald-300' : r.name === 'product' ? 'font-bold text-rose-300' : 'text-amber-300'}>
+                      {r.ok ? '✓' : '✗'} {r.name}: needs {r.want}, device has {r.have ?? 'unknown'}
+                    </li>
+                  ))}
+                </ul>
               </>
             )}
-          </div>
-          {image && (
-            <p className="text-[11px] text-slate-400">
-              {(() => {
-                const sparse = isSparse(image.data);
-                const raw = sparse ? parseSparse(image.data).rawSize : image.data.length;
-                const parts = imageParts(image.data, dev.maxDownloadSize).length;
-                return `${sparse ? 'Android sparse image' : 'Raw image'}, ${(image.data.length / 1048576).toFixed(1)} MB${sparse ? ` (${(raw / 1048576).toFixed(1)} MB written)` : ''}. ${parts > 1 ? `Larger than max-download-size, so it is sent as ${parts} sparse pieces.` : 'Fits in one download.'}`;
-              })()}
-            </p>
-          )}
-          {progress && (
-            <div className="space-y-1">
-              <div className="flex justify-between text-[11px] text-cyan-400"><span>{progress.phase === 'download' ? 'Uploading to device' : 'Working'}{progress.parts > 1 ? ` (piece ${progress.part} of ${progress.parts})` : ''}</span><span>{progress.percent}%</span></div>
-              <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-cyan-500 to-emerald-500 transition-all" style={{ width: `${progress.percent}%` }} /></div>
+            <Heading>Images to flash</Heading>
+            <div className="flex flex-wrap gap-1.5 px-3 py-2">
+              {[...(factory.bootloader ? ['bootloader'] : []), ...(factory.radio ? ['radio'] : []), ...factory.images.map((i) => i.name)].map((name) => {
+                const img = factory.images.find((i) => i.name === name);
+                return (
+                  <label key={name} className={`flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 ${skip.includes(name) ? 'text-slate-400 line-through' : 'text-slate-100'}`}>
+                    <input type="checkbox" checked={!skip.includes(name)} onChange={(e) => setSkip((prev) => (e.target.checked ? prev.filter((x) => x !== name) : [...prev, name]))} />
+                    {name}{img?.logical ? ' (fastbootd)' : ''}
+                  </label>
+                );
+              })}
             </div>
-          )}
-          <div className="flex flex-wrap gap-2">
-            <button onClick={handleFlash} disabled={!!busy || !image} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold disabled:opacity-40">
-              <Upload className="w-3.5 h-3.5" /> {busy === 'flash' ? 'FLASHING...' : 'FLASH IMAGE'}
-            </button>
-            <button onClick={handleBoot} disabled={!!busy || !image} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-500/20 text-purple-300 border border-purple-500/40 font-bold disabled:opacity-40">
-              <Rocket className="w-3.5 h-3.5" /> BOOT ONCE
-            </button>
-            <button onClick={handleErase} disabled={!!busy} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold disabled:opacity-40">
-              <Trash2 className="w-3.5 h-3.5" /> ERASE PARTITION
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Factory image */}
-      {dev && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3">
-          <span className="font-bold text-slate-200 flex items-center gap-2"><Package className="w-4 h-4 text-amber-400" /> FACTORY IMAGE (FLASH-ALL)</span>
-          <p className="text-[11px] text-slate-400">
-            Open a factory image zip (for example from developers.google.com/android/images) or its inner image-*.zip. The steps follow flash-all.sh and
-            fastboot update: bootloader and radio with a reboot after each, boot/vbmeta-type images in the bootloader, then the dynamic partitions in fastbootd.
-            The whole zip is read into memory, so a very large zip may need its inner image zip instead.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <input type="file" ref={zipRef} accept=".zip" onChange={onFactoryFile} className="hidden" />
-            <button onClick={() => zipRef.current?.click()} disabled={!!busy} className="px-3 py-1 rounded bg-slate-900 text-amber-300 border border-slate-800 font-bold disabled:opacity-40">
-              {busy === 'zip' ? 'READING...' : factory ? factory.fileName : 'OPEN FACTORY ZIP...'}
-            </button>
-          </div>
-          {factory && (
-            <>
-              {factory.requirements.length > 0 && vars && (
-                <div className="space-y-0.5">
-                  {checkRequirements(factory.requirements, vars).map((r) => (
-                    <div key={r.name} className={r.ok ? 'text-emerald-300' : r.name === 'product' ? 'text-rose-300 font-bold' : 'text-amber-300'}>
-                      {r.ok ? '✓' : '✗'} {r.name}: needs {r.want}, device has {r.have ?? 'unknown'}
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="flex flex-wrap gap-2">
-                {[...(factory.bootloader ? ['bootloader'] : []), ...(factory.radio ? ['radio'] : []), ...factory.images.map((i) => i.name)].map((name) => {
-                  const img = factory.images.find((i) => i.name === name);
-                  return (
-                    <label key={name} className={`flex items-center gap-1 px-2 py-0.5 rounded border ${skip.includes(name) ? 'border-slate-800 text-slate-600 line-through' : 'border-slate-700 text-slate-200'}`}>
-                      <input type="checkbox" checked={!skip.includes(name)} onChange={(e) => setSkip((prev) => (e.target.checked ? prev.filter((x) => x !== name) : [...prev, name]))} className="accent-amber-500" />
-                      {name}{img?.logical ? ' (fastbootd)' : ''}
-                    </label>
-                  );
-                })}
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="flex items-center gap-1 text-rose-300"><input type="checkbox" checked={wipe} onChange={(e) => setWipe(e.target.checked)} className="accent-rose-500" /> wipe user data (like flash-all.sh -w)</label>
-                <button onClick={handleFactoryFlash} disabled={!!busy || !unlocked} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold disabled:opacity-40">
-                  <Upload className="w-3.5 h-3.5" /> {busy === 'factory' ? 'FLASHING...' : 'FLASH FACTORY IMAGE'}
-                </button>
-                {!unlocked && <span className="text-amber-300/80">Unlock the bootloader first.</span>}
-              </div>
-              {steps.length > 0 && (
-                <ol className="list-decimal list-inside text-[11px] text-slate-300 space-y-0.5">
-                  {steps.map((st, i) => <li key={i} className={i === steps.length - 1 && busy === 'factory' ? 'text-cyan-300' : ''}>{st}</li>)}
-                </ol>
-              )}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Reboot */}
-      {dev && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-2">
-          <span className="font-bold text-slate-200 flex items-center gap-2"><Power className="w-4 h-4 text-emerald-400" /> REBOOT</span>
-          <div className="flex flex-wrap gap-2">
-            {REBOOT_TARGETS.map((t) => (
-              <button key={t.id} onClick={() => handleReboot(t.id)} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 font-bold disabled:opacity-40">
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* All variables */}
-      {vars && (
-        <details className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl">
-          <summary className="font-bold text-slate-200 cursor-pointer flex items-center gap-2"><Info className="w-4 h-4 text-slate-400" /> ALL VARIABLES ({Object.keys(vars).length})</summary>
-          <div className="mt-2 grid grid-cols-1 @sm:grid-cols-2 gap-x-6 gap-y-0.5 max-h-72 overflow-y-auto text-[11px]">
-            {Object.entries(vars).map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-2 border-b border-slate-900 py-0.5">
-                <span className="text-slate-500 truncate">{k}</span><span className="text-slate-300 truncate">{v}</span>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-
-      {/* Log */}
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-3 shadow-xl">
-        <span className="text-[11px] font-bold text-slate-400">LOG</span>
-        <div className="mt-1 max-h-48 overflow-y-auto space-y-0.5">
-          {log.length === 0 && <p className="text-slate-600 text-[11px]">No activity yet.</p>}
-          {log.map((e, i) => (
-            <div key={i} className="text-[11px] flex gap-2">
-              <span className="text-slate-600">{e.ts}</span>
-              <span className={e.kind === 'err' ? 'text-rose-400' : e.kind === 'ok' ? 'text-emerald-400' : 'text-slate-300'}>{e.msg}</span>
+            <div className="flex flex-wrap items-center gap-3 px-3 pb-3">
+              <label className="flex items-center gap-1 text-rose-300"><input type="checkbox" checked={wipe} onChange={(e) => setWipe(e.target.checked)} /> wipe user data (like flash-all.sh -w)</label>
+              <Btn variant="primary" icon={Upload} title={off} onClick={handleFactoryFlash} disabled={!live || !unlocked}>{busy === 'factory' ? 'Flashing…' : 'Flash factory image'}</Btn>
+              {!unlocked && <span className="text-amber-300">Unlock the bootloader first.</span>}
             </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
+            {steps.length > 0 && (
+              <ol className="list-decimal space-y-0.5 px-8 pb-3 text-slate-100">
+                {steps.map((st, i) => <li key={i} className={i === steps.length - 1 && busy === 'factory' ? 'text-emerald-300' : ''}>{st}</li>)}
+              </ol>
+            )}
+          </>
+        )}
+      </>
+    ),
 
-function Field({ label, value }) {
+    slots: () => (
+      <>
+        <Heading>A/B slots</Heading>
+        {slot ? (
+          <div className="shrink-0">
+            <DroidTable rowKey="id" rows={['a', 'b'].map((id) => ({ id }))} empty=""
+              columns={[
+                { key: 'id', label: 'Slot', render: (r) => <span className="font-bold">slot {r.id.toUpperCase()}{r.id === slot && <span className="ml-2 text-emerald-300">ACTIVE</span>}</span> },
+                { key: 'ok', label: 'Booted OK', render: (r) => viewVars?.[`slot-successful:${r.id}`] ?? '—' },
+                { key: 'bad', label: 'Unbootable', render: (r) => viewVars?.[`slot-unbootable:${r.id}`] ?? '—' },
+                { key: 'retry', label: 'Retries', render: (r) => viewVars?.[`slot-retry-count:${r.id}`] ?? '—' },
+                { key: 'act', label: '', align: 'right', render: (r) => <Btn title={off} disabled={!live || r.id === slot} onClick={() => handleSlot(r.id)}>Set active</Btn> }
+              ]} />
+          </div>
+        ) : <p className="px-3 py-3 text-slate-300">This device reports no slots (A-only).</p>}
+        <Heading>Logical partitions (fastbootd)</Heading>
+        <div className="space-y-2 p-3">
+          {!userspace && <p className="text-amber-300">These need userspace fastboot. Use Reboot, then Fastbootd (userspace).</p>}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <label className="flex items-center gap-1.5 text-slate-300">Name <input value={lpName} onChange={(e) => setLpName(e.target.value)} placeholder="product_b" className={`${INPUT} w-32`} /></label>
+            <label className="flex items-center gap-1.5 text-slate-300">Size <input value={lpSize} onChange={(e) => setLpSize(e.target.value)} className={`${INPUT} w-24`} /></label>
+            <Btn title={off} disabled={!live || !userspace} onClick={() => handleLogical('create')}>Create</Btn>
+            <Btn title={off} disabled={!live || !userspace} onClick={() => handleLogical('resize')}>Resize</Btn>
+            <Btn variant="danger" title={off} disabled={!live || !userspace} onClick={() => handleLogical('delete')}>Delete</Btn>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-slate-300">Pending system update:</span>
+            <Btn variant="warn" title={off} disabled={!live || !userspace} onClick={() => handleLogical('snapshot-cancel')}>Cancel snapshot</Btn>
+            <Btn title={off} disabled={!live || !userspace} onClick={() => handleLogical('snapshot-merge')}>Merge snapshot</Btn>
+          </div>
+        </div>
+      </>
+    ),
+
+    unlock: () => (
+      <>
+        <Heading>Bootloader lock</Heading>
+        <div className="space-y-3 p-3">
+          <p className={`font-display text-3xl font-bold tracking-wider ${unlocked ? 'text-amber-300' : 'text-emerald-300'}`}>{unlocked ? 'BOOTLOADER UNLOCKED' : 'BOOTLOADER LOCKED'}</p>
+          <div className="flex max-w-2xl items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>Unlocking lets you flash custom images, but <b>erases all user data</b>, and the phone asks you to confirm on its own screen. It works only on a device you own and cannot bypass a screen-lock PIN or a Google or Samsung account lock.</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Btn variant="warn" icon={Unlock} title={off} onClick={handleUnlock} disabled={!live || unlocked}>{busy === 'unlock' ? 'Requesting…' : 'Unlock bootloader'}</Btn>
+            <Btn icon={Lock} title={off} onClick={handleLock} disabled={!live || !unlocked}>Re-lock</Btn>
+          </div>
+        </div>
+      </>
+    ),
+
+    reboot: () => (
+      <>
+        <Heading>Reboot</Heading>
+        <div className="flex flex-wrap gap-1.5 p-3">
+          {REBOOT_TARGETS.map((t, i) => <Btn key={t.label} variant={i === 0 ? 'primary' : 'ghost'} icon={Power} title={off} disabled={!live} onClick={() => handleReboot(t.id)}>{t.label}</Btn>)}
+        </div>
+        <Heading>OEM command</Heading>
+        <div className="space-y-2 p-3">
+          <p className="max-w-xl text-slate-200">Vendor-specific, as <code className="text-emerald-300">fastboot oem</code>. The reply appears in the console.</p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-slate-300">oem</span>
+            <input aria-label="OEM command" value={oem} onChange={(e) => setOem(e.target.value)} placeholder="device-info" className={`${INPUT} w-56`} />
+            <Btn title={off} disabled={!live || !oem.trim()} onClick={handleOem}>Send</Btn>
+          </div>
+        </div>
+      </>
+    )
+  };
+
   return (
-    <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-      <span className="text-[10px] text-slate-500 font-bold uppercase block">{label}</span>
-      <span className="text-slate-200 font-semibold break-all">{value ?? '—'}</span>
-    </div>
+    <DeviceManager
+      mode="fastboot" onMode={onMode} sample={sample} facts={facts} nav={NAV} tab={tab} onTab={setTab} empty={empty}
+      status={droidStatus({ sample, connected, busy, failed, unplugged, mode: 'FASTBOOT' })}
+      actions={actions} log={log} onClearLog={() => setLog([])}
+      progress={progress && { pct: progress.percent, label: `Uploading to device${progress.parts > 1 ? ` (piece ${progress.part} of ${progress.parts})` : ''}` }}
+      footer={<span className="min-w-0 break-words">{sample ? 'Sample device: no phone is connected.' : statusMsg}</span>}
+      notices={!webUsbAvailable && (
+        <div className="flex shrink-0 items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-amber-200">
+          <ShieldAlert className="h-4 w-4 shrink-0" /> WebUSB needs a Chromium browser (Chrome/Edge) over HTTPS or localhost.
+        </div>
+      )}
+    >
+      {panes[tab]?.()}
+    </DeviceManager>
   );
 }
