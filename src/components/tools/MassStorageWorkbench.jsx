@@ -1,17 +1,18 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Usb, Power, ShieldAlert, Search, Loader2, Folder, FileText, Download, ChevronRight, Trash2, Square, Hash, FileUp, ScanSearch } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, FileSpreadsheet, FileUp, FlaskConical, Hash, HardDrive, Power, ScanSearch, Search, ShieldAlert, Square, Usb } from 'lucide-react';
 import { MassStorageDevice, requestMassStorageDevice } from '../../utils/massStorageDriver';
 import { DiskReader, readPartitionTable, detectFilesystem, openVolume, fileSectorReader } from '../../utils/diskImage';
-import { imageRange, verifyRange, badSectorMap, formatImageLog } from '../../utils/imaging';
+import { imageRange, verifyRange, formatImageLog } from '../../utils/imaging';
 import { carve } from '../../utils/carve';
-import StatusBadge from '../common/StatusBadge';
-
+import {
+  compareHash, fmtAttrs, fmtBytes, fmtDate, lampFor, listDirectory, listingToCsv, looksLikeText,
+  parseSearchPattern, pictureType, searchBytes, walkVolume, watchUnplug
+} from '../../utils/massStorageSession';
+import { SAMPLE_IMAGE_NAME, buildExampleDisk } from '../../data/samples/mass-storageSample';
+import { ProductShell, Toolbar, ToolbarButton, ToolbarSeparator, SplitPane, EmptyState } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
+import { BadSectorMap, CarveTable, EvidenceTree, FIELD, FileTable, HexView, Properties, SMALL_BUTTON, Tabs, folderKey } from './massStorage/views';
 import { confirmAction, useSessionError } from '../../utils/sessionLog';
-const fmtBytes = (n) => {
-  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0; let v = n;
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  return `${v.toFixed(i ? 2 : 0)} ${u[i]}`;
-};
 
 const saveBlob = (parts, name, type) => {
   const url = URL.createObjectURL(new Blob(parts, type ? { type } : undefined));
@@ -21,54 +22,126 @@ const saveBlob = (parts, name, type) => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
+const safeName = (s) => s.replace(/[^\w.-]+/g, '_');
 
 const MAX_SAVE = 512 * 1024 * 1024;
+const MAX_PICTURE = 32 * 1024 * 1024;
 // Device reads are split so one SCSI command never asks for more than 128 KB at 512-byte blocks.
 const DEVICE_CMD_SECTORS = 256;
+const ROOT = { part: null, path: [] };
 
 export default function MassStorageWorkbench() {
-  const [dev, setDev] = useState(null);
-  const [source, setSource] = useState(null); // { kind: 'device' | 'file', label, blockSize, blocks, readSectors, size? }
-  const [status, setStatus] = useState('offline');
+  const [source, setSource] = useState(null); // { kind: 'device' | 'file', sample?, label, blockSize, blocks, readSectors, size? }
   const [inquiry, setInquiry] = useState(null);
   const [capacity, setCapacity] = useState(null);
-  const [lba, setLba] = useState('0');
-  const [sector, setSector] = useState(null);
-  const [busy, setBusy] = useState('');
-  const [error, setError] = useSessionError('Mass Storage');
-  const [blockedKind, setBlockedKind] = useState('');
   const [table, setTable] = useState(null); // { scheme, partitions: [{ ..., fs }] }
-  const [browser, setBrowser] = useState(null); // { part, vol, path: [{ name, entry }], entries }
+  const [selected, setSelected] = useState(ROOT); // { part, path: [{ name, entry }], free? }
+  const [listings, setListings] = useState({}); // folderKey -> entries
+  const [collapsed, setCollapsed] = useState({});
   const [showDeleted, setShowDeleted] = useState(true);
-  const [preview, setPreview] = useState(null); // { name, text, bytes, truncated }
-  const [dump, setDump] = useState(null); // { label, phase, done, total, startedAt, hashes, badRanges, ... }
+  const [listTab, setListTab] = useState('files');
+  const [viewTab, setViewTab] = useState('hex');
+  const [view, setView] = useState(null); // { kind: 'sector' | 'file', title, bytes, base, text?, url?, note?, rowKey? }
+  const [lba, setLba] = useState('0');
+  const [query, setQuery] = useState('');
+  const [queryMode, setQueryMode] = useState('text');
+  const [searchNote, setSearchNote] = useState(null); // { text, from, mark }
+  const [busy, setBusy] = useState('');
+  const [job, setJob] = useState(null); // { kind, label, done, total }
+  const [dump, setDump] = useState(null); // finished or running imaging/hash result
+  const [expected, setExpected] = useState('');
   const [continueOnError, setContinueOnError] = useState(false);
   const [verifyPass, setVerifyPass] = useState(false);
-  const [carving, setCarving] = useState(null); // { label, done, total } while running
   const [carved, setCarved] = useState(null); // { label, base, files, scannedBytes, cancelled }
-  const [carvePreview, setCarvePreview] = useState(null); // { name, url?, bytes }
-  const readerRef = useRef(null);
+  const [log, setLog] = useState([]);
+  const [unplugged, setUnplugged] = useState(false);
+  const [blockedKind, setBlockedKind] = useState('');
+  const [error, setError] = useSessionError('Mass Storage');
+
   const sourceRef = useRef(null);
+  const readerRef = useRef(null);
   const devRef = useRef(null);
+  const volsRef = useRef(new Map());
+  const loadedRef = useRef(new Set()); // folders already listed for the open evidence
+  const unwatchRef = useRef(() => {});
   const fileInput = useRef(null);
-  const cancelDump = useRef(false);
-  const cancelCarve = useRef(false);
+  const cancel = useRef(false);
   const webUsbAvailable = typeof navigator !== 'undefined' && 'usb' in navigator;
+
   const isFile = source?.kind === 'file';
+  const sample = !!source?.sample;
+  const working = !!job || !!busy;
 
   // Release the claimed interface and stop long jobs if the tool is closed.
   useEffect(() => () => {
-    cancelDump.current = true; cancelCarve.current = true;
+    cancel.current = true;
+    unwatchRef.current();
+    sourceRef.current = null;
     devRef.current?.close().catch(() => {});
   }, []);
-  useEffect(() => () => { if (carvePreview?.url) URL.revokeObjectURL(carvePreview.url); }, [carvePreview]);
+  useEffect(() => () => { if (view?.url) URL.revokeObjectURL(view.url); }, [view]);
 
-  const reset = () => {
-    setInquiry(null); setCapacity(null); setSector(null); setTable(null); setBrowser(null);
-    setPreview(null); setDump(null); setCarved(null); setCarvePreview(null); setCarving(null);
+  const note = (text) => setLog((l) => [...l, { at: new Date().toISOString().slice(11, 19), text }]);
+  // True while `src` is still the open evidence; late results of closed evidence are dropped.
+  const live = (src) => sourceRef.current === src;
+
+  /** Drop the current evidence: stop jobs, release the drive, clear every result. */
+  const release = async () => {
+    cancel.current = true;
+    unwatchRef.current(); unwatchRef.current = () => {};
+    const d = devRef.current;
+    devRef.current = null; sourceRef.current = null; readerRef.current = null; volsRef.current = new Map(); loadedRef.current = new Set();
+    setSource(null); setInquiry(null); setCapacity(null); setTable(null); setSelected(ROOT); setListings({}); setCollapsed({});
+    setView(null); setDump(null); setCarved(null); setJob(null); setBusy(''); setLog([]); setSearchNote(null); setLba('0');
+    setExpected(''); setUnplugged(false); setListTab('files'); setViewTab('hex'); setError(''); setBlockedKind('');
+    try { await d?.close(); } catch (e) { /* already gone */ }
   };
 
-  const scanPartitions = async (src) => {
+  const showSector = async (n, mark = null) => {
+    const src = sourceRef.current;
+    if (!src) return;
+    if (!Number.isInteger(n) || n < 0 || n >= src.blocks) { setError(`LBA must be 0..${src.blocks - 1}.`); return; }
+    setError('');
+    try {
+      const bytes = await src.readSectors(n, 1);
+      if (!live(src)) return;
+      setLba(String(n));
+      setView({ kind: 'sector', title: `Disk sector, LBA ${n.toLocaleString()}`, bytes, base: n * src.blockSize, mark });
+      setViewTab('hex');
+    } catch (err) { if (live(src)) setError(err.message); }
+  };
+  const readTyped = () => showSector(/^\s*\d+\s*$/.test(lba) ? Number(lba) : NaN);
+
+  const volumeFor = async (part) => {
+    const src = sourceRef.current;
+    let vol = volsRef.current.get(part.startLba);
+    if (!vol) {
+      vol = await openVolume(readerRef.current.at(part.startLba * src.blockSize));
+      if (vol) volsRef.current.set(part.startLba, vol);
+    }
+    return vol;
+  };
+
+  const select = async (sel, partitions = table?.partitions) => {
+    setSelected(sel); setListTab('files');
+    if (sel.part === null) { await showSector(0); return; }
+    const part = partitions[sel.part];
+    // Selecting a partition shows its boot sector, as an imager does.
+    if (!sel.path.length && !sel.free) await showSector(part.startLba);
+    const src = sourceRef.current;
+    const key = folderKey(sel.part, sel.path);
+    setCollapsed((c) => ({ ...c, [key]: false }));
+    if (!/FAT/i.test(part.fs?.type || '') || loadedRef.current.has(key)) return;
+    setBusy('browse'); setError('');
+    try {
+      const vol = await volumeFor(part);
+      const entries = await listDirectory(vol, sel.path[sel.path.length - 1]?.entry);
+      if (live(src)) { loadedRef.current.add(key); setListings((l) => ({ ...l, [key]: entries })); }
+    } catch (err) { if (live(src)) setError(err.message); }
+    finally { if (live(src)) setBusy(''); }
+  };
+
+  const scan = async (src) => {
     const reader = new DiskReader((start, n) => src.readSectors(start, Math.max(1, Math.min(n, src.blocks - start))), { blockSize: src.blockSize });
     readerRef.current = reader;
     try {
@@ -77,48 +150,53 @@ export default function MassStorageWorkbench() {
         if (p.sectors === null) p.sectors = src.blocks;
         try { p.fs = await detectFilesystem(reader.at(p.startLba * src.blockSize)); } catch (e) { p.fs = { type: 'unreadable' }; }
       }
+      if (!live(src)) return;
       setTable(pt);
+      note(`Opened ${src.label}: ${pt.scheme === 'none' ? 'no partition table' : pt.scheme.toUpperCase()}, ${pt.partitions.length} partition(s)`);
+      const first = pt.partitions.findIndex((p) => /FAT/i.test(p.fs?.type || ''));
+      if (first < 0) await showSector(0);
+      else if (live(src)) await select({ part: first, path: [] }, pt.partitions);
     } catch (e) {
-      setError(`Partition table: ${e.message}`);
+      if (live(src)) setError(`Partition table: ${e.message}`);
     }
   };
 
   // --- Open a disk image file (the way that works in practice) -------------------
 
-  const openImage = async (file) => {
+  const openImage = async (file, { example = false } = {}) => {
     if (!file) return;
-    setBusy('open'); setError(''); setBlockedKind('');
+    await release();
+    setBusy('open');
     try {
-      try { await dev?.close(); } catch (e) { /* ignore */ }
-      devRef.current = null; setDev(null);
-      reset();
+      if (!file.size) throw new Error('That file is empty.');
       const blockSize = 512;
       const src = {
-        kind: 'file', label: file.name, blockSize, blocks: Math.ceil(file.size / blockSize), size: file.size,
+        kind: 'file', sample: example, label: file.name, blockSize, blocks: Math.ceil(file.size / blockSize), size: file.size,
         readSectors: fileSectorReader(file, blockSize)
       };
-      if (!file.size) throw new Error('That file is empty.');
       sourceRef.current = src; setSource(src);
       setCapacity({ blockSize, blocks: src.blocks, totalBytes: file.size });
-      setStatus('online');
-      await scanPartitions(src);
-    } catch (err) { setError(err.message); setStatus('warning'); }
+      await scan(src);
+    } catch (err) { setError(err.message); }
     finally { setBusy(''); if (fileInput.current) fileInput.current.value = ''; }
   };
+
+  const openExample = () => openImage(new File([buildExampleDisk()], SAMPLE_IMAGE_NAME), { example: true });
 
   // --- Live drive (experimental) ---------------------------------------------------
 
   const connect = async () => {
     if (!confirmAction('Inspect a USB mass-storage device?\n\nChrome usually blocks WebUSB from the mass-storage class, so this often fails; opening a disk image file is the dependable route.\n\nIf it does connect, it CLAIMS the drive for this tab, taking it away from the operating system for the session. Use a drive that is NOT mounted/in use. This tool is read-only (no writes), but unmounting an in-use disk can still disrupt the OS.')) return;
-    setBusy('connect'); setError(''); setBlockedKind('');
+    await release();
+    setBusy('connect');
+    let d = null;
     try {
       const transport = await requestMassStorageDevice();
-      const d = new MassStorageDevice(transport);
+      d = new MassStorageDevice(transport);
       await d.open();
       await d.testUnitReady();
-      setInquiry(await d.inquiry());
+      const info = await d.inquiry();
       const cap = await d.readCapacity();
-      setCapacity(cap);
       const readSectors = async (start, n) => {
         if (n <= DEVICE_CMD_SECTORS) return d.read(start, n);
         const out = new Uint8Array(n * cap.blockSize);
@@ -128,77 +206,88 @@ export default function MassStorageWorkbench() {
         }
         return out;
       };
-      const src = { kind: 'device', label: 'drive', blockSize: cap.blockSize, blocks: cap.blocks, readSectors };
-      sourceRef.current = src; setSource(src);
-      devRef.current = d; setDev(d); setStatus('online');
-      await scanPartitions(src);
-    } catch (err) { setError(err.message); setBlockedKind(err.kind || ''); setStatus('warning'); }
-    finally { setBusy(''); }
+      const label = [info.vendor, info.product].filter(Boolean).join(' ') || 'USB drive';
+      const src = { kind: 'device', label, blockSize: cap.blockSize, blocks: cap.blocks, readSectors };
+      devRef.current = d; sourceRef.current = src;
+      unwatchRef.current = watchUnplug(navigator.usb, transport.device, () => {
+        release().then(() => { setUnplugged(true); setError('The drive was unplugged. Anything not already saved is gone.'); });
+      });
+      setSource(src); setInquiry(info); setCapacity(cap);
+      await scan(src);
+    } catch (err) {
+      d?.close().catch(() => {});
+      setError(err.message); setBlockedKind(err.kind || '');
+    } finally { setBusy(''); }
   };
 
-  const disconnect = async () => {
-    cancelDump.current = true; cancelCarve.current = true;
-    try { await dev?.close(); } catch (e) { /* ignore */ }
-    devRef.current = null; sourceRef.current = null;
-    setDev(null); setSource(null); setStatus('offline'); reset();
+  // --- Files ---------------------------------------------------------------------
+
+  const part = selected.part !== null ? table?.partitions[selected.part] : null;
+  const listing = part ? listings[folderKey(selected.part, selected.path)] : null;
+
+  /** Byte-range read straight from the source (no chunk cache), for long sequential scans. */
+  const rawRead = async (offset, length) => {
+    const src = sourceRef.current;
+    if (!src) throw new Error('The evidence was closed.');
+    const bs = src.blockSize;
+    const out = new Uint8Array(length);
+    const first = Math.floor(offset / bs);
+    const last = Math.min(src.blocks, Math.ceil((offset + length) / bs));
+    if (last <= first) return out;
+    const d = await src.readSectors(first, last - first);
+    const from = offset - first * bs;
+    out.set(d.subarray(from, Math.min(d.length, from + length)));
+    return out;
   };
 
-  const readSector = async () => {
-    if (!source) return;
-    setBusy('read'); setError('');
+  const preview = (title, bytes, size, rowKey) => {
+    const type = pictureType(bytes);
+    const url = type && bytes.length >= size ? URL.createObjectURL(new Blob([bytes], { type })) : null;
+    const text = looksLikeText(bytes) ? new TextDecoder().decode(bytes) : null;
+    setView({ kind: 'file', title, bytes, base: 0, url, text, rowKey, note: size > bytes.length ? `first ${fmtBytes(bytes.length)} of ${fmtBytes(size)}` : fmtBytes(size) });
+    setViewTab(url ? 'picture' : text !== null ? 'text' : 'hex');
+  };
+
+  const openEntry = async (entry, rowKey) => {
+    if (entry.isDir) {
+      if (!entry.deleted) await select({ part: selected.part, path: [...selected.path, { name: entry.name, entry }] });
+      return;
+    }
+    const src = sourceRef.current;
+    setBusy('file'); setError('');
     try {
-      const n = parseInt(lba, 10);
-      if (Number.isNaN(n) || n < 0 || (capacity && n >= capacity.blocks)) throw new Error(`LBA must be 0..${(capacity?.blocks ?? 1) - 1}.`);
-      setSector({ lba: n, data: await source.readSectors(n, 1) });
-    } catch (err) { setError(err.message); }
-    finally { setBusy(''); }
-  };
-
-  // --- File browser ---------------------------------------------------------
-
-  const browse = async (part) => {
-    setBusy('browse'); setError(''); setPreview(null);
-    try {
-      const vol = await openVolume(readerRef.current.at(part.startLba * capacity.blockSize));
-      if (!vol) throw new Error(`${part.fs?.type || 'This filesystem'} can't be browsed here (FAT12/16/32 and exFAT can). Hash or image the partition and open it in Autopsy / The Sleuth Kit, or run the file carver on it.`);
-      setBrowser({ part, vol, path: [], entries: await vol.list() });
-    } catch (err) { setError(err.message); }
-    finally { setBusy(''); }
-  };
-
-  const showDir = async (path) => {
-    setBusy('browse'); setPreview(null);
-    try {
-      const vol = browser.vol;
-      const last = path[path.length - 1]?.entry;
-      const entries = !last ? await vol.list() : vol.type === 'exFAT' ? await vol.list(last) : await vol.list(last.cluster);
-      setBrowser({ ...browser, path, entries });
-    } catch (err) { setError(err.message); }
-    finally { setBusy(''); }
-  };
-
-  const readEntry = (entry) => {
-    if (entry.size > MAX_SAVE) throw new Error('Files over 512 MB are better copied out of a full image.');
-    return browser.vol.readFile(entry);
+      const vol = await volumeFor(part);
+      // Pictures are read whole so they can be shown; everything else is cut at 64 KB.
+      const max = /\.(jpe?g|png|gif)$/i.test(entry.name) && entry.size <= MAX_PICTURE ? entry.size : 64 * 1024;
+      const bytes = await vol.readFile({ ...entry, size: Math.min(entry.size, max), validSize: Math.min(entry.validSize ?? entry.size, max) });
+      if (live(src)) preview(entry.name, bytes, entry.size, rowKey);
+    } catch (err) { if (live(src)) setError(err.message); }
+    finally { if (live(src)) setBusy(''); }
   };
 
   const saveFile = async (entry) => {
+    const src = sourceRef.current;
     setBusy('file'); setError('');
     try {
-      saveBlob([await readEntry(entry)], entry.name.replace(/^\?/, '_'));
-    } catch (err) { setError(err.message); }
-    finally { setBusy(''); }
+      if (entry.size > MAX_SAVE) throw new Error('Files over 512 MB are better copied out of a full image.');
+      const vol = await volumeFor(part);
+      saveBlob([await vol.readFile(entry)], entry.name.replace(/^\?/, '_'));
+      note(`${entry.deleted ? 'Recovered' : 'Saved'} ${entry.name} (${fmtBytes(entry.size)})`);
+    } catch (err) { if (live(src)) setError(err.message); }
+    finally { if (live(src)) setBusy(''); }
   };
 
-  const previewFile = async (entry) => {
-    setBusy('file'); setError('');
+  const exportListing = async () => {
+    const src = sourceRef.current;
+    cancel.current = false;
+    setError(''); setJob({ kind: 'exporting', label: 'file listing' });
     try {
-      const max = 64 * 1024;
-      const data = await readEntry({ ...entry, size: Math.min(entry.size, max), validSize: Math.min(entry.validSize ?? entry.size, max) });
-      const isText = data.length > 0 && data.every((b) => b === 9 || b === 10 || b === 13 || b >= 32) && !data.includes(0x7f);
-      setPreview({ name: entry.name, text: isText ? new TextDecoder().decode(data) : null, bytes: data, truncated: entry.size > data.length });
-    } catch (err) { setError(err.message); }
-    finally { setBusy(''); }
+      const rows = await walkVolume(await volumeFor(part), { shouldCancel: () => cancel.current });
+      if (!live(src) || cancel.current) return;
+      saveBlob([listingToCsv(rows)], `${safeName(src.label)}-p${part.index}-files.csv`, 'text/csv');
+      note(`Exported file listing of partition ${part.index}: ${rows.length} entries, ${rows.filter((r) => r.entry.deleted).length} deleted`);
+    } catch (err) { if (live(src)) setError(err.message); }
+    finally { if (live(src)) setJob(null); }
   };
 
   // --- Imaging / hashing ----------------------------------------------------
@@ -214,7 +303,7 @@ export default function MassStorageWorkbench() {
     const bs = src.blockSize;
     const hashOnly = src.kind === 'file';
     const total = hashOnly ? Math.min(sectors * bs, Math.max(0, src.size - startLba * bs)) : sectors * bs;
-    const name = `${label.replace(/[^\w.-]+/g, '_')}.img`;
+    const name = `${safeName(label)}.img`;
     let writable = null;
     const parts = [];
     if (!hashOnly && window.showSaveFilePicker) {
@@ -226,471 +315,362 @@ export default function MassStorageWorkbench() {
       }
     }
     if (!hashOnly && !writable && total > 1024 * 1024 * 1024) { setError('Images over 1 GB need a browser that can save straight to disk (Chrome or Edge).'); return; }
-    cancelDump.current = false;
-    setError('');
+    cancel.current = false;
+    setError(''); setDump(null);
     const startedAt = performance.now();
     const common = {
       readSectors: src.readSectors, startLba, sectors, blockSize: bs, byteLength: total,
       chunkSectors: hashOnly ? 2048 : 128, continueOnError: !hashOnly && continueOnError,
-      recover: devRef.current ? () => devRef.current.resetRecovery() : null,
-      shouldCancel: () => cancelDump.current
+      recover: devRef.current ? () => devRef.current?.resetRecovery() : null,
+      shouldCancel: () => cancel.current
     };
-    const base = { label, hashOnly, startLba, sectors, total, startedAt };
-    setDump({ ...base, phase: hashOnly ? 'hashing' : 'imaging', done: 0, badSectors: 0 });
+    const kind = hashOnly ? 'hashing' : 'imaging';
+    const progress = (k) => (p) => { if (live(src)) setJob({ kind: k, label, done: p.done, total, startedAt }); };
+    setJob({ kind, label, done: 0, total, startedAt });
     try {
       const res = await imageRange({
         ...common,
         write: writable ? (d) => writable.write(d) : hashOnly ? null : async (d) => { parts.push(d); },
-        onProgress: (p) => setDump((cur) => ({ ...(cur || base), ...base, phase: hashOnly ? 'hashing' : 'imaging', done: p.done, badSectors: p.badSectors }))
+        onProgress: progress(kind)
       });
       if (writable) await writable.close(); else if (!hashOnly) saveBlob(parts, name);
       let verify = null;
       if (verifyPass && !hashOnly) {
-        setDump({ ...base, phase: 'verifying', done: 0, badSectors: res.badSectors, hashes: res.hashes, badRanges: res.badRanges });
-        const v = await verifyRange({
-          ...common,
-          onProgress: (p) => setDump((cur) => ({ ...(cur || base), phase: 'verifying', done: p.done }))
-        }, res.hashes.sha256);
+        setJob({ kind: 'verifying', label, done: 0, total, startedAt });
+        const v = await verifyRange({ ...common, onProgress: progress('verifying') }, res.hashes.sha256);
         verify = { ok: v.ok, sha256: v.hashes.sha256 };
       }
-      setDump({ ...base, phase: 'done', done: total, hashes: res.hashes, badRanges: res.badRanges, badSectors: res.badSectors, verify, seconds: (performance.now() - startedAt) / 1000 });
+      if (!live(src)) return;
+      setDump({ label, startLba, sectors, total, hashes: res.hashes, badRanges: res.badRanges, badSectors: res.badSectors, verify, seconds: (performance.now() - startedAt) / 1000 });
+      note(`${hashOnly ? 'Hashed' : 'Imaged'} ${label}: ${fmtBytes(total)}, SHA-256 ${res.hashes.sha256}${res.badSectors ? `, ${res.badSectors} unreadable sectors` : ''}`);
+      if (res.badSectors) setListTab('log');
     } catch (err) {
       if (writable) { try { await writable.abort(); } catch (e) { /* ignore */ } }
-      setError(err.message);
-      setDump(null);
-    }
+      if (live(src)) { setError(err.message); note(`${label}: ${err.message}`); }
+    } finally { if (live(src)) setJob(null); }
   };
 
   const downloadLog = () => {
-    if (!dump?.hashes) return;
     saveBlob([formatImageLog({ name: dump.label, startLba: dump.startLba, sectors: dump.sectors, blockSize: source.blockSize, hashes: dump.hashes, badRanges: dump.badRanges })],
-      `${dump.label.replace(/[^\w.-]+/g, '_')}-imaging-log.txt`, 'text/plain');
+      `${safeName(dump.label)}-imaging-log.txt`, 'text/plain');
   };
 
   // --- Carving --------------------------------------------------------------
 
-  /** Byte-range read straight from the source (no chunk cache), used for the long sequential carve scan. */
-  const rawRead = (offset, length) => {
-    const src = sourceRef.current;
-    const bs = src.blockSize;
-    const first = Math.floor(offset / bs);
-    const last = Math.min(src.blocks, Math.ceil((offset + length) / bs));
-    if (last <= first) return Promise.resolve(new Uint8Array(length));
-    return src.readSectors(first, last - first).then((d) => {
-      const out = new Uint8Array(length);
-      const from = offset - first * bs;
-      out.set(d.subarray(from, Math.min(d.length, from + length)));
-      return out;
-    });
-  };
-
   const runCarve = async (label, startLba, sectors, { freeSpaceOf } = {}) => {
     const src = sourceRef.current;
     if (!src) return;
-    const bs = src.blockSize;
-    const base = startLba * bs;
-    const length = Math.min(sectors * bs, (src.size ?? src.blocks * bs) - base);
-    cancelCarve.current = false;
-    setError(''); setCarved(null); setCarvePreview(null);
-    setCarving({ label, done: 0, total: length });
+    const base = startLba * src.blockSize;
+    const length = Math.min(sectors * src.blockSize, (src.size ?? src.blocks * src.blockSize) - base);
+    cancel.current = false;
+    setError(''); setCarved(null);
+    setJob({ kind: 'carving', label, done: 0, total: length });
     try {
       let ranges = null;
       if (freeSpaceOf) {
-        const vol = await openVolume(readerRef.current.at(base));
+        const vol = await volumeFor(freeSpaceOf);
         if (!vol || typeof vol.freeRanges !== 'function') throw new Error('Free-space carving needs a FAT volume (exFAT and other filesystems: carve the whole partition).');
         ranges = await vol.freeRanges();
         if (!ranges.length) throw new Error('This volume has no unallocated clusters.');
       }
       const res = await carve((o, n) => rawRead(base + o, n), length, {
-        ranges, shouldCancel: () => cancelCarve.current,
-        onProgress: (p) => setCarving({ label, done: p.done, total: p.total })
+        ranges, shouldCancel: () => cancel.current,
+        onProgress: (p) => { if (live(src)) setJob({ kind: 'carving', label, done: p.done, total: p.total }); }
       });
-      setCarved({ label: freeSpaceOf ? `${label} (unallocated space)` : label, base, ...res });
-    } catch (err) { setError(err.message); }
-    finally { setCarving(null); }
+      if (!live(src)) return;
+      const what = freeSpaceOf ? `${label} (unallocated space)` : label;
+      setCarved({ label: what, base, ...res });
+      setListTab('carved');
+      note(`Carved ${what}: ${res.files.length} file(s) in ${fmtBytes(res.scannedBytes)}${res.cancelled ? ', cancelled early' : ''}`);
+    } catch (err) { if (live(src)) setError(err.message); }
+    finally { if (live(src)) setJob(null); }
   };
 
-  const readCarved = (f) => {
-    if (f.length > MAX_SAVE) throw new Error('Carved files over 512 MB are better cut out of the image with dd.');
-    return rawRead(carved.base + f.offset, f.length);
+  const openCarved = async (f, rowKey) => {
+    const src = sourceRef.current;
+    setBusy('file'); setError('');
+    try {
+      const picture = /^image\//.test(f.mime) && f.length <= MAX_PICTURE;
+      const bytes = await rawRead(carved.base + f.offset, picture ? f.length : Math.min(f.length, 64 * 1024));
+      if (live(src)) preview(`Carved ${f.label} at byte ${(carved.base + f.offset).toLocaleString()}`, bytes, f.length, rowKey);
+    } catch (err) { if (live(src)) setError(err.message); }
+    finally { if (live(src)) setBusy(''); }
   };
 
   const saveCarved = async (f) => {
-    setBusy('file'); setError('');
-    try { saveBlob([await readCarved(f)], `carved_${(carved.base + f.offset).toString(16)}.${f.ext}`, f.mime); }
-    catch (err) { setError(err.message); }
-    finally { setBusy(''); }
-  };
-
-  const viewCarved = async (f) => {
+    const src = sourceRef.current;
     setBusy('file'); setError('');
     try {
-      const isImage = /^image\/(jpeg|png|gif)$/.test(f.mime) && f.length <= 32 * 1024 * 1024;
-      const bytes = await (isImage ? readCarved(f) : rawRead(carved.base + f.offset, Math.min(f.length, 4096)));
-      setCarvePreview({ name: `${f.label} at byte ${(carved.base + f.offset).toLocaleString()}`, bytes: bytes.subarray(0, 4096), url: isImage ? URL.createObjectURL(new Blob([bytes], { type: f.mime })) : null });
-    } catch (err) { setError(err.message); }
-    finally { setBusy(''); }
+      if (f.length > MAX_SAVE) throw new Error('Carved files over 512 MB are better cut out of the image with dd.');
+      saveBlob([await rawRead(carved.base + f.offset, f.length)], `carved_${(carved.base + f.offset).toString(16)}.${f.ext}`, f.mime);
+    } catch (err) { if (live(src)) setError(err.message); }
+    finally { if (live(src)) setBusy(''); }
   };
 
-  const dumping = !!(dump && dump.phase !== 'done');
-  const working = dumping || !!carving;
-  const btnSm = 'px-2 py-0.5 rounded border font-bold disabled:opacity-40';
-  const online = !!source;
+  // --- Search -----------------------------------------------------------------
 
-  return (
-    <div className="space-y-4 font-mono text-xs">
+  const find = async () => {
+    const src = sourceRef.current;
+    if (!src) return;
+    let pattern;
+    try { pattern = parseSearchPattern(query, queryMode); } catch (e) { setSearchNote({ bad: true, text: e.message }); return; }
+    const key = `${queryMode}:${query}`;
+    const from = searchNote?.key === key ? searchNote.next : 0;
+    const total = src.size ?? src.blocks * src.blockSize;
+    cancel.current = false;
+    setError(''); setSearchNote(null);
+    setJob({ kind: 'searching', label: query, done: 0, total: total - from });
+    try {
+      const at = await searchBytes(rawRead, total, pattern, from, {
+        shouldCancel: () => cancel.current,
+        onProgress: (p) => { if (live(src)) setJob({ kind: 'searching', label: query, ...p }); }
+      });
+      if (!live(src) || at === null) return;
+      if (at < 0) { setSearchNote({ bad: true, text: from ? 'No more matches. Find again to restart from byte 0.' : 'Not found.' }); return; }
+      setSearchNote({ key, next: at + 1, text: `Found at byte ${at.toLocaleString()} (LBA ${Math.floor(at / src.blockSize).toLocaleString()})` });
+      await showSector(Math.floor(at / src.blockSize), { offset: at, length: pattern.length });
+    } catch (err) { if (live(src)) setError(err.message); }
+    finally { if (live(src)) setJob(null); }
+  };
 
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
-          <div>
-            <p className="text-[11px] text-slate-400 max-w-3xl">
-              Open a raw disk image (.img / .dd / .raw / .bin) or inspect a drive: SCSI identity and capacity, partition table (MBR / GPT), filesystems,
-              FAT and exFAT browsing with deleted-file recovery, raw sectors, MD5 / SHA-1 / SHA-256 hashes, imaging that survives bad sectors, and signature file carving.
-              Read-only: nothing is ever written to the source, and no WRITE command is implemented.
-              Chrome blocks WebUSB from the mass-storage class on most systems, so image files are the dependable route; reading an image never leaves your browser.
-            </p>
-          </div>
-          <StatusBadge status={status} label={status === 'online' ? (isFile ? 'IMAGE' : 'SCSI') : status === 'warning' ? 'ERR' : 'IDLE'} value={isFile ? 'Image file' : dev ? 'Connected' : 'Offline'} />
-        </div>
+  // --- What the toolbar acts on ------------------------------------------------
 
-        {!webUsbAvailable && (
-          <div className="mt-3 flex items-start gap-2 p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200">
-            <ShieldAlert className="w-4 h-4 shrink-0" /> WebUSB needs a Chromium browser (Chrome/Edge) over HTTPS or localhost. Opening a disk image file works in any browser.
-          </div>
-        )}
-        {error && (
-          <div className="mt-3 flex items-start gap-2 p-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 font-bold">
-            <ShieldAlert className="w-4 h-4 shrink-0" />
-            <div className="space-y-2">
-              <div>{error}</div>
-              {blockedKind && (
-                <button onClick={() => fileInput.current?.click()} className="flex items-center gap-1.5 px-3 py-1 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 font-bold">
-                  <FileUp className="w-3.5 h-3.5" /> OPEN DISK IMAGE FILE INSTEAD
-                </button>
-              )}
-            </div>
-          </div>
-        )}
+  const target = part
+    ? { label: `${source.label} partition ${part.index}`, short: `partition ${part.index}`, startLba: part.startLba, sectors: part.sectors }
+    : source && { label: `${source.label} full`, short: isFile ? 'image' : 'drive', startLba: 0, sectors: source.blocks };
+  const browsable = !!part && /FAT/i.test(part.fs?.type || '');
+  const hashed = dump && target && dump.startLba === target.startLba && dump.sectors === target.sectors;
+  const primary = !hashed ? 'hash' : !carved ? 'carve' : browsable ? 'export' : 'carve';
+  const runTarget = (free) => runCarve(target.short, target.startLba, target.sectors, free ? { freeSpaceOf: part } : {});
 
-        <input ref={fileInput} type="file" className="hidden" data-testid="image-file-input" onChange={(e) => openImage(e.target.files?.[0])} />
-        <div className="pt-3 flex flex-wrap items-center gap-2">
-          <button onClick={() => fileInput.current?.click()} disabled={!!busy || working} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-600 text-slate-950 text-xs font-bold disabled:opacity-40">
-            {busy === 'open' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileUp className="w-3.5 h-3.5" />} OPEN DISK IMAGE FILE
-          </button>
-          {!dev ? (
-            <button onClick={() => connect()} disabled={!webUsbAvailable || !!busy || working} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 text-xs font-bold disabled:opacity-40" title="Chrome normally refuses WebUSB access to the mass-storage class">
-              {busy === 'connect' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Usb className="w-3.5 h-3.5" />} LIVE DRIVE (WEBUSB, EXPERIMENTAL)
-            </button>
-          ) : null}
-          {online && (
-            <button onClick={disconnect} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs font-bold">
-              <Power className="w-3.5 h-3.5" /> {isFile ? 'CLOSE IMAGE' : 'DISCONNECT'}
-            </button>
+  const toolbar = (
+    <Toolbar>
+      <ToolbarButton icon={FileUp} label="Open image" title="Open a raw disk image file (.img .dd .raw .bin)" onClick={() => fileInput.current?.click()} disabled={working} />
+      <ToolbarButton icon={FlaskConical} label="Load example image" title="A small made-up disk built in your browser" onClick={openExample} disabled={working} />
+      <ToolbarButton icon={Usb} label="Live drive" onClick={connect} disabled={!webUsbAvailable || working || sample || !!devRef.current}
+        title={sample ? 'Close the example image first' : !webUsbAvailable ? 'This browser has no WebUSB' : 'Experimental: Chrome normally refuses WebUSB access to the mass-storage class'} />
+      {source && (
+        <>
+          <ToolbarSeparator />
+          <ToolbarButton icon={isFile ? Hash : Download} label={`${isFile ? 'Hash' : 'Image'} ${target.short}`} variant={primary === 'hash' && !job ? 'primary' : 'ghost'}
+            onClick={() => dumpRange(target.label, target.startLba, target.sectors)} disabled={working} title={`${fmtBytes(target.sectors * source.blockSize)}: MD5, SHA-1 and SHA-256 in one pass`} />
+          <ToolbarButton icon={ScanSearch} label={selected.free ? 'Carve free space' : 'Carve'} variant={primary === 'carve' && !job ? 'primary' : 'ghost'}
+            onClick={() => runTarget(selected.free)} disabled={working} title="Find files by their signatures" />
+          {browsable && /^FAT/.test(part.fs.type) && !selected.free && (
+            <ToolbarButton icon={ScanSearch} label="Carve free" onClick={() => runTarget(true)} disabled={working} title="Only clusters the FAT marks free, where deleted data lives" />
           )}
+          {browsable && <ToolbarButton icon={FileSpreadsheet} label="Export listing" variant={primary === 'export' && !job ? 'primary' : 'ghost'} onClick={exportListing} disabled={working} title="CSV of every file and folder on this partition, deleted ones included" />}
+          {job && <ToolbarButton icon={Square} label="Cancel" variant="danger" onClick={() => { cancel.current = true; }} />}
+          <ToolbarSeparator />
+          <ToolbarButton icon={Power} label={isFile ? 'Close' : 'Disconnect'} onClick={release} />
+        </>
+      )}
+      {source && !isFile && (
+        <span className="flex flex-wrap items-center gap-3 pl-1 text-xs text-slate-200">
+          <label className="flex items-center gap-1" title="Zero-fill sectors that cannot be read and keep going; the unreadable ranges are logged. Off: the first read error stops the job.">
+            <input type="checkbox" checked={continueOnError} onChange={(e) => setContinueOnError(e.target.checked)} className="accent-teal-500" /> continue past bad sectors
+          </label>
+          <label className="flex items-center gap-1" title="After imaging, read the source again and compare SHA-256.">
+            <input type="checkbox" checked={verifyPass} onChange={(e) => setVerifyPass(e.target.checked)} className="accent-teal-500" /> verify pass
+          </label>
+        </span>
+      )}
+    </Toolbar>
+  );
+
+  // --- Hash strip (status bar) -------------------------------------------------
+
+  const percent = job?.total ? Math.min(100, (job.done / job.total) * 100) : 0;
+  const rate = job?.startedAt && job.done ? job.done / ((performance.now() - job.startedAt) / 1000) : 0;
+  const match = compareHash(expected, dump?.hashes);
+  const footer = source && (
+    <div className="w-full min-w-0 space-y-1.5 text-xs" data-testid="hash-strip">
+      {job && (
+        <div className="flex flex-wrap items-center gap-2 text-slate-100">
+          <span className="font-bold uppercase text-teal-200">{job.kind}</span>
+          <span className="truncate">{job.label}</span>
+          <div role="progressbar" aria-label="Progress" aria-valuenow={Math.round(percent)} className="h-2 min-w-[8rem] flex-1 overflow-hidden rounded bg-slate-800">
+            <div className="h-2 bg-teal-400" style={{ width: `${percent}%` }} />
+          </div>
+          {job.total ? <span>{fmtBytes(job.done || 0)} / {fmtBytes(job.total)}</span> : null}
+          {rate > 0 && <span className="text-slate-300">{fmtBytes(rate)}/s, about {Math.round((job.total - job.done) / rate)} s left</span>}
         </div>
-        {!online && <p className="pt-2 text-[10px] text-slate-500">Live drive mode is experimental: Chrome usually blocks the storage class for WebUSB, and the page then explains why.</p>}
+      )}
+      <dl className="flex flex-wrap gap-x-5 gap-y-0.5">
+        {[['MD5', 'md5'], ['SHA-1', 'sha1'], ['SHA-256', 'sha256']].map(([name, key]) => (
+          <div key={key} className="flex min-w-0 gap-2">
+            <dt className="shrink-0 font-bold text-slate-300">{name}</dt>
+            <dd className={`min-w-0 break-all ${dump ? 'text-teal-200' : 'text-slate-400'}`}>{dump ? dump.hashes[key] : 'not computed'}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="flex flex-wrap items-center gap-2">
+        {dump && <span className="text-slate-300">of {dump.label} ({fmtBytes(dump.total)}, {dump.seconds.toFixed(1)} s)</span>}
+        {dump?.badSectors > 0 && <span className="font-bold text-rose-300">{dump.badSectors.toLocaleString()} unreadable sectors zero-filled</span>}
+        {dump?.verify && (
+          <span className={`font-bold ${dump.verify.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+            {dump.verify.ok ? 'Verify pass: re-read matches the image.' : `Verify pass MISMATCH: re-read SHA-256 ${dump.verify.sha256}. The source gave different data on the second read.`}
+          </span>
+        )}
+        <input value={expected} onChange={(e) => setExpected(e.target.value)} aria-label="Expected hash" placeholder="Paste expected MD5 / SHA-1 / SHA-256" className={`${FIELD} min-w-0 flex-1 basis-56`} />
+        {match && <span role="alert" className={`font-bold ${match.ok ? 'text-emerald-300' : 'text-rose-300'}`}>{match.text}</span>}
+        {dump && <button type="button" onClick={downloadLog} className={SMALL_BUTTON}><Download className="h-3 w-3" />Hash log</button>}
       </div>
+    </div>
+  );
 
-      {isFile && capacity && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl grid grid-cols-2 @sm:grid-cols-4 gap-3">
-          <Field label="Image file" value={source.label} />
-          <Field label="Size" value={`${fmtBytes(capacity.totalBytes)} (${capacity.totalBytes.toLocaleString()} B)`} />
-          <Field label="Sectors (512 B)" value={capacity.blocks.toLocaleString()} />
-          <Field label="Access" value="read-only, range-sliced" />
+  // --- Properties of the selected tree node -------------------------------------
+
+  const properties = () => {
+    if (part) {
+      return [
+        ['Type', part.typeName], ...(part.name ? [['Name', part.name]] : []), ['Filesystem', part.fs?.type],
+        ...(part.fs?.label ? [['Label', part.fs.label]] : []), ...(part.fs?.serial ? [['Serial', part.fs.serial]] : []), ...(part.fs?.uuid ? [['UUID', part.fs.uuid]] : []),
+        ...(part.fs?.clusterSize ? [['Cluster size', `${part.fs.clusterSize.toLocaleString()} B`]] : []),
+        ['Start LBA', part.startLba.toLocaleString()], ['Sectors', part.sectors.toLocaleString()], ['Size', fmtBytes(part.sectors * source.blockSize)],
+        ...(part.bootable ? [['Boot flag', 'active']] : [])
+      ];
+    }
+    const scheme = table?.scheme === 'gpt' ? `GPT ${table.diskGuid}` : table?.scheme === 'mbr' ? `MBR, disk ID ${table.diskId}` : 'no partition table';
+    return [
+      ...(inquiry ? [['Vendor', inquiry.vendor], ['Product', inquiry.product], ['Revision', inquiry.revision], ['Device type', inquiry.peripheralName], ['Removable', inquiry.removable ? 'yes' : 'no']] : [['Image file', source.label]]),
+      ['Size', `${fmtBytes(capacity.totalBytes)} (${capacity.totalBytes.toLocaleString()} B)`], ['Sector size', `${capacity.blockSize} B`],
+      ['Sectors', `${capacity.blocks.toLocaleString()}${capacity.capacity16 ? ' (READ CAPACITY 16)' : ''}`], ['Table', scheme], ['Access', 'read-only']
+    ];
+  };
+
+  const visible = (listing || []).filter((e) => showDeleted || !e.deleted);
+  const deletedCount = (listing || []).filter((e) => e.deleted).length;
+  const crumbs = part ? [`partition ${part.index}`, ...selected.path.map((p) => p.name), ...(selected.free ? ['unallocated space'] : [])].join(' / ') : source?.label;
+
+  const listBody = () => {
+    if (listTab === 'carved') {
+      return carved
+        ? <CarveTable carved={carved} selectedKey={view?.rowKey} onOpen={openCarved} onSave={saveCarved} busy={working} />
+        : <p className="p-3 text-xs text-slate-300">Nothing carved yet. Pick the disk, a partition or its unallocated space in the tree, then press Carve.</p>;
+    }
+    if (listTab === 'log') {
+      return (
+        <div className="space-y-3 p-3 text-xs">
+          {dump?.badRanges?.length > 0 && <BadSectorMap dump={dump} />}
+          <ol className="space-y-0.5">
+            {log.map((l, i) => <li key={i} className="flex gap-3"><span className="shrink-0 text-slate-400">{l.at}Z</span><span className="min-w-0 break-all text-slate-100">{l.text}</span></li>)}
+          </ol>
         </div>
-      )}
-
-      {inquiry && capacity && !isFile && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl grid grid-cols-2 @sm:grid-cols-4 gap-3">
-          <Field label="Vendor" value={inquiry.vendor} />
-          <Field label="Product" value={inquiry.product} />
-          <Field label="Revision" value={inquiry.revision} />
-          <Field label="Type" value={inquiry.peripheralName} />
-          <Field label="Removable" value={inquiry.removable ? 'yes' : 'no'} />
-          <Field label="Block size" value={`${capacity.blockSize} B`} />
-          <Field label="Blocks" value={`${capacity.blocks.toLocaleString()}${capacity.capacity16 ? ' (READ CAPACITY 16)' : ''}`} />
-          <Field label="Capacity" value={fmtBytes(capacity.totalBytes)} />
-        </div>
-      )}
-
-      {online && table && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-bold text-slate-200">
-              PARTITIONS{' '}
-              <span className="text-slate-500 font-normal">
-                ({table.scheme === 'gpt' ? `GPT, disk ${table.diskGuid}` : table.scheme === 'mbr' ? `MBR, disk ID ${table.diskId}` : 'no partition table'})
-              </span>
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <button onClick={() => runCarve(isFile ? source.label : 'drive', 0, capacity.blocks)} disabled={!!busy || working} className="flex items-center gap-1 px-3 py-1 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold disabled:opacity-40">
-                <ScanSearch className="w-3.5 h-3.5" /> CARVE FILES (WHOLE {isFile ? 'IMAGE' : 'DRIVE'})
-              </button>
-              <button onClick={() => dumpRange(isFile ? `${source.label}-full` : `${inquiry?.product || 'drive'}-full`, 0, capacity.blocks)} disabled={!!busy || working} className="flex items-center gap-1 px-3 py-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold disabled:opacity-40">
-                {isFile ? <Hash className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />} {isFile ? 'HASH IMAGE' : 'IMAGE WHOLE DRIVE'} ({fmtBytes(capacity.totalBytes)})
-              </button>
-            </div>
-          </div>
-          {!isFile && (
-            <div className="flex flex-wrap items-center gap-4 text-slate-400">
-              <label className="flex items-center gap-1" title="Zero-fill sectors that cannot be read and keep going; the unreadable ranges are logged. Off: the first read error stops the job.">
-                <input type="checkbox" checked={continueOnError} onChange={(e) => setContinueOnError(e.target.checked)} className="accent-amber-500" /> continue past bad sectors (zero-fill and log)
-              </label>
-              <label className="flex items-center gap-1" title="After imaging, read the source again and compare SHA-256.">
-                <input type="checkbox" checked={verifyPass} onChange={(e) => setVerifyPass(e.target.checked)} className="accent-amber-500" /> verify pass (re-read and compare)
-              </label>
-            </div>
-          )}
-          {table.partitions.length === 0 && <div className="text-slate-500">No partitions found (a blank drive, or a layout this tool doesn't read). You can still hash it, view sectors, or carve files from the whole {isFile ? 'image' : 'drive'}.</div>}
-          {table.partitions.length > 0 && (
-            <table className="w-full text-[11px]">
-              <thead className="text-slate-500 text-left">
-                <tr><th className="py-1">#</th><th>TYPE</th><th>NAME</th><th>START LBA</th><th>SIZE</th><th>FILESYSTEM</th><th /></tr>
-              </thead>
-              <tbody>
-                {table.partitions.map((p) => (
-                  <tr key={`${p.index}-${p.startLba}`} className="border-t border-slate-900">
-                    <td className="py-1 text-slate-400">{p.index}{p.bootable ? '*' : ''}</td>
-                    <td className="text-slate-300">{p.typeName}</td>
-                    <td className="text-slate-400">{p.name || ''}</td>
-                    <td className="text-slate-400">{p.startLba.toLocaleString()}</td>
-                    <td className="text-slate-300">{fmtBytes(p.sectors * capacity.blockSize)}</td>
-                    <td className="text-emerald-300">
-                      {p.fs?.type}{p.fs?.label ? ` "${p.fs.label}"` : ''}{p.fs?.serial ? ` · ${p.fs.serial}` : ''}{p.fs?.uuid ? ` · ${p.fs.uuid}` : ''}
-                    </td>
-                    <td className="text-right whitespace-nowrap">
-                      {/FAT/i.test(p.fs?.type || '') && (
-                        <button onClick={() => browse(p)} disabled={!!busy} className={`${btnSm} border-cyan-500/40 text-cyan-300 mr-1`}>BROWSE</button>
-                      )}
-                      <button onClick={() => setLba(String(p.startLba))} className={`${btnSm} border-slate-700 text-slate-300 mr-1`} title="Put this partition's first sector in the sector viewer">LBA</button>
-                      <button onClick={() => runCarve(`partition${p.index}`, p.startLba, p.sectors)} disabled={!!busy || working} className={`${btnSm} border-cyan-500/40 text-cyan-300 mr-1`} title="Signature-carve the whole partition">CARVE</button>
-                      {/^FAT/i.test(p.fs?.type || '') && (
-                        <button onClick={() => runCarve(`partition${p.index}`, p.startLba, p.sectors, { freeSpaceOf: true })} disabled={!!busy || working} className={`${btnSm} border-cyan-500/40 text-cyan-300 mr-1`} title="Carve only clusters the FAT marks free (where deleted data lives)">CARVE FREE</button>
-                      )}
-                      <button onClick={() => dumpRange(`partition${p.index}-${p.fs?.label || p.typeName}`, p.startLba, p.sectors)} disabled={!!busy || working} className={`${btnSm} border-amber-500/40 text-amber-300`}>{isFile ? 'HASH' : 'IMAGE'}</button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {dump && (
-            <div className="bg-slate-950 border border-slate-800 rounded p-2 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-slate-300 font-bold">{dump.label}</span>
-                <span className="text-slate-500">{dump.phase === 'verifying' ? 'verifying ' : ''}{fmtBytes(dump.done)} / {fmtBytes(dump.total)}</span>
-                {dump.badSectors > 0 && <span className="text-rose-300">{dump.badSectors.toLocaleString()} unreadable sectors zero-filled</span>}
-                {(() => {
-                  const secs = (performance.now() - dump.startedAt) / 1000;
-                  const rate = secs > 0 ? dump.done / secs : 0;
-                  return dumping && rate > 0 ? <span className="text-slate-500">{fmtBytes(rate)}/s · about {Math.round((dump.total - dump.done) / rate)} s left</span> : null;
-                })()}
-                {dumping && (
-                  <button onClick={() => { cancelDump.current = true; }} className="ml-auto flex items-center gap-1 px-2 py-0.5 rounded border border-rose-500/40 text-rose-300">
-                    <Square className="w-3 h-3" /> CANCEL
-                  </button>
-                )}
-              </div>
-              <div className="h-1.5 bg-slate-900 rounded"><div className="h-1.5 bg-amber-400 rounded" style={{ width: `${dump.total ? (dump.done / dump.total) * 100 : 0}%` }} /></div>
-              {dump.hashes && (
-                <div className="space-y-0.5 text-emerald-300 break-all">
-                  <div className="flex items-start gap-1"><Hash className="w-3.5 h-3.5 shrink-0 mt-0.5" /> MD5 {dump.hashes.md5}</div>
-                  <div className="pl-5">SHA-1 {dump.hashes.sha1}</div>
-                  <div className="pl-5">SHA-256 {dump.hashes.sha256} {dump.seconds != null && <span className="text-slate-500">({dump.seconds.toFixed(1)} s)</span>}</div>
-                  {dump.verify && (
-                    <div className={`pl-5 font-bold ${dump.verify.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
-                      {dump.verify.ok ? 'Verify pass: re-read matches the image.' : `Verify pass MISMATCH: re-read SHA-256 ${dump.verify.sha256}. The source gave different data on the second read.`}
-                    </div>
-                  )}
-                  <div className="pl-5"><button onClick={downloadLog} className={`${btnSm} border-slate-700 text-slate-300`}>DOWNLOAD LOG (HASHES{dump.badRanges?.length ? ' + BAD RANGES' : ''})</button></div>
-                </div>
-              )}
-              {dump.phase === 'done' && dump.badRanges?.length > 0 && <BadSectorMap dump={dump} />}
-            </div>
-          )}
-          {carving && (
-            <div className="bg-slate-950 border border-slate-800 rounded p-2 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-slate-300 font-bold">Carving {carving.label}</span>
-                <span className="text-slate-500">{fmtBytes(carving.done)} / {fmtBytes(carving.total)} scanned</span>
-                <button onClick={() => { cancelCarve.current = true; }} className="ml-auto flex items-center gap-1 px-2 py-0.5 rounded border border-rose-500/40 text-rose-300">
-                  <Square className="w-3 h-3" /> CANCEL
-                </button>
-              </div>
-              <div className="h-1.5 bg-slate-900 rounded"><div className="h-1.5 bg-cyan-400 rounded" style={{ width: `${carving.total ? (carving.done / carving.total) * 100 : 0}%` }} /></div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {carved && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-2">
-          <div className="font-bold text-slate-200">
-            CARVED FILES <span className="text-slate-500 font-normal">({carved.label}: {carved.files.length} found in {fmtBytes(carved.scannedBytes)} scanned{carved.cancelled ? ', cancelled early' : ''})</span>
-          </div>
-          {carved.files.length === 0 && <div className="text-slate-500">No JPEG, PNG, GIF, PDF, ZIP/Office, SQLite or MP4/MOV files with intact structure were found in the scanned area.</div>}
-          {carved.files.length > 0 && (
-            <table className="w-full text-[11px]">
-              <thead className="text-slate-500 text-left"><tr><th className="py-1">TYPE</th><th>OFFSET (DISK)</th><th>SIZE</th><th /></tr></thead>
-              <tbody>
-                {carved.files.map((f, i) => (
-                  <tr key={`${f.offset}-${i}`} className="border-t border-slate-900 text-slate-300">
-                    <td className="py-0.5">{f.label} <span className="text-slate-500">.{f.ext}</span>{f.truncated && <span className="text-amber-400"> (end not found)</span>}</td>
-                    <td className="text-slate-400">{(carved.base + f.offset).toLocaleString()} <span className="text-slate-600">0x{(carved.base + f.offset).toString(16)}</span></td>
-                    <td>{fmtBytes(f.length)}</td>
-                    <td className="text-right whitespace-nowrap">
-                      <button onClick={() => viewCarved(f)} disabled={!!busy} className={`${btnSm} border-slate-700 text-slate-300 mr-1`}>VIEW</button>
-                      <button onClick={() => saveCarved(f)} disabled={!!busy} className={`${btnSm} border-cyan-500/40 text-cyan-300`}>SAVE</button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          <p className="text-[10px] text-slate-500">
-            Carving matches file signatures and the length each format records for itself. Fragmented files come out only as far as their first contiguous run, and a match is a candidate, not proof the file is whole: open the result before relying on it.
-          </p>
-          {carvePreview && (
-            <div>
-              <div className="text-slate-400 mb-1">{carvePreview.name}</div>
-              {carvePreview.url && <img src={carvePreview.url} alt="carved file preview" className="max-h-72 max-w-full border border-slate-800 rounded mb-2" />}
-              <HexView lba={null} data={carvePreview.bytes} />
-            </div>
-          )}
-        </div>
-      )}
-
-      {browser && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-2">
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="font-bold text-slate-200 mr-2">FILES ({browser.vol.type}, read-only)</span>
-            <button onClick={() => showDir([])} className="text-cyan-300 hover:underline">{browser.part.fs?.label || `partition ${browser.part.index}`}</button>
-            {browser.path.map((p, i) => (
-              <span key={i} className="flex items-center gap-1">
-                <ChevronRight className="w-3 h-3 text-slate-600" />
-                <button onClick={() => showDir(browser.path.slice(0, i + 1))} className="text-cyan-300 hover:underline">{p.name}</button>
-              </span>
+      );
+    }
+    if (!part) {
+      return (
+        <table className="w-full text-xs">
+          <thead className="text-left text-slate-300"><tr>{['Partition', 'Type', 'Filesystem', 'Start LBA', 'Size'].map((h) => <th key={h} className="border-b border-slate-700 px-2 py-1">{h}</th>)}</tr></thead>
+          <tbody>
+            {(table?.partitions || []).map((p, pi) => (
+              <tr key={`${p.index}-${p.startLba}`} className="border-b border-slate-800 text-slate-100">
+                <td className="px-2 py-1"><button type="button" className={SMALL_BUTTON} onClick={() => select({ part: pi, path: [] })}>{p.index ? `Partition ${p.index}` : 'Volume'}</button></td>
+                <td className="px-2">{p.typeName}</td><td className="px-2">{p.fs?.type}</td><td className="px-2">{p.startLba.toLocaleString()}</td><td className="px-2">{fmtBytes(p.sectors * source.blockSize)}</td>
+              </tr>
             ))}
-            <label className="ml-auto flex items-center gap-1 text-slate-400">
-              <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="accent-rose-500" /> show deleted
+            {table && !table.partitions.length && <tr><td colSpan={5} className="px-2 py-3 text-slate-300">No partitions found (a blank drive, or a layout this tool does not read). You can still hash it, view sectors, search, or carve the whole disk.</td></tr>}
+          </tbody>
+        </table>
+      );
+    }
+    if (selected.free) return <p className="p-3 text-xs leading-relaxed text-slate-200">Clusters the FAT marks as free. Data of deleted files stays here until something overwrites it. Press <b>Carve free space</b> to search it for files by signature.</p>;
+    if (!browsable) return <p className="p-3 text-xs leading-relaxed text-slate-200">{part.fs?.type || 'This filesystem'} cannot be browsed here (FAT12/16/32 and exFAT can). Hash or image the partition and open it in Autopsy / The Sleuth Kit, or run Carve on it.</p>;
+    if (!listing) return <p className="p-3 text-xs text-slate-300">Reading the folder...</p>;
+    return <FileTable entries={visible} selectedKey={view?.rowKey} onOpen={openEntry} onSave={saveFile} busy={working} />;
+  };
+
+  const viewerTabs = [['hex', 'Hex'], ['text', 'Text'], ['picture', 'Picture']];
+  const viewerBody = () => {
+    if (!view) return <p className="p-3 text-xs text-slate-300">Select a file, or read a sector.</p>;
+    if (viewTab === 'picture') return view.url ? <img src={view.url} alt={view.title} className="m-2 max-h-[calc(100%-1rem)] max-w-full border border-slate-700" /> : <p className="p-3 text-xs text-slate-300">No picture preview: only JPEG, PNG and GIF files up to 32 MB.</p>;
+    if (viewTab === 'text') return view.text != null ? <pre className="whitespace-pre-wrap break-words p-2 text-xs text-slate-100">{view.text}</pre> : <p className="p-3 text-xs text-slate-300">This is not plain text. Use the Hex tab.</p>;
+    return <HexView data={view.bytes.subarray(0, 4096)} base={view.base} mark={view.mark} />;
+  };
+
+  const tree = source && (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-950">
+      <div className="shrink-0 border-b border-slate-700 bg-slate-900 px-2 py-1.5 text-xs font-bold text-slate-200">Evidence tree</div>
+      <div className="min-h-[7rem] flex-1 overflow-auto">
+        <EvidenceTree source={source} table={table} listings={listings} collapsed={collapsed} selected={selected}
+          onToggle={(k) => setCollapsed((c) => ({ ...c, [k]: !c[k] }))} onSelect={select} />
+      </div>
+      <div className="shrink-0 border-y border-slate-700 bg-slate-900 px-2 py-1 text-xs font-bold text-slate-200">Properties</div>
+      <div className="max-h-[45%] shrink-0 overflow-auto">{capacity && <Properties rows={properties()} />}</div>
+    </div>
+  );
+
+  const workArea = source && (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <div className="flex h-64 shrink-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-950 @md:h-auto @md:min-h-[10rem] @md:flex-1 @md:shrink">
+        <Tabs label="Results" value={listTab} onChange={setListTab} tabs={[['files', 'File list'], ['carved', `Carved${carved ? ` (${carved.files.length})` : ''}`], ['log', 'Job log']]}>
+          <span className="max-w-[16rem] truncate text-xs text-slate-300">{listTab === 'carved' && carved ? carved.label : listTab === 'files' ? crumbs : ''}</span>
+          {listTab === 'files' && browsable && !selected.free && (
+            <label className="flex items-center gap-1 text-xs text-slate-200">
+              <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="accent-rose-500" /> show deleted ({deletedCount})
             </label>
+          )}
+        </Tabs>
+        <div className="min-h-0 flex-1 overflow-auto">{listBody()}</div>
+      </div>
+      <div className="flex h-80 shrink-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-950 @md:h-[42%] @md:min-h-[11.5rem]">
+        <Tabs label="Viewer" value={viewTab} onChange={setViewTab} tabs={viewerTabs}>
+          <label className="flex items-center gap-1 text-xs text-slate-300">
+            LBA
+            <input value={lba} onChange={(e) => setLba(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && readTyped()} aria-label="LBA" className={`${FIELD} w-20`} />
+          </label>
+          <button type="button" onClick={readTyped} className={SMALL_BUTTON}>Read sector</button>
+          <button type="button" aria-label="Previous sector" onClick={() => showSector(Number(lba) - 1)} disabled={!(Number(lba) > 0)} className={SMALL_BUTTON}><ChevronLeft className="h-3.5 w-3.5" /></button>
+          <button type="button" aria-label="Next sector" onClick={() => showSector(Number(lba) + 1)} disabled={!(Number(lba) < source.blocks - 1)} className={SMALL_BUTTON}><ChevronRight className="h-3.5 w-3.5" /></button>
+          <span className="flex items-center gap-1">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !working && find()} aria-label="Search the disk" placeholder={queryMode === 'hex' ? '50 4b 03 04' : 'Search disk'} className={`${FIELD} w-32`} />
+            <select value={queryMode} onChange={(e) => setQueryMode(e.target.value)} aria-label="Search type" className={FIELD}><option value="text">text</option><option value="hex">hex</option></select>
+            <button type="button" onClick={find} disabled={working} className={SMALL_BUTTON}><Search className="h-3 w-3" />Find</button>
+          </span>
+        </Tabs>
+        {(view || searchNote) && (
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 border-b border-slate-800 px-2 py-0.5 text-xs">
+            {view && <span className="min-w-0 truncate font-bold text-slate-100">{view.title}</span>}
+            {view?.note && <span className="text-slate-300">{view.note}</span>}
+            {searchNote && <span role="status" className={searchNote.bad ? 'text-rose-300' : 'text-amber-300'}>{searchNote.text}</span>}
           </div>
-          <table className="w-full text-[11px]">
-            <thead className="text-slate-500 text-left"><tr><th className="py-1">NAME</th><th>SIZE</th><th>MODIFIED (UTC)</th><th>ATTR</th><th /></tr></thead>
-            <tbody>
-              {browser.entries.filter((e) => showDeleted || !e.deleted).map((e, i) => (
-                <tr key={`${e.name}-${i}`} className={`border-t border-slate-900 ${e.deleted ? 'text-rose-300/80' : 'text-slate-300'}`}>
-                  <td className="py-0.5">
-                    {e.isDir && !e.deleted ? (
-                      <button onClick={() => showDir([...browser.path, { name: e.name, entry: e }])} className="flex items-center gap-1 text-cyan-300 hover:underline">
-                        <Folder className="w-3.5 h-3.5" /> {e.name}
-                      </button>
-                    ) : (
-                      <span className="flex items-center gap-1">
-                        {e.isDir ? <Folder className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5 text-slate-500" />} {e.name}
-                        {e.deleted && <span className="flex items-center gap-0.5 text-[10px] text-rose-400"><Trash2 className="w-3 h-3" /> deleted</span>}
-                      </span>
-                    )}
-                  </td>
-                  <td>{e.isDir ? '' : fmtBytes(e.size)}</td>
-                  <td className="text-slate-500">{e.modified && !Number.isNaN(e.modified.getTime()) ? e.modified.toISOString().replace('T', ' ').slice(0, 16) : ''}</td>
-                  <td className="text-slate-500">{[e.readOnly && 'R', e.hidden && 'H', e.system && 'S'].filter(Boolean).join('')}</td>
-                  <td className="text-right whitespace-nowrap">
-                    {!e.isDir && (
-                      <>
-                        <button onClick={() => previewFile(e)} disabled={!!busy} className={`${btnSm} border-slate-700 text-slate-300 mr-1`}>VIEW</button>
-                        <button onClick={() => saveFile(e)} disabled={!!busy} className={`${btnSm} border-cyan-500/40 text-cyan-300`}>{e.deleted ? 'RECOVER' : 'SAVE'}</button>
-                      </>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {browser.entries.some((e) => e.deleted) && (
-            <p className="text-[10px] text-slate-500">
-              Deleted files are recovered by reading contiguous clusters from their first cluster. That works for files that were not fragmented and whose space has not been reused.
-            </p>
-          )}
-          {preview && (
-            <div>
-              <div className="text-slate-400 mb-1">{preview.name}{preview.truncated ? ' (first 64 KB)' : ''}</div>
-              {preview.text !== null
-                ? <pre className="bg-slate-950 border border-slate-800 rounded p-2 max-h-72 overflow-auto whitespace-pre-wrap text-slate-200">{preview.text}</pre>
-                : <HexView lba={null} data={preview.bytes.subarray(0, 4096)} />}
-            </div>
-          )}
+        )}
+        <div className="min-h-0 flex-1 overflow-auto">{viewerBody()}</div>
+      </div>
+    </div>
+  );
+
+  return (
+    <ProductShell title="Mass Storage Inspector" subtitle="Read-only forensic imager: partitions, deleted files, hashes, carving" icon={HardDrive}
+      accent="teal" surface="carbon" brand="IMAGER-MS"
+      status={lampFor({ kind: source?.kind, sample, job: job?.kind, busy, error, unplugged })}
+      toolbar={toolbar} footer={footer}>
+      <input ref={fileInput} type="file" className="hidden" data-testid="image-file-input" onChange={(e) => openImage(e.target.files?.[0])} />
+      {sample && <DemoBanner className="shrink-0 !py-1">Example disk built in your browser, made-up files, no drive involved.</DemoBanner>}
+      {error && (
+        <div role="alert" className="flex shrink-0 items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-500/10 p-2 text-xs text-rose-200">
+          <ShieldAlert className="h-4 w-4 shrink-0" />
+          <div className="space-y-2">
+            <div>{error}</div>
+            {blockedKind && <button type="button" onClick={() => fileInput.current?.click()} className={SMALL_BUTTON}><FileUp className="h-3.5 w-3.5" />OPEN DISK IMAGE FILE INSTEAD</button>}
+          </div>
         </div>
       )}
-
-      {online && (
-        <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold text-slate-200">SECTOR VIEWER</span>
-            <span className="text-slate-500">LBA</span>
-            <input value={lba} onChange={(e) => setLba(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && readSector()} className="w-28 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200" />
-            <button onClick={readSector} disabled={!!busy} className="flex items-center gap-1 px-3 py-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold disabled:opacity-40"><Search className="w-3.5 h-3.5" /> {busy === 'read' ? 'READING...' : 'READ SECTOR'}</button>
-          </div>
-          {sector && <HexView lba={sector.lba} data={sector.data} />}
-        </div>
+      {!source ? (
+        <EmptyState icon={HardDrive} title="No evidence loaded"
+          body={<>
+            <p>Open a raw disk image (.img, .dd, .raw, .bin) made with dd, FTK Imager or Win32 Disk Imager. It is read in slices and never leaves your browser. No WRITE command exists here.</p>
+            <p className="mt-2">Live USB drives are experimental: Chrome blocks the mass-storage class on most systems.</p>
+            {!webUsbAvailable && <p className="mt-2 text-amber-300">This browser has no WebUSB (Chrome or Edge over HTTPS or localhost). Image files work anyway.</p>}
+          </>}
+          action={<>
+            <ToolbarButton icon={FileUp} label="Open disk image file" variant="primary" onClick={() => fileInput.current?.click()} disabled={working} />
+            <ToolbarButton icon={FlaskConical} label="Try the example" onClick={openExample} disabled={working} />
+          </>} />
+      ) : (
+        <SplitPane initial={0.28} min={220} left={tree} right={workArea} />
       )}
-    </div>
-  );
-}
-
-/** A strip across the imaged range: red where sectors were unreadable, amber where they were skipped unread. */
-function BadSectorMap({ dump }) {
-  const cells = badSectorMap(dump.badRanges, dump.startLba, dump.sectors, 100);
-  return (
-    <div className="space-y-1">
-      <div className="text-rose-300 font-bold">
-        {dump.badRanges.length} unreadable range{dump.badRanges.length === 1 ? '' : 's'} (zero-filled in the image)
-      </div>
-      <div className="flex h-3 rounded overflow-hidden border border-slate-800" title="Start of range on the left, end on the right">
-        {cells.map((c, i) => (
-          <div key={i} className={`flex-1 ${c.bad ? 'bg-rose-500' : c.skipped ? 'bg-amber-500' : 'bg-emerald-900/60'}`} />
-        ))}
-      </div>
-      <div className="text-[10px] text-slate-500">Green read fine, red could not be read, amber was skipped without a read after repeated errors.</div>
-      <div className="max-h-32 overflow-auto text-[11px] text-slate-300">
-        {dump.badRanges.slice(0, 200).map((r, i) => (
-          <div key={i}>LBA {r.startLba.toLocaleString()} - {(r.startLba + r.sectors - 1).toLocaleString()} ({r.sectors.toLocaleString()} sectors){r.skipped ? ' skipped' : ''} <span className="text-slate-500">{r.error}</span></div>
-        ))}
-        {dump.badRanges.length > 200 && <div className="text-slate-500">...and {dump.badRanges.length - 200} more in the downloaded log.</div>}
-      </div>
-    </div>
-  );
-}
-
-function HexView({ lba, data }) {
-  const rows = [];
-  for (let off = 0; off < data.length; off += 16) {
-    const slice = data.subarray(off, off + 16);
-    const hex = Array.from(slice).map((b) => b.toString(16).padStart(2, '0')).join(' ');
-    const ascii = Array.from(slice).map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '·')).join('');
-    rows.push({ off, hex, ascii });
-  }
-  return (
-    <div>
-      <div className="text-[11px] text-slate-500 mb-1">{lba !== null ? `LBA ${lba} — ` : ''}{data.length} bytes</div>
-      <div className="bg-slate-950 border border-slate-800 rounded p-2 max-h-80 overflow-auto text-[11px] leading-snug">
-        {rows.map((r) => (
-          <div key={r.off} className="flex gap-3 whitespace-pre">
-            <span className="text-slate-600">{r.off.toString(16).padStart(4, '0')}</span>
-            <span className="text-cyan-300">{r.hex.padEnd(47, ' ')}</span>
-            <span className="text-purple-300">{r.ascii}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function Field({ label, value }) {
-  return (
-    <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-      <span className="text-[10px] text-slate-500 font-bold uppercase block">{label}</span>
-      <span className="text-slate-200 font-semibold break-all">{value ?? '—'}</span>
-    </div>
+    </ProductShell>
   );
 }
