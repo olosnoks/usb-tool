@@ -3,7 +3,7 @@ import { Keyboard, Sparkles, Layers, ShieldCheck } from 'lucide-react';
 import DuckyScriptStudio from './DuckyScriptStudio';
 import CyberChefWorkbench from './CyberChefWorkbench';
 
-export default function BadUsbPayloadSuite({ initialTab = 'ducky' }) {
+export default function BadUsbPayloadSuite({ initialTab = 'ducky', onLogMessage }) {
   const [activeSubTab, setActiveSubTab] = useState(initialTab === 'cyberchef' ? 'cyberchef' : 'ducky');
 
   useEffect(() => {
@@ -57,7 +57,7 @@ export default function BadUsbPayloadSuite({ initialTab = 'ducky' }) {
       {/* Active Tab View */}
       <div className="w-full">
         {activeSubTab === 'ducky' ? (
-          <DuckyScriptStudio />
+          <DuckyScriptStudio onLogMessage={onLogMessage} />
         ) : (
           <CyberChefWorkbench />
         )}

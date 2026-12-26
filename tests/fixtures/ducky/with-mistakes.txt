@@ -1,0 +1,12 @@
+REM Demo file with deliberate mistakes
+DEFAULT_DELAY 100
+GUI r
+DELAY half-a-second
+STRING notepad
+ENTR
+HOLD SHIFT
+CTRL ALT DELETE ESC
+DELAY 600
+STRINGLN Checked in DuckyScript Studio
+TAB
+REPEAT 2
