@@ -10,6 +10,7 @@
 
 import { SerialLink } from './serialLink';
 import { BusPirate } from './busExplorerDriver';
+import { probeMeter, readInaMeter } from './usbPdMeter';
 
 export const STUSB4500 = {
   ADDR: 0x28,
@@ -107,8 +108,24 @@ export class UsbPdClient {
     this.link = null;
     this.bp = null;
     this.pd = null;
-    this._owner = { name: 'USB-PD', release: () => this.disconnect() };
+    this.meter = null;
+    this.onLost = null; // (reason) => void: the adapter went away without the user disconnecting
+    this._chain = Promise.resolve();
+    this._unwatch = null;
+    this._owner = { name: 'USB-PD', release: () => this._lose('taken over by another tool') };
     this.isConnected = false;
+  }
+
+  /** One Bus Pirate transaction at a time: status polls, meter polls and NVM jobs share the link. */
+  _queue(fn) {
+    const run = this._chain.then(() => fn());
+    this._chain = run.catch(() => {});
+    return run;
+  }
+
+  _requirePd() {
+    if (!this.pd) throw new Error('No STUSB4500 connected.');
+    return this.pd;
   }
 
   /**
@@ -128,6 +145,7 @@ export class UsbPdClient {
       // The PDOs in RAM right now came from NVM at power-up: keep them to check the NVM layout against.
       this.bootSink = await this.pd.readSinkPdos();
       this.isConnected = true;
+      this._watchUnplug(this.link.port);
       this.logger(`[USB-PD] STUSB4500 (ID 0x${this.chipId.toString(16)}) found at 0x${addr.toString(16)} through the Bus Pirate.`);
       return true;
     } catch (e) {
@@ -136,48 +154,91 @@ export class UsbPdClient {
     }
   }
 
+  _watchUnplug(port) {
+    if (!port?.addEventListener) return;
+    const gone = () => { this._lose('adapter unplugged'); };
+    port.addEventListener('disconnect', gone);
+    this._unwatch = () => port.removeEventListener?.('disconnect', gone);
+  }
+
+  async _lose(reason) {
+    if (!this.pd && !this.link) return;
+    this.bp = null; // nothing to say to a port that is gone or handed over
+    await this._closeHardware();
+    this.isConnected = false;
+    this.logger(`[USB-PD] Connection lost: ${reason}.`);
+    this.onLost?.(reason);
+  }
+
   async _closeHardware() {
     const link = this.link;
+    const bp = this.bp;
+    this._unwatch?.();
+    this._unwatch = null;
     this.link = null;
-    if (this.bp) { try { await this.bp.reset(); } catch (e) { /* ignore */ } }
     this.bp = null;
     this.pd = null;
+    this.meter = null;
+    if (bp) { try { await bp.reset(); } catch (e) { /* ignore */ } }
     if (link) { try { await link.close(); } catch (e) { /* ignore */ } }
   }
 
   /** Contract and sink settings read from the STUSB4500. */
   async readHardwareStatus() {
-    if (!this.pd) throw new Error('No STUSB4500 connected.');
-    return this.pd.status();
+    return this._queue(() => this._requirePd().status());
   }
 
   /** Ask the charger for a fixed voltage (rewrites PDO2 in RAM, then renegotiates). */
   async requestHardwareVoltage(voltageV, currentA = 1.5) {
-    if (!this.pd) throw new Error('No STUSB4500 connected.');
-    await this.pd.requestVoltage(voltageV, currentA);
+    await this._queue(() => this._requirePd().requestVoltage(voltageV, currentA));
     this.logger(`[USB-PD] Requested ${voltageV} V at up to ${currentA} A; renegotiating.`);
+  }
+
+  /** Find an INA219 / INA226 power monitor on the same I2C bus. */
+  async attachMeter({ type = 'auto', addr = 0x40, shuntOhms = 0.1 } = {}) {
+    if (!(shuntOhms > 0)) throw new Error('The shunt resistance must be more than 0.');
+    this.meter = await this._queue(async () => {
+      this._requirePd();
+      return { type: await probeMeter(this.bp, addr, type), addr, shuntOhms };
+    });
+    this.logger(`[USB-PD] ${this.meter.type} power monitor added at 0x${addr.toString(16)}.`);
+    return this.meter;
+  }
+
+  detachMeter() { this.meter = null; }
+
+  async readMeter() {
+    return this._queue(() => {
+      this._requirePd();
+      if (!this.meter) throw new Error('No power monitor added.');
+      return readInaMeter(this.bp, this.meter);
+    });
   }
 
   /** NVM sectors, their decoded PDOs, and whether that decoding matches the power-up PDOs. */
   async readNvm() {
-    if (!this.pd) throw new Error('No STUSB4500 connected.');
-    const sectors = await new Stusb4500Nvm(this.pd).read();
+    return this._queue(() => this._readNvm());
+  }
+
+  async _readNvm() {
+    const sectors = await new Stusb4500Nvm(this._requirePd()).read();
     const decoded = decodeNvm(sectors);
     return { sectors, decoded, match: this.bootSink ? nvmMatchesRam(decoded, this.bootSink) : { ok: false, reason: 'No power-up PDOs recorded.' } };
   }
 
   /** Write new PDO settings to NVM; refused unless the layout was verified on this chip. */
   async writeNvmPdos(config) {
-    const { sectors, match } = await this.readNvm();
-    if (!match.ok) throw new Error(`NVM layout not verified on this chip (${match.reason}). Writing is disabled.`);
-    await new Stusb4500Nvm(this.pd).write(encodeNvmPdos(sectors, config));
+    await this._queue(async () => {
+      const { sectors, match } = await this._readNvm();
+      if (!match.ok) throw new Error(`NVM layout not verified on this chip (${match.reason}). Writing is disabled.`);
+      await new Stusb4500Nvm(this.pd).write(encodeNvmPdos(sectors, config));
+    });
     this.logger('[USB-PD] NVM written and verified. The new PDOs apply after the board is power-cycled.');
   }
 
   /** Write a full backup image back (layout-independent). */
   async restoreNvm(sectors) {
-    if (!this.pd) throw new Error('No STUSB4500 connected.');
-    await new Stusb4500Nvm(this.pd).write(sectors);
+    await this._queue(() => new Stusb4500Nvm(this._requirePd()).write(sectors));
   }
 
   async disconnect() {
@@ -336,7 +397,14 @@ export class Stusb4500Nvm {
 /** Backup file format: five lines of 16 hex digits. */
 export const nvmToText = (sectors) => sectors.map((s) => Array.from(s, (b) => b.toString(16).padStart(2, '0')).join(' ')).join('\n') + '\n';
 export function nvmFromText(text) {
-  const lines = String(text).trim().split(/\r?\n/).map((l) => l.trim().split(/\s+/).map((h) => parseInt(h, 16)));
-  if (lines.length !== 5 || lines.some((l) => l.length !== 8 || l.some((b) => Number.isNaN(b) || b < 0 || b > 255))) throw new Error('An NVM backup is five lines of eight hex bytes.');
-  return lines.map((l) => Uint8Array.from(l));
+  const lines = String(text).trim().split(/\r?\n/).map((l) => l.trim().split(/\s+/));
+  const wrong = 'An NVM backup is five lines of eight hex bytes.';
+  if (lines.length !== 5) throw new Error(`${wrong} This file has ${lines.length}.`);
+  return lines.map((bytes, i) => {
+    if (bytes.length !== 8) throw new Error(`${wrong} Line ${i + 1} has ${bytes.length} values.`);
+    return Uint8Array.from(bytes, (h, k) => {
+      if (!/^[0-9a-f]{1,2}$/i.test(h)) throw new Error(`${wrong} Line ${i + 1}, byte ${k + 1}: "${h}" is not a hex byte.`);
+      return parseInt(h, 16);
+    });
+  });
 }

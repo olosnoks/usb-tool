@@ -1,39 +1,95 @@
-import React, { useState, useEffect, useRef } from 'react';
-import {
-  Zap,
-  AlertTriangle,
-  CheckCircle2,
-  ShieldAlert,
-  Flame,
-  Info,
-  Activity,
-  Cpu,
-  Power,
-  Usb,
-  RefreshCw
-} from 'lucide-react';
-import {
-  UsbPdClient,
-  NVM_CURRENTS,
-  nvmToText,
-  nvmFromText
-} from '../../utils/usbPdDriver';
-import StatusBadge from '../common/StatusBadge';
-
+import React, { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, FlaskConical, Power, RefreshCw, Unplug, Zap } from 'lucide-react';
+import { ProductShell, ToolbarButton } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
+import { UsbPdClient, nvmFromText } from '../../utils/usbPdDriver';
+import { PD_PRESETS, addSample, contractVoltage, lampStatus, limitReason } from '../../utils/usbPdPanel';
+import { SAMPLE_CHIP_ID, SAMPLE_METER, SAMPLE_NVM_TEXT, SAMPLE_READINGS, SAMPLE_SOURCE_CAPS, SAMPLE_STATUS } from '../../data/samples/usb-pdSample';
 import { confirmAction, useSessionError, record } from '../../utils/sessionLog';
-export default function UsbPdWorkbench() {
+import { ContractView, DecoderView, FIELD, LABEL, MeterView, NvmView, WiringView } from './UsbPdViews';
+
+const TABS = [['contract', 'Contract & PDOs'], ['caps', 'Source capabilities'], ['log', 'Meter log'], ['nvm', 'NVM memory'], ['wiring', 'Wiring']];
+const LIMITS = [5, 9, 12, 15, 20];
+const SAMPLE_REASON = 'Sample device: nothing is sent to hardware.';
+
+function sampleState() {
+  const sectors = nvmFromText(SAMPLE_NVM_TEXT);
+  return {
+    status: SAMPLE_STATUS,
+    log: SAMPLE_READINGS.reduce((log, { t, ...r }) => addSample(log, r, t), []),
+    nvm: { sectors, match: { ok: true } }
+  };
+}
+
+/** initialSample / initialTab exist for tests and deep links. */
+export default function UsbPdWorkbench({ initialSample = false, initialTab = 'contract' }) {
   const [client] = useState(() => new UsbPdClient((m) => record('USB-PD', 'info', m)));
-  const [isConnected, setIsConnected] = useState(false);
-
   const [error, setError] = useSessionError('USB-PD');
+  const [sample, setSample] = useState(initialSample);
+  const [tab, setTab] = useState(initialTab);
+  const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [lost, setLost] = useState('');
+  const [busy, setBusy] = useState(''); // '' | 'Negotiating' | 'Reading NVM' | 'Writing NVM'
+  const [readError, setReadError] = useState(false);
+  const [status, setStatus] = useState(null);
+  const [nvm, setNvm] = useState(null);
+  const [meter, setMeter] = useState(null);
+  const [log, setLog] = useState([]);
+  const [volts, setVolts] = useState('9');
+  const [amps, setAmps] = useState('1.5');
+  const [limit, setLimit] = useState(20);
+  const [capsText, setCapsText] = useState(initialSample ? SAMPLE_SOURCE_CAPS : '');
+  const [capsKind, setCapsKind] = useState('source');
 
-  const handleConnectHardware = async () => {
+  const clearReadings = () => { setStatus(null); setNvm(null); setMeter(null); setLog([]); setReadError(false); setBusy(''); };
+
+  useEffect(() => {
+    client.onLost = (reason) => {
+      setConnected(false);
+      clearReadings();
+      setLost(reason);
+      setError(`Connection lost: ${reason}.`);
+    };
+    return () => { client.onLost = null; if (client.isConnected) client.disconnect(); };
+  }, [client, setError]);
+
+  const refresh = useCallback(async () => {
+    try {
+      setStatus(await client.readHardwareStatus());
+      setReadError(false);
+      if (client.meter) {
+        const reading = await client.readMeter();
+        setLog((l) => addSample(l, reading, Date.now()));
+      }
+    } catch (e) {
+      if (!client.isConnected) return;
+      setReadError(true);
+      setError(`Reading the board failed: ${e.message}`);
+    }
+  }, [client, setError]);
+
+  useEffect(() => {
+    if (!connected || busy) return undefined;
+    let pending = false;
+    const poll = async () => {
+      if (pending) return;
+      pending = true;
+      await refresh();
+      pending = false;
+    };
+    poll();
+    const timer = setInterval(poll, 1500);
+    return () => clearInterval(timer);
+  }, [connected, busy, refresh]);
+
+  const connect = async () => {
     setError('');
+    setLost('');
     setConnecting(true);
     try {
       await client.connectHardware();
-      setIsConnected(true);
+      setConnected(true);
     } catch (err) {
       setError(`Connection failed: ${err.message}`);
     } finally {
@@ -41,276 +97,279 @@ export default function UsbPdWorkbench() {
     }
   };
 
-  const handleDisconnect = async () => {
+  const disconnect = async () => {
     await client.disconnect();
-    setIsConnected(false);
+    setConnected(false);
+    clearReadings();
+    setError('');
   };
 
-  return (
-    <div className="space-y-4 font-mono text-xs">
-      {error && (
-        <div className="flex items-start gap-2 p-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 text-xs font-bold">
-          <AlertTriangle className="w-4 h-4 shrink-0" /> <span>{error}</span>
-        </div>
-      )}
-      {/* Top Controller Bar */}
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
-          <div>
-            <p className="text-[11px] text-slate-400">
-              Request fixed USB-PD voltages (5-20 V) and read the negotiated contract from an STUSB4500 sink controller (e.g. SparkFun Power Delivery Board) wired to a Bus Pirate's I2C pins.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {!isConnected ? (
-              <button
-                onClick={handleConnectHardware}
-                disabled={connecting}
-                title="STUSB4500 at I2C 0x28 through a Bus Pirate v3/v4 (binary mode)"
-                className="disabled:opacity-40 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs shadow-amber-glow transition-all active:scale-95"
-              >
-                <Power className="w-3.5 h-3.5" />
-                <span>{connecting ? 'CONNECTING...' : 'CONNECT STUSB4500 (BUS PIRATE)'}</span>
-              </button>
-            ) : (
-              <button
-                onClick={handleDisconnect}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs font-bold hover:bg-rose-500/30 transition-all"
-              >
-                <span>DISCONNECT</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {!isConnected && (
-          <p className="pt-3 text-[11px] text-slate-500">
-            Connect a Bus Pirate wired to an STUSB4500 to read the negotiated contract and request a voltage. The STUSB4500 has no VBUS meter, so voltage and current are not measured here.
-          </p>
-        )}
-      </div>
-
-      {isConnected && <Stusb4500Panel client={client} onError={setError} />}
-
-    </div>
-  );
-}
-
-const PD_PRESETS = [5, 9, 12, 15, 20];
-
-// Live view of an STUSB4500: contract, sink PDOs, and voltage requests.
-function Stusb4500Panel({ client, onError }) {
-  const [status, setStatus] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [voltage, setVoltage] = useState('9');
-  const [current, setCurrent] = useState('1.5');
-  const busyRef = useRef(false);
-
-  const refresh = async () => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    try {
-      setStatus(await client.readHardwareStatus());
-    } catch (e) {
-      onError(`Reading the STUSB4500 failed: ${e.message}`);
-    } finally {
-      busyRef.current = false;
+  const toggleSample = () => {
+    setError('');
+    setLost('');
+    if (sample) {
+      setSample(false);
+      setCapsText((t) => (t === SAMPLE_SOURCE_CAPS ? '' : t));
+    } else {
+      setSample(true);
+      setCapsKind('source');
+      setCapsText((t) => t || SAMPLE_SOURCE_CAPS);
     }
   };
 
-  useEffect(() => {
-    refresh();
-    const t = setInterval(refresh, 1500);
-    return () => clearInterval(t);
-  }, []);
+  // What the panes show: the sample set, or what was read from the hardware.
+  const shown = sample ? sampleState() : null;
+  const view = sample
+    ? { status: shown.status, nvm: shown.nvm, meter: SAMPLE_METER, log: shown.log, chipId: SAMPLE_CHIP_ID }
+    : { status, nvm, meter, log, chipId: client.chipId };
+  // Sample NVM must keep its identity between renders, or the editor would reset.
+  const [sampleNvm] = useState(() => sampleState().nvm);
+  if (sample) view.nvm = sampleNvm;
+
+  const requestBlocked = (v) => {
+    if (sample) return SAMPLE_REASON;
+    if (!connected) return 'Connect a board first.';
+    if (busy) return `${busy}.`;
+    return limitReason(v, limit);
+  };
 
   const request = async (v) => {
-    const volts = Number(v);
-    const amps = Number(current);
-    if (!confirmAction(`Ask the charger for ${volts} V at up to ${amps} A? Whatever is connected to the board's output will get that voltage.`)) return;
-    setBusy(true);
-    busyRef.current = true;
-    onError('');
+    const voltage = Number(v);
+    const current = Number(amps);
+    const blocked = requestBlocked(voltage);
+    if (blocked) { setError(blocked); return; }
+    if (!confirmAction(`Ask the charger for ${voltage} V at up to ${current} A? Whatever is connected to the board's output will get that voltage.`)) return;
+    setBusy('Negotiating');
+    setError('');
     try {
-      await client.requestHardwareVoltage(volts, amps);
+      await client.requestHardwareVoltage(voltage, current);
       await new Promise((r) => setTimeout(r, 600)); // let the new contract settle
     } catch (e) {
-      onError(e.message);
+      setError(e.message);
     } finally {
-      busyRef.current = false;
-      setBusy(false);
-      refresh();
+      setBusy('');
     }
   };
 
-  const rdo = status?.rdo;
-  return (
-    <div className="grid grid-cols-1 @lg:grid-cols-3 gap-4">
-      <NvmPanel client={client} onError={onError} busyRef={busyRef} />
-      <div className="@lg:col-span-2 bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3">
-        <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-          <span className="font-bold text-slate-200 text-xs flex items-center gap-2">
-            <Usb className="w-4 h-4 text-amber-400" />
-            STUSB4500 CONTRACT {client.chipId ? `(ID 0x${client.chipId.toString(16)})` : ''}
-          </span>
-          <button onClick={refresh} className="p-1 rounded bg-slate-900 text-cyan-400 border border-slate-800" title="Read again">
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-        {!status ? (
-          <p className="text-slate-500">Reading...</p>
-        ) : (
-          <div className="grid grid-cols-2 @sm:grid-cols-4 gap-3">
-            <Stat label="SOURCE" value={status.attached ? 'ATTACHED' : 'NONE'} tone={status.attached ? 'text-emerald-400' : 'text-slate-500'} />
-            <Stat label="CONTRACT" value={rdo ? `source PDO #${rdo.position}` : 'none'} tone="text-amber-400" />
-            <Stat label="OPERATING CURRENT" value={rdo ? `${rdo.operatingCurrentA.toFixed(2)} A` : '-'} tone="text-cyan-400" />
-            <Stat label="MAX CURRENT" value={rdo ? `${rdo.maxCurrentA.toFixed(2)} A` : '-'} tone="text-cyan-400" />
-          </div>
-        )}
-        {rdo?.capabilityMismatch && (
-          <p className="text-amber-300">Capability mismatch: the charger couldn't meet any requested voltage above 5 V, so the board took 5 V.</p>
-        )}
-        <div>
-          <span className="text-[10px] text-slate-500 font-bold uppercase">Sink PDOs (what the board asks for, highest number preferred)</span>
-          <div className="mt-1 grid grid-cols-3 gap-2">
-            {status?.sink.pdos.map((p, i) => (
-              <div key={i} className={`p-2 rounded-lg border ${i < status.sink.count ? 'border-amber-500/40 bg-amber-500/10 text-amber-200' : 'border-slate-800 bg-slate-950 text-slate-600'}`}>
-                PDO{i + 1}: {p.voltageV.toFixed(2)} V / {p.currentA.toFixed(2)} A{i < status.sink.count ? '' : ' (off)'}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3">
-        <span className="font-bold text-slate-200 text-xs flex items-center gap-2 pb-2 border-b border-slate-800">
-          <Zap className="w-4 h-4 text-amber-400" /> REQUEST A VOLTAGE
-        </span>
-        <div className="grid grid-cols-5 gap-1.5">
-          {PD_PRESETS.map((v) => (
-            <button key={v} disabled={busy} onClick={() => request(v)} className="py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 font-bold disabled:opacity-40">
-              {v}V
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-2">
-          <input value={voltage} onChange={(e) => setVoltage(e.target.value)} className="w-16 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200" />
-          <span className="text-slate-500">V at</span>
-          <input value={current} onChange={(e) => setCurrent(e.target.value)} className="w-14 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200" />
-          <span className="text-slate-500">A</span>
-          <button disabled={busy} onClick={() => request(voltage)} className="px-2 py-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold disabled:opacity-40">SET</button>
-        </div>
-        <p className="text-[10px] text-slate-500 leading-relaxed">
-          Fixed voltages only (the STUSB4500 has no PPS). Changes go to RAM and are lost when the board loses power; NVM is never written.
-          The chip doesn't measure VBUS, so check the output with a meter. Wiring: Bus Pirate MOSI = SDA, CLK = SCL, GND to GND, and Vpu to the board's 3.3 V for the pull-ups.
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function Stat({ label, value, tone }) {
-  return (
-    <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
-      <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">{label}</span>
-      <span className={`text-sm font-extrabold ${tone}`}>{value}</span>
-    </div>
-  );
-}
-
-// Read, back up and (only when the bit layout is proven on this chip) rewrite the STUSB4500's NVM.
-function NvmPanel({ client, onError, busyRef }) {
-  const [nvm, setNvm] = useState(null); // { sectors, decoded, match }
-  const [form, setForm] = useState(null);
-  const [working, setWorking] = useState('');
-  const fileRef = useRef(null);
-
-  const run = async (label, fn) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setWorking(label);
-    onError('');
-    try { await fn(); } catch (e) { onError(e.message); } finally { busyRef.current = false; setWorking(''); }
+  const job = async (label, fn) => {
+    setBusy(label);
+    setError('');
+    try { await fn(); } catch (e) { setError(e.message); } finally { setBusy(''); }
   };
-
-  const read = () => run('read', async () => {
-    const r = await client.readNvm();
-    setNvm(r);
-    setForm({ pdoCount: r.decoded.pdoCount || 1, pdos: r.decoded.pdos.map((p) => ({ voltageV: p.voltageV, currentA: p.currentA ?? 1.5 })) });
-  });
-
-  const write = () => {
-    const f = form;
-    const summary = f.pdos.slice(0, f.pdoCount).map((p, i) => `PDO${i + 1}: ${p.voltageV} V / ${p.currentA} A`).join('\n');
+  const readNvm = () => job('Reading NVM', async () => setNvm(await client.readNvm()));
+  const writeNvm = (form) => {
+    const summary = form.pdos.slice(0, form.pdoCount).map((p, i) => `PDO${i + 1}: ${i ? p.voltageV : 5} V / ${p.currentA} A`).join('\n');
     if (!confirmAction(`Write these power-up PDOs to the STUSB4500 NVM?\n\n${summary}\n\nAfter the next power-up the board asks for the highest of these. Check its output with a meter before connecting anything, and keep the backup to restore.`)) return;
-    run('write', async () => { await client.writeNvmPdos(f); await new Promise((r) => setTimeout(r, 50)); setNvm(await client.readNvm()); });
+    job('Writing NVM', async () => { await client.writeNvmPdos(form); setNvm(await client.readNvm()); });
   };
-
-  const backup = () => {
-    const url = URL.createObjectURL(new Blob([nvmToText(nvm.sectors)], { type: 'text/plain' }));
-    const a = document.createElement('a');
-    a.href = url; a.download = `stusb4500-nvm-${Date.now()}.txt`; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const restoreNvm = (name, sectors) => {
+    if (!confirmAction(`Write the backup ${name} back into the NVM? It replaces all 40 bytes.`)) return;
+    job('Writing NVM', async () => { await client.restoreNvm(sectors); setNvm(await client.readNvm()); });
   };
+  const attachMeter = (options) => job('Adding meter', async () => { setMeter(await client.attachMeter(options)); setLog([]); });
+  const detachMeter = () => { client.detachMeter(); setMeter(null); setLog([]); };
 
-  const restore = async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    let sectors;
-    try { sectors = nvmFromText(await file.text()); } catch (err) { onError(err.message); return; }
-    if (!confirmAction(`Write the backup ${file.name} back into the NVM? It replaces all 40 bytes.`)) return;
-    run('restore', async () => { await client.restoreNvm(sectors); setNvm(await client.readNvm()); });
-  };
+  const lamp = lampStatus({ sample, connecting, connected, lost: !!lost, busy, readError, attached: view.status?.attached });
 
-  const setPdo = (i, key, value) => setForm((f) => ({ ...f, pdos: f.pdos.map((p, k) => (k === i ? { ...p, [key]: Number(value) } : p)) }));
-  const btn = 'px-2 py-1 rounded border font-bold disabled:opacity-40';
+  // Front panel numbers: measured when there is a meter, else what the contract says.
+  const reading = view.log[view.log.length - 1];
+  const contract = contractVoltage(view.status);
+  const rdo = view.status?.attached ? view.status.rdo : null;
+  const volt = reading ? reading.voltageV : contract?.voltageV;
+  const amp = reading ? reading.currentA : rdo?.maxCurrentA;
+  const watt = reading ? reading.powerW : (contract?.voltageV && rdo ? contract.voltageV * rdo.maxCurrentA : null);
+  const num = (n, d) => (n === null || n === undefined ? null : n.toFixed(d));
 
   return (
-    <div className="@lg:col-span-3 order-last bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
-        <span className="font-bold text-slate-200">NVM: POWER-UP PDOs (SURVIVE POWER-OFF)</span>
-        <div className="flex flex-wrap gap-1.5">
-          <button onClick={read} disabled={!!working} className={`${btn} border-slate-700 text-slate-200`}>{working === 'read' ? 'READING...' : 'READ NVM'}</button>
-          <button onClick={backup} disabled={!nvm} className={`${btn} border-slate-700 text-slate-200`}>BACKUP</button>
-          <button onClick={() => fileRef.current?.click()} disabled={!!working} className={`${btn} border-amber-500/40 text-amber-300`}>RESTORE…</button>
-          <input ref={fileRef} type="file" accept=".txt" className="hidden" onChange={restore} />
-        </div>
-      </div>
-      <p className="text-slate-500">
-        Voltage requests above only change RAM and are lost at power-off. The NVM holds what the board asks for at power-up.
-        Writing is allowed only when the NVM decodes to exactly the PDOs the chip loaded at power-up, which proves the bit layout on this chip.
-      </p>
-      {nvm && (
+    <ProductShell
+      title="PD Trigger"
+      subtitle="STUSB4500 USB-PD sink through a Bus Pirate"
+      icon={Zap}
+      accent="amber"
+      surface="brushed"
+      brand="PD-4500"
+      status={lamp}
+      actions={(
         <>
-          <div className="font-mono text-slate-400">{nvm.sectors.map((sct, i) => <div key={i}>sector {i}: {Array.from(sct, (b) => b.toString(16).padStart(2, '0')).join(' ')}</div>)}</div>
-          <div className={nvm.match.ok ? 'text-emerald-300' : 'text-amber-300'}>
-            {nvm.match.ok ? 'Layout verified: the NVM matches the power-up PDOs.' : `Layout not verified, writing disabled: ${nvm.match.reason} (Power-cycle the board and reconnect before reading, so RAM still holds the NVM values.)`}
-          </div>
-          {form && (
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-1 text-slate-400">PDOs
-                <select value={form.pdoCount} onChange={(e) => setForm({ ...form, pdoCount: Number(e.target.value) })} className="bg-slate-950 border border-slate-800 rounded px-1 py-1 text-slate-200">
-                  {[1, 2, 3].map((n) => <option key={n} value={n}>{n}</option>)}
-                </select>
-              </label>
-              {form.pdos.map((p, i) => (
-                <span key={i} className={`flex items-center gap-1 ${i < form.pdoCount ? 'text-slate-300' : 'text-slate-600'}`}>
-                  PDO{i + 1}
-                  {i === 0 ? <span className="text-slate-500">5 V</span> : (
-                    <input type="number" min="5" max="20" step="0.05" value={p.voltageV} onChange={(e) => setPdo(i, 'voltageV', e.target.value)} className="w-16 bg-slate-950 border border-slate-800 rounded px-1 py-1 text-slate-200" />
-                  )}
-                  <select value={p.currentA} onChange={(e) => setPdo(i, 'currentA', e.target.value)} className="bg-slate-950 border border-slate-800 rounded px-1 py-1 text-slate-200">
-                    {NVM_CURRENTS.filter(Boolean).map((c) => <option key={c} value={c}>{c} A</option>)}
-                  </select>
-                </span>
-              ))}
-              <button onClick={write} disabled={!nvm.match.ok || !!working} className={`${btn} border-rose-500/40 text-rose-300`}>{working === 'write' ? 'WRITING...' : 'WRITE NVM'}</button>
-            </div>
+          {!sample && !connected && (
+            <ToolbarButton variant="primary" icon={Power} label={connecting ? 'Connecting' : 'Connect'} onClick={connect} disabled={connecting} title="STUSB4500 at I2C 0x28 through a Bus Pirate v3/v4" />
+          )}
+          {!sample && connected && (
+            <>
+              <ToolbarButton icon={RefreshCw} label="Read" onClick={refresh} disabled={!!busy} />
+              <ToolbarButton icon={Unplug} label="Disconnect" onClick={disconnect} disabled={busy === 'Writing NVM'} />
+            </>
+          )}
+          {!connected && (
+            <ToolbarButton variant={sample ? 'primary' : 'ghost'} icon={FlaskConical} label={sample ? 'Exit sample' : 'Sample device'} onClick={toggleSample} disabled={connecting} />
           )}
         </>
       )}
+      footer={(
+        <>
+          <span>Fixed voltages 5-20 V, no PPS or EPR</span>
+          <span>Requests live in RAM; NVM changes only from the NVM tab</span>
+          <span>{reading ? `Readings from ${view.meter?.type}` : 'No meter: the panel shows the negotiated contract, not a measurement'}</span>
+        </>
+      )}
+    >
+      {sample && (
+        <DemoBanner className="shrink-0">Sample device: invented, static readings. Nothing comes from a board or charger, and hardware controls are off.</DemoBanner>
+      )}
+      {error && (
+        <div role="alert" className="flex shrink-0 items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-500/10 p-2 text-xs font-bold text-rose-200">
+          <AlertTriangle className="h-4 w-4 shrink-0" /> <span>{error}</span>
+        </div>
+      )}
+
+      {/* Front panel */}
+      <section aria-label="Front panel" className="shrink-0 rounded-xl border-2 border-slate-700 bg-slate-900 p-2 shadow-lg shadow-black/50">
+        <div className="grid grid-cols-1 gap-2 @sm:grid-cols-3">
+          <Display label="Voltage" unit="V" value={num(volt, 2)} source={reading ? 'measured' : contract ? (contract.voltageV ? 'contract' : contract.reason) : 'no contract'} />
+          <Display label="Current" unit="A" value={num(amp, 2)} source={reading ? 'measured' : rdo ? 'negotiated maximum' : 'no contract'} />
+          <Display label="Power" unit="W" value={num(watt, 1)} source={reading ? 'measured' : watt ? 'contract budget' : 'no contract'} />
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 py-2">
+          <Led on={!!view.status?.attached} label="Source" />
+          <Led on={!!rdo} label={rdo ? `Contract: source PDO #${rdo.position}` : 'Contract'} />
+          <Led on={!!rdo?.capabilityMismatch} label="Mismatch" tone="bg-rose-400" />
+          <Led on={!!view.meter} label={view.meter ? `${view.meter.type} meter` : 'Meter'} />
+          {sample && <span className="rounded border border-amber-500/50 px-1.5 text-xs font-bold text-amber-300">SAMPLE</span>}
+        </div>
+        {rdo?.capabilityMismatch && (
+          <p className="px-1 pb-2 text-xs text-amber-200">Capability mismatch: the charger could not meet any requested voltage above 5 V, so the board took 5 V.</p>
+        )}
+
+        <div className="grid grid-cols-1 gap-3 border-t border-slate-700 pt-2 @lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <div className="min-w-0">
+            <div className={LABEL}>Output keys</div>
+            <div className="mt-1 grid grid-cols-5 gap-1.5">
+              {PD_PRESETS.map((v) => {
+                const active = contract?.voltageV === v;
+                const blocked = requestBlocked(v);
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    data-testid={`pd-key-${v}`}
+                    aria-pressed={active}
+                    disabled={!!blocked}
+                    title={blocked || `Request ${v} V`}
+                    onClick={() => { setVolts(String(v)); request(v); }}
+                    className={`flex flex-col items-center gap-1 rounded-md border-b-4 border-x border-t px-1 py-1.5 font-display text-xl font-bold transition active:translate-y-0.5 ${
+                      active ? 'border-amber-400 bg-amber-500/20 text-amber-200' : 'border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700'
+                    } ${v > limit ? 'line-through opacity-40' : 'disabled:opacity-60'}`}
+                  >
+                    <span aria-hidden="true" className={`h-1 w-6 rounded-full ${active ? 'bg-amber-300' : 'bg-slate-600'}`} />
+                    {v} V
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className={LABEL}>Sink slots</span>
+              {(view.status?.sink.pdos || [null, null, null]).map((p, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  disabled={!p}
+                  title="Copy this slot into the set fields"
+                  onClick={() => { setVolts(String(p.voltageV)); setAmps(String(p.currentA)); }}
+                  className={`rounded border px-2 py-1 text-xs tabular-nums disabled:opacity-50 ${
+                    p && i < view.status.sink.count ? 'border-amber-500/50 bg-amber-500/10 text-amber-200' : 'border-slate-700 bg-slate-950 text-slate-300'
+                  }`}
+                >
+                  M{i + 1} {p ? `${p.voltageV} V ${p.currentA} A${i < view.status.sink.count ? '' : ' off'}` : '--'}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="min-w-0">
+            <div className={LABEL}>Set output</div>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-300">
+              <input value={volts} onChange={(e) => setVolts(e.target.value)} className={`${FIELD} w-20 text-base font-bold`} aria-label="Volts to request" /> V at
+              <input value={amps} onChange={(e) => setAmps(e.target.value)} className={`${FIELD} w-20 text-base font-bold`} aria-label="Amps to request" /> A
+              <ToolbarButton variant={connected && tab !== 'nvm' ? 'primary' : 'ghost'} label="Request" disabled={!connected || !!busy} onClick={() => request(volts)} />
+            </div>
+            <label className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-300">
+              Output limit
+              <select value={limit} onChange={(e) => setLimit(Number(e.target.value))} className={FIELD} aria-label="Output limit">
+                {LIMITS.map((v) => <option key={v} value={v}>{v} V</option>)}
+              </select>
+              <span>keys above it are locked in this tool</span>
+            </label>
+            {!connected && <p className="mt-1 text-xs text-amber-200">{sample ? SAMPLE_REASON : 'Connect a board to use the keys.'}</p>}
+          </div>
+        </div>
+      </section>
+
+      <div role="tablist" aria-label="PD Trigger panes" className="flex shrink-0 flex-wrap gap-x-1 border-b border-slate-700">
+        {TABS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`-mb-px border-b-2 px-3 py-1.5 text-xs font-bold uppercase tracking-wide ${tab === id ? 'border-amber-400 text-amber-300' : 'border-transparent text-slate-300 hover:text-slate-50'}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" className="flex min-w-0 shrink-0 flex-col">
+        {tab === 'contract' && <ContractView status={view.status} chipId={view.chipId} />}
+        {tab === 'caps' && <DecoderView text={capsText} kind={capsKind} onText={setCapsText} onKind={setCapsKind} onRequest={request} requestBlocked={requestBlocked} />}
+        {tab === 'log' && (
+          <MeterView
+            meter={view.meter}
+            log={view.log}
+            sample={sample}
+            connected={connected && !busy}
+            disabledReason={sample ? SAMPLE_REASON : ''}
+            onAttach={attachMeter}
+            onDetach={detachMeter}
+            onReset={() => setLog([])}
+          />
+        )}
+        {tab === 'nvm' && (
+          <NvmView
+            nvm={view.nvm}
+            sample={sample}
+            connected={connected}
+            working={busy === 'Reading NVM' ? 'read' : busy === 'Writing NVM' ? 'write' : busy}
+            onRead={readNvm}
+            onWrite={writeNvm}
+            onRestore={restoreNvm}
+            onError={setError}
+          />
+        )}
+        {tab === 'wiring' && <WiringView />}
+      </div>
+    </ProductShell>
+  );
+}
+
+function Display({ label, unit, value, source }) {
+  return (
+    <div className="min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 shadow-inner shadow-black/70">
+      <div className={LABEL}>{label}</div>
+      <div className="flex items-baseline justify-end gap-2">
+        <span data-testid={`pd-readout-${unit}`} className={`font-mono text-5xl font-bold leading-none tabular-nums ${value === null ? 'text-slate-600' : 'text-amber-300'}`}>
+          {value === null ? '--.--' : value}
+        </span>
+        <span className="w-5 font-display text-2xl font-bold text-slate-300">{unit}</span>
+      </div>
+      <div className="mt-0.5 text-right text-xs text-slate-300">{source}</div>
     </div>
+  );
+}
+
+function Led({ on, label, tone = 'bg-emerald-400' }) {
+  return (
+    <span className={`inline-flex items-center gap-1.5 text-xs ${on ? 'text-slate-100' : 'text-slate-400'}`}>
+      <span aria-hidden="true" className={`h-2.5 w-2.5 rounded-full border border-slate-600 ${on ? tone : 'bg-slate-800'}`} />
+      {label}
+    </span>
   );
 }

@@ -110,3 +110,13 @@ describe('STUSB4500 NVM', () => {
     expect(() => nvmFromText('00 11')).toThrow(/five lines/);
   });
 });
+
+describe('NVM backup files', () => {
+  it('name the line and byte of a bad value', () => {
+    const good = nvmToText(nvmImage()).trim().split('\n');
+    const bad = (line, text) => good.map((l, i) => (i === line ? text : l)).join('\n');
+    expect(() => nvmFromText(bad(2, '00 00 0g 00 00 00 00 00'))).toThrow(/Line 3, byte 3: "0g"/);
+    expect(() => nvmFromText(bad(1, '00 00'))).toThrow(/Line 2 has 2 values/);
+    expect(() => nvmFromText(bad(0, '100 00 00 00 00 00 00 00'))).toThrow(/Line 1, byte 1/);
+  });
+});
