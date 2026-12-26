@@ -13,6 +13,87 @@ import {
 } from 'lucide-react';
 
 export const TOOL_GUIDES = {
+  'usb-rea': {
+    title: 'USB Protocol RE: Capture Analyser',
+    shortDesc: 'Decode a usbmon or USBPcap capture and infer the vendor protocol from the actions you noted.',
+    steps: [
+      'No capture yet? Press "Load example" to explore a made-up fan controller (labelled SAMPLE).',
+      'Record the vendor app with Wireshark (USBPcap or usbmon), noting each action in the Marker view just before you click it.',
+      'Press "Open capture", then in the Session view load the actions JSON (or switch to Labels only) and press "Infer protocol".',
+      'In Packets, pick a row to see its decoded tree and bytes; Commands shows what every byte of each command does.',
+      'Take the results from Report, Driver, Dissector or JSON with Copy or Download.'
+    ],
+    tips: [
+      'Record at least 3 values of each setting, or a number cannot be fitted.',
+      'If no action matches, the marker clock and the capture clock differ: set "Timestamp offset (s)".',
+      'Descriptors and the VID:PID are only in the capture if recording started before the device was plugged in.',
+      'The capture is analysed in the page. Only the optional OpenDeviceDB lookup goes online, with the VID:PID.'
+    ],
+    shortcuts: 'Arrow keys and Page Up/Down move through the packet list'
+  },
+  fido2: {
+    title: 'FIDO2 Security Key',
+    shortDesc: 'Read a security key (model, options, limits, PIN attempts) and test it in a WebAuthn lab.',
+    steps: [
+      'To read the key itself, start Chrome or Edge with --disable-hid-blocklist for this session only, then click "Read security key (WebHID)".',
+      'Read the key card on the left and the options, algorithms and limits tables on the right; "Export report" saves them as JSON.',
+      'Use Ping, Wink or Identify to check which key you are talking to.',
+      'Open the "WebAuthn lab" tab (no flag needed), register a test credential, then authenticate with it.',
+      'No key to hand? Click "Sample device" to fill every panel with labelled sample data.'
+    ],
+    tips: [
+      'The tool is read-only on the key: it never changes the PIN, resets the key or lists stored credentials.',
+      'Leave "Discoverable" unticked unless you mean to use one of the key\'s limited passkey slots.'
+    ]
+  },
+  'intel-modal': {
+    title: 'Chip Intelligence',
+    shortDesc: 'Look up a USB VID:PID, hardware ID, chip, vendor or class code and read its spec sheet.',
+    steps: [
+      'Type or paste a VID:PID, a Windows hardware ID or a chip name into the search box.',
+      'Press "Look up" or click a row to open the spec sheet.',
+      'Copy the VID:PID, hardware ID, udev rule or spec sheet.',
+      'Use "Paste device list" to decode lsusb or usbipd output in one go.'
+    ],
+    tips: [
+      'Category buttons filter the curated parts only.',
+      'Voltage and auto-reset are shown only for curated parts; check the datasheet before wiring.'
+    ]
+  },
+  hid: {
+    title: 'HID Inspector',
+    shortDesc: 'Monitor a HID device: named buttons and axes, report rate, record and playback, output and feature reports, descriptor decoder.',
+    steps: [
+      'Press "Open HID device" and pick a gamepad, macro pad or vendor gadget, or press "Load sample device" to explore without hardware.',
+      'Move sticks and press buttons; watch the bytes, lamps, sticks, value bars and report rate. The tree on the left shows each usage live.',
+      'Press "Record", use the device, "Stop recording", then "Play" or "Save".',
+      'Use the right-hand column to send output reports or get and set feature reports.',
+      'Open the "Decoder" tab to paste a report descriptor as hex, or "Descriptor" to see the open device\'s reports.'
+    ],
+    tips: [
+      'Chrome hides keyboard, mouse and security-key collections from web pages.',
+      'Many devices report only when something changes, so keep a stick moving while measuring rate.',
+      'The item listing on the Descriptor tab is reconstructed; WebHID does not expose raw descriptor bytes.'
+    ],
+    shortcuts: 'WebHID (Chrome / Edge)'
+  },
+  'mass-storage': {
+    title: 'Mass Storage Inspector',
+    shortDesc: 'Read-only forensic imager: evidence tree, deleted files, hex viewer and search, MD5 / SHA-1 / SHA-256, file carving.',
+    steps: [
+      'Press "Open image" and pick a raw disk image (.img, .dd, .raw, .bin), or "Load example image" to explore with a made-up disk.',
+      'Pick a partition or folder in the evidence tree. Deleted files are marked; "SAVE" or "RECOVER" downloads one.',
+      'Press "Hash ..." for MD5, SHA-1 and SHA-256, then paste an expected value in the bottom strip to compare.',
+      'Select "Unallocated space" and press "Carve free space" to find files by their signatures.',
+      'Use the viewer to read any sector or search the whole disk for text or hex; "Export listing" saves a CSV.'
+    ],
+    tips: [
+      'Chrome blocks WebUSB from the mass-storage class on most systems, so "Live drive" is experimental; make an image instead.',
+      'Recovered deleted files are assumed contiguous: open each one before relying on it.',
+      'No WRITE command exists: neither the drive nor the image file is changed.'
+    ],
+    shortcuts: 'Enter in the LBA box reads; Enter in the search box finds the next match'
+  },
   flasher: {
     title: 'Firmware Flasher & Partition Engine',
     shortDesc: 'Program binary images (.bin, .hex, .uf2) into microcontroller flash at hexadecimal offsets.',
@@ -233,18 +314,33 @@ export const TOOL_GUIDES = {
     ],
     shortcuts: 'Automated QA testing'
   },
-  autopsy: {
-    title: 'USB Recon & Mystery Chip Autopsy',
-    shortDesc: 'Inspect USB descriptors, endpoint configurations, and probe mystery chips or disposable vapes.',
+  'usb-inspector': {
+    title: 'USB Explorer & Autopsy',
+    shortDesc: 'Descriptor tree viewer with field decode and hex, plus a raw-transfer console.',
     steps: [
-      'Plug in any unknown USB hardware.',
-      'Click "Read Device Descriptors" to view VID, PID, manufacturer strings, and endpoints.',
-      'Test manufacturer bootloader handshakes to identify hidden flash modes.',
-      'Run the automated baud rate scanner to listen for debug printouts.'
+      'Choose "Device tree", then press "Inspect a USB device" (or "Load sample device" to explore without hardware).',
+      'Click a row in the tree to decode that descriptor; click a field to highlight its bytes.',
+      'Use "Pin", load a second device or descriptors file, then "Compare".',
+      'Press "To console" to claim an interface and send or listen on its endpoints.'
     ],
     tips: [
-      'Many disposable devices use inexpensive WCH CH32V, Puya, or Geehy microcontrollers.',
-      'Check endpoint 0x81 (IN) and 0x02 (OUT) for CDC serial communication.'
+      '"Open file" reads a Linux sysfs descriptors file, a hex dump or a JSON export.',
+      'The Device tree view never writes to the device.'
+    ],
+    shortcuts: 'USB-SCOPE device tree'
+  },
+  autopsy: {
+    title: 'USB Recon & Device Autopsy',
+    shortDesc: 'Raw-transfer console and bootloader knocks for unknown USB hardware.',
+    steps: [
+      'Choose "Raw console" and press "INTERROGATE ANY USB DEVICE".',
+      'Pick an endpoint, then claim its interface.',
+      'Press "SEND BYTES" (OUT) or "LISTEN" (IN); save the log as CSV.',
+      'For bootloader entry, open "Boot knocks", pick a sequence and run it.'
+    ],
+    tips: [
+      'IN endpoints have addresses from 0x80 up; OUT endpoints below that.',
+      'Serial knocks need the app serial connection.'
     ],
     shortcuts: 'Hardware reverse-engineering'
   },
@@ -349,21 +445,36 @@ export const TOOL_GUIDES = {
     shortcuts: 'Digital waveform analysis & decoding'
   },
   'usb-pd': {
-    title: 'USB-PD Power Delivery Analyzer & Variable Voltage Trigger',
-    shortDesc: 'Negotiate Power Delivery 3.0 / PPS contracts (5V, 9V, 12V, 15V, 20V) and measure real-time VBUS power & energy.',
+    title: 'PD Trigger (STUSB4500 through a Bus Pirate)',
+    shortDesc: 'Request 5-20 V from a USB-C charger, read the contract, log an optional INA219/INA226 meter, decode PD messages and edit the power-up PDOs.',
     steps: [
-      'Connect your USB-PD trigger dongle (CH224K, Power-Z, or RP2040) to a USB-C power adapter.',
-      'Click "CONNECT USB-PD DONGLE" or select "DEMO SIMULATION".',
-      'Click on any fixed PDO contract (e.g. 9V, 12V, 15V, 20V) to negotiate VBUS voltage.',
-      'Enable "PPS Variable Mode" to dial voltage between 3.3V and 21.0V in 100mV steps.',
-      'Monitor live VBUS voltage, load current, wattage, connector temp, and cumulative mAh/mWh.'
+      'Wire Bus Pirate MOSI to SDA, CLK to SCL, GND to GND and Vpu to 3.3 V, then plug the charger into the board (see the Wiring tab).',
+      'Press "Connect" and choose the Bus Pirate port, or press "Sample device" to explore without hardware.',
+      'Set the output limit, then press a voltage key or type volts and amps and press "Request".',
+      'Meter log tab: add an INA219 or INA226 to see measured volts, amps, mAh and mWh, and export CSV.',
+      'NVM memory tab: read, back up, then change and write the PDOs the board asks for at power-up.'
     ],
     tips: [
-      'Always verify target component voltage tolerance before negotiating 12V or 20V.',
-      'To unlock 100W (20V @ 5A) or 240W EPR, use an E-Marked 5A rated USB-C cable.',
-      'Click the reset icon next to Capacity to zero out accumulated mAh when testing batteries.'
+      'Without a meter the displays show the negotiated contract, not a measurement. Check the output with a multimeter.',
+      'Source capabilities tab decodes messages you paste; the STUSB4500 cannot report the charger\'s list.',
+      'Fixed voltages only: no PPS or EPR.'
     ],
-    shortcuts: 'USB-PD trigger & VBUS analyzer'
+    shortcuts: 'USB-C PD trigger, meter log and PD message decoder'
+  },
+  android: {
+    title: 'Android Device Manager (ADB & Fastboot)',
+    shortDesc: 'Manage a phone over WebUSB: shell, files, apps, logcat, screen, sideload, and fastboot flashing and slots.',
+    steps: [
+      'Turn on USB debugging (for ADB) or boot to the bootloader (for Fastboot), then plug in.',
+      'Pick ADB or Fastboot in the device strip and press Connect, or "Load sample device" to explore.',
+      'ADB sections: Info, Shell, Files, Apps, Logcat, Screen, Wireless, Sideload.',
+      'Fastboot sections: Info, Flash, Factory, Slots, Unlock, Reboot.'
+    ],
+    tips: [
+      'Run "adb kill-server" first: only one program can own the phone.',
+      'Unlocking the bootloader erases all user data.'
+    ],
+    shortcuts: 'Android device manager'
   },
   'bus-explorer': {
     title: 'I2C & SPI Multi-Protocol Bus Explorer & Sensor Identifier',
@@ -474,6 +585,23 @@ export const TOOL_GUIDES = {
     ],
     shortcuts: 'PortaPack Mayhem & HackRF Suite'
   },
+  ducky: {
+    title: 'BadUSB & Payload Studio',
+    shortDesc: 'A DuckyScript editor with a checker, an on-screen keyboard simulator and Flipper, Arduino and CircuitPython export. Only use scripts on computers you own or have permission to test.',
+    steps: [
+      'Type in the editor, press "Open .txt", or pick one of the four "Examples".',
+      'Read the "Problems" panel; click a row to jump to the line. The status lamp shows the error count.',
+      'Press "Run simulation", or "Step" through one action at a time. Nothing is sent to any computer.',
+      'Open the "Arduino" or "CircuitPython" tab, check that every command was translated, then Download or Copy.',
+      'For a Flipper Zero, open "Flipper .txt", name the file and press "Send to Flipper" (connect it in Flipper Zero Suite first).'
+    ],
+    tips: [
+      'DELAY times in the simulator are exact; typing time is an estimate of 10 ms per key.',
+      'All exports assume the target computer uses a US keyboard layout.',
+      'The script is saved in this browser and comes back after a reload.'
+    ],
+    shortcuts: 'Click a command in the reference rail to insert it'
+  },
   flipper: {
     title: 'Flipper Zero Workbench & qFlipper Companion',
     shortDesc: 'Manage Flipper Zero over USB CDC Serial, navigate virtual 128x64 orange LCD, browse MicroSD tree, replay Sub-GHz signals, analyze NFC/RFID cards, and test BadUSB DuckyScripts.',
@@ -492,6 +620,24 @@ export const TOOL_GUIDES = {
       'Files ending in .sub, .nfc, and .rfid are plain text key formats that can be edited and uploaded.'
     ],
     shortcuts: 'Flipper Zero & qFlipper Suite'
+  },
+  ptp: {
+    title: 'PTP / MTP Camera Tether',
+    shortDesc: 'Browse, import and tether a camera or phone in PTP mode: folders, thumbnails, settings, shutter and downloads.',
+    steps: [
+      'Plug the camera or phone in, unlock it, and on a phone choose "Transfer photos / PTP".',
+      'Click "Connect camera" and pick the device, or "Sample device" to explore with invented data.',
+      'Pick a folder on the left, then filter (All, JPEG, RAW, Video, Other) and sort from the toolbar.',
+      'Click a picture to view it; "Full view" fetches the whole JPEG and the "File info" tab shows its EXIF.',
+      'Tick pictures and press "Download selected", or use "Download all" for the whole open folder.',
+      'To shoot tethered, set ISO, shutter and aperture on the "Camera" tab, tick "Auto-save new shots" and press the shutter button.'
+    ],
+    tips: [
+      'Only the settings and actions your camera reports are offered.',
+      'Large folders load 48 files at a time; use "Load all" before sorting the whole card.',
+      'On Windows the camera needs the WinUSB driver; on macOS ptpcamerad may be holding it.'
+    ],
+    shortcuts: 'Camera tethering and photo import over WebUSB'
   }
 };
 

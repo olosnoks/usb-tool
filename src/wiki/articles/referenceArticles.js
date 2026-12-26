@@ -265,49 +265,115 @@ Many beginner designs tie CC1 and CC2 together to a single shared 5.1kΩ resisto
     id: 'chip-intelligence',
     toolId: 'intel-modal',
     category: 'reference',
-    title: 'Chip Intelligence — VID/PID Hardware Identification Database',
-    summary: 'Look up any USB Vendor ID / Product ID (curated hardware notes plus the full usb.ids list) to identify mystery boards, USB-UART bridge ICs, and development hardware, or look up a USB class code.',
-    tags: ['Chip Intel', 'VID/PID', 'USB IDs', 'WCH', 'Silicon Labs', 'FTDI', 'Espressif', 'Identification'],
-    readTime: '16 min read',
+    title: 'Chip Intelligence — USB VID/PID Parts Lookup',
+    summary: 'Look up a VID:PID, hardware ID, chip, vendor or class code, read the spec sheet, and decode pasted lsusb or Device Manager lists.',
+    tags: ['Chip Intel', 'VID/PID', 'USB IDs', 'lsusb', 'udev', 'WCH', 'Silicon Labs', 'FTDI', 'Espressif', 'Identification'],
+    readTime: '6 min read',
     content: `
-# Chip Intelligence — USB Hardware Identification
+# Chip Intelligence
 
-Every USB device announces a 16-bit **Vendor ID (VID)** and 16-bit **Product ID (PID)** during USB enumeration. The **Hardware Intelligence** window (*USB Chip & VID:PID Specifications*) looks these identifiers up in two layers: a curated table of **41 entries** (USB-UART bridges, native-USB microcontrollers, bootloader/DFU modes, SDR hardware and Wi-Fi adapters) that carries operating voltage, auto-reset / strapping behaviour and engineer notes, and the bundled **usb.ids** list, which names any vendor and product. The usb.ids data loads lazily the first time the window opens.
+A parts catalogue for USB IDs. Give it the 16-bit **Vendor ID** and **Product ID** (VID:PID) a device reports, a chip or vendor name, or a class code, and it shows a spec sheet. It stands in for the usb.ids / lsusb lookup you would otherwise do on a website, with extra wiring notes for common development hardware. The model plate reads **CHIP-DB**.
 
-When a serial port is connected, a **Currently connected USB hardware** banner shows the match. If only the vendor ID is known (the product is not curated), the vendor name is shown but voltage, auto-reset and driver notes are reported as **unknown**: the tool does not borrow another product's data from the same vendor. Below it a search box accepts:
-- a **VID:PID** in any common form (\`1d6b:0002\`, \`0x10C4\`, \`ID 10c4:ea60\`), which works for any device in usb.ids, not just the curated 41. A **LOOKUP [VID:PID ...]** card shows vendor / product, whether the entry is "curated entry + usb.ids", "usb.ids only" or "not found", voltage and auto-reset, plus copy buttons: **Copy VID:PID**, **Copy hardware ID** (\`USB\\VID_xxxx&PID_xxxx\` as shown in Device Manager) and **Copy udev rule**, and links to Device Hunt and the-sz.com;
-- a chip or vendor name (\`CP2102\`, \`ftdi\`, \`ch340\`), which filters the curated cards (VID:PID, chip, manufacturer or notes) and lists **usb.ids matches** (up to 40; click one to look it up);
-- a class code such as \`class 02:02:01\`, which shows the USB class / subclass / protocol names.
+It has two data sources:
+- a **curated list** of 42 parts (UART bridges, native-USB microcontrollers, bootloader modes, debug probes, radio hardware) with logic voltage, auto-reset behaviour, driver notes and, where well established, the Linux driver;
+- the bundled **usb.ids** list, which names vendors, products and class codes.
 
-The footer shows the usb.ids version in use ("Names: usb.ids <version> (BSD-3-Clause)"). The same lookup powers the chip analysis in USB Recon & Autopsy.
+## What you need
 
----
+- Any modern browser. No hardware, driver or permission prompt: everything works from typed or pasted text.
+- Open it with **Chip Intel** in the Start menu footer, from the command palette (Ctrl+K), or with \`?tool=intel-modal\` on the address.
+- Lookups run in the page and nothing you type or paste is uploaded. The two external links open third-party sites with the ID in the address, only when you click them.
+- Optional: if a serial port is connected in the app, the window shows a **Connected serial port** strip and opens that part's sheet.
 
-### Master VID / PID Reference Table
+## How to identify a part from its VID:PID
 
-| Vendor ID | Product ID | Silicon Manufacturer | Controller Family | Typical Real-World Application |
-| :---: | :---: | :--- | :--- | :--- |
-| **\`0x1A86\`** | **\`0x7523\`** | WCH (Nanjing Qinheng) | CH340 / CH340G / CH340C | Ubiquitous on NodeMCU, ESP32 DevKits, and Arduino Uno clones |
-| **\`0x1A86\`** | **\`0x5523\`** | WCH (Nanjing Qinheng) | CH341A | Motherboard BIOS SPI flash & I2C EEPROM programmers |
-| **\`0x1A86\`** | **\`0x55D4\`** | WCH (Nanjing Qinheng) | CH9102F / CH9102X | Modern high-speed USB-UART bridge capable of up to 4 Mbps |
-| **\`0x10C4\`** | **\`0xEA60\`** | Silicon Labs | CP2102 / CP2104 | High-stability VCP bridge used on official Espressif DevKits & LilyGO |
-| **\`0x0403\`** | **\`0x6001\`** | FTDI | FT232R | Classic industrial USB-to-UART transceiver |
-| **\`0x0403\`** | **\`0x6010\`** | FTDI | FT2232D / FT2232H | Dual-channel high-speed bridge used on JTAG and SWD hardware |
-| **\`0x303A\`** | **\`0x1001\`** | Espressif Systems | ESP32-S2 / S3 / C3 / C6 | Built-in native USB CDC / JTAG controller on the SoC die |
-| **\`0x2E8A\`** | **\`0x000A\`** | Raspberry Pi Ltd | RP2040 / Pico | Official Raspberry Pi dual-core ARM microcontroller CDC |
-| **\`0x0483\`** | **\`0x5740\`** | STMicroelectronics / Flipper | STM32 Virtual COM Port / Flipper Zero CLI | Virtual COM port on STM32 boards; also how the Flipper Zero enumerates |
-| **\`0x1D50\`** | **\`0x6089\`** | Great Scott Gadgets | HackRF One & PortaPack Mayhem | SDR radio transceiver USB interface |
+1. Open Chip Intelligence. The list shows the curated parts and the status lamp shows the usb.ids version once the names have loaded.
 
-The table has further entries for other bridges (CP2105/CP2108, FT4232H/FT232H/FT-X, PL2303, CH340K), Arduino Uno/Mega, ST-LINK, boot modes (STM32 DFU, RP2040/RP2350 BOOTSEL, Qualcomm EDL 9008, MediaTek preloader, Allwinner FEL, Amlogic, SAM-BA, nRF52840 DFU, CH32V ISP), HackRF DFU and Wi-Fi adapters (RT5572, RT5370, RTL8812AU). The Proxmark3 is not in the table.
+![The catalogue when first opened](/wiki/shots/intel-modal-overview.png)
 
----
+2. Type or paste the ID. \`10c4:ea60\`, \`ID 10c4:ea60\`, \`10C4 EA60\`, a Windows hardware ID (\`USB\\VID_10C4&PID_EA60\`) and a whole lsusb line all work. A complete VID:PID opens its spec sheet at once.
 
-### Upstream Standards & Engineering Attribution
+![Typing 10c4:ea60 opens the spec sheet](/wiki/shots/intel-modal-type-id.png)
 
-| Database / Standard | Maintainer & Authority | Reference |
-| :--- | :--- | :--- |
-| **USB Implementers Forum (USB-IF) Vendor ID Registry** | USB-IF Board of Directors | [usb.org/developers](https://www.usb.org/developers) |
-| **The Linux USB ID Repository (\`usb.ids\`)** | Stephen J. Gowdy & The Linux Kernel Organization | [linux-usb.org/usb.ids](http://www.linux-usb.org/usb.ids) |
+3. Use the buttons above the table: **Copy VID:PID**, **Copy hardware ID**, **Copy udev rule** or **Copy spec sheet**. Scroll the window to see the udev rule and hardware ID as text. Pressing **Look up** also records the part under **Recent**.
+
+![Copy actions above the spec table](/wiki/shots/intel-modal-copy-udev.png)
+
+## How to search by chip or vendor name
+
+1. Type a name such as \`ch340\`. Parts with curated notes are listed first (marked **notes**), then usb.ids matches (marked **name**).
+
+![Name search for ch340](/wiki/shots/intel-modal-name-search.png)
+
+2. Click a row, or press **Look up** to open the top result.
+
+![The top CH340 result opened](/wiki/shots/intel-modal-name-open.png)
+
+## How to browse by kind of part
+
+1. Choose **UART bridge**, **Native USB**, **Bootloader**, **Debug probe** or **Radio**. The category filter covers curated parts only, because usb.ids has no categories. Choose **All** to search everything again.
+
+![The Bootloader category](/wiki/shots/intel-modal-category.png)
+
+## How to handle an unlisted product
+
+1. Look up the ID. If the vendor is known but the product is not, the sheet names the vendor and marks voltage and auto-reset **unknown for this product**. It never borrows another product's data.
+
+![A known vendor with an unlisted product ID](/wiki/shots/intel-modal-unknown-product.png)
+
+2. Click **All products from this vendor** to see what else that vendor ID covers. Up to 200 usb.ids entries are listed; a **+** after the count means there are more.
+
+![Every listed product under one vendor ID](/wiki/shots/intel-modal-vendor-products.png)
+
+## How to decode a USB class code
+
+1. Type \`class\` followed by one to three hex bytes, for example \`class 08:06:50\`. The sheet shows the class, subclass and protocol names.
+
+![Class 08:06:50 is mass storage, SCSI, bulk-only](/wiki/shots/intel-modal-class-code.png)
+
+## How to identify a whole list of devices
+
+1. Switch to **Paste device list**.
+
+![The empty device-list view](/wiki/shots/intel-modal-list-open.png)
+
+2. Paste the output of \`lsusb\` or \`usbipd list\`, Device Manager hardware IDs, udev rules or dmesg lines, one device per line. **Load example** fills in a sample.
+
+![An example list, ready to decode](/wiki/shots/intel-modal-list-example.png)
+
+3. Press **Identify devices**. Lines with no ID are reported by line number. **Copy CSV** and **Copy all udev rules** export the result; click a row for its full sheet.
+
+![Seven devices identified and one line skipped](/wiki/shots/intel-modal-list-result.png)
+
+## Reference
+
+| Control | What it does |
+| :--- | :--- |
+| Search box | VID:PID, hardware ID, chip, vendor or \`class xx:yy:zz\` |
+| **Look up** | Opens the top result and adds it to **Recent** |
+| Category buttons | Filter the curated parts |
+| Spec sheet | Vendor, product, IDs, part class, logic voltage, auto-reset, Linux driver, driver notes, data source |
+| Status lamp | Loading index, usb.ids version, or Index failed |
+| **Close** or Esc | Closes the window; the search is kept until the page reloads |
+
+## Limits
+
+- An ID is only what the device claims. This cannot probe the silicon or tell a genuine FTDI, CH340 or PL2303 from a clone, and many boards share one bridge ID.
+- Voltage, auto-reset and driver notes exist only for curated parts. They describe typical boards, not yours: check the datasheet or measure before wiring.
+- **Part class** is the catalogue's own grouping. The USB class of a device is reported in its descriptors and cannot be derived from VID:PID; read it with USB Explorer.
+- usb.ids is a community list and is only as current as the copy built into the app.
+- The window cannot sit beside other tool windows.
+
+## Troubleshooting
+
+- **Index failed**: the names file did not load. Check the connection and reload the page. Curated parts still work.
+- **Nothing matches**: clear the category filter, check the ID is four hex digits each side, or search the vendor ID alone.
+- **Copy does nothing**: the browser blocked clipboard access. Select the udev rule or hardware ID text and copy it by hand.
+- **No Connected serial port strip**: connect a port first. Some ports (built-in UARTs, Bluetooth) report no USB IDs.
+
+## Credits
+
+Names come from the [usb.ids repository](http://www.linux-usb.org/usb.ids) (Stephen J. Gowdy and contributors), used under its BSD-3-Clause option.
 `
   },
   {

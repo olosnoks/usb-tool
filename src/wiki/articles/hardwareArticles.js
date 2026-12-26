@@ -365,134 +365,182 @@ If an ATmega is configured for an external crystal but no crystal is connected, 
     id: 'usb-pd',
     toolId: 'usb-pd',
     category: 'programmers',
-    title: 'USB-PD Power Delivery — STUSB4500 Fixed-Voltage Trigger',
-    summary: 'Request 5-20 V USB-C Power Delivery contracts through an STUSB4500 sink board wired to a Bus Pirate, read the negotiated contract, and edit the power-up PDOs stored in its NVM.',
-    tags: ['USB-PD', 'Power Delivery', 'STUSB4500', 'Bus Pirate', 'USB-C', 'Voltage Trigger', 'Power Supply', 'NVM'],
-    readTime: '20 min read',
+    title: 'PD Trigger (STUSB4500): voltages, meter log, PD decoder and NVM',
+    summary: 'Step-by-step use of the USB-C Power Delivery trigger: connect through a Bus Pirate, request 5-20 V, log an INA219/INA226, decode PD messages and edit the power-up PDOs.',
+    tags: ['USB-PD', 'Power Delivery', 'STUSB4500', 'Bus Pirate', 'USB-C', 'Voltage Trigger', 'Power Supply', 'NVM', 'INA219', 'INA226', 'PDO', 'e-marker'],
+    readTime: '10 min read',
     content: `
-# USB-PD Power Delivery — Voltage Trigger & Monitor Manual
+# PD Trigger (STUSB4500)
 
-The **USB-PD Workbench** drives an **STMicroelectronics STUSB4500** USB-PD sink controller (for example the SparkFun Power Delivery Board) over I2C (address \`0x28\`) through a **Bus Pirate v3/v4** in binary mode, which the tool opens as a serial port (115200 baud, I2C at 100 kHz). Other controllers (FUSB302, CH224K, IP2721) are not supported. This guide documents Biphase Mark Coding (BMC) negotiation, Power Data Object (PDO) bitfields, how the tool requests a contract, and the STUSB4500 NVM, based on the USB-IF Power Delivery 3.0 specification and \`src/utils/usbPdDriver.js\`.
-
----
-
-### 1. What Is USB-PD & Why Do You Need It?
-
-Legacy USB Type-A ports supply only **5.0 Volts DC** at up to 2.4 Amperes (12 Watts). While sufficient for basic microcontrollers, modern bench testing demands variable voltages to power:
-- Single Board Computers (9V or 12V for LattePanda, Orange Pi 5).
-- Soldering Irons (20V for Pinecil, TS100, TS80P).
-- Fixed-voltage bench or charging inputs (for example 12 V or 15 V rails).
-- High-power radio transmitters and RF amplifiers.
-
-The **USB-PD Workbench** turns a standard USB-C charger and an STUSB4500 board into a switchable **5 V to 20 V** supply (fixed voltages only, up to 5 A requested). The chip negotiates **fixed PDOs only: no PPS, no EPR (28-48 V)**, and it **does not measure VBUS voltage or current**, so check the output with a meter. Wiring: Bus Pirate MOSI = SDA, CLK = SCL, GND to GND, and Vpu to the board's 3.3 V for the pull-ups; the Bus Pirate's own supplies stay off because the board is powered from VBUS.
+The **PD Trigger** works like a small bench supply front panel for a USB-C charger. It drives an **STMicroelectronics STUSB4500** sink controller (for example the SparkFun Power Delivery Board) over I2C through a **Bus Pirate v3/v4**. The charger does the regulating; the tool tells the sink board which voltage to ask for. It stands in for a PD trigger meter and ST's NVM programming utility. It is not a CC-line protocol analyser.
 
 ---
 
-### 2. Physical Layer: The Configuration Channel (CC)
+## What you need
 
-USB Power Delivery does not communicate over the D+ and D- data wires. Instead, communication occurs exclusively over the dedicated **Configuration Channel (CC1 / CC2)** pins in the USB Type-C connector:
+| Item | Detail |
+| :--- | :--- |
+| Sink board | STUSB4500 at I2C address \`0x28\` (chip ID \`0x21\` or \`0x25\`). Other trigger chips (CH224K, IP2721, FUSB302) are not supported. |
+| Adapter | Bus Pirate v3 or v4 with binary mode, opened at 115200 baud. |
+| Charger and cable | A USB-C Power Delivery charger that offers the voltages you want. |
+| Browser | Chrome or Edge on a desktop (Web Serial). |
+| Driver | The Bus Pirate's USB-serial driver (FTDI on v3), if your system does not already have it. |
+| Optional meter | INA219 or INA226 breakout, for measured voltage and current. |
 
-1. **Cable Orientation Detection**: When a cable is inserted, the charger monitors pull-down resistors ($R_d = 5.1\,\text{k}\Omega$) to detect which CC pin is active (CC1 or CC2). The unselected pin is repurposed to supply $V_{conn}$ (5V @ 1W) to power active E-Marked electronic marker chips inside high-power cables.
-2. **BMC (Biphase Mark Coding) Modulation**:
-   - Communication operates at a nominal bit rate of **300 kHz** (tolerance: 270 kHz to 330 kHz).
-   - Every bit period starts with an electrical transition. A logical \`1\` contains an additional transition in the middle of the bit period; a logical \`0\` has no intermediate transition.
-   - This ensures continuous clock synchronization and DC balance regardless of data content.
-
-<details>
-<summary>Deep-Dive: SOP Packet Framing, Preamble & Protocol Handshake</summary>
-
-Every USB-PD message is framed by a strict transmission envelope:
-
-\`\`\`text
-+----------+---------------+----------------+-------------------+--------------+----------+
-| Preamble | Sync-1 Sync-1 | Message Header | Extended / Data   | 32-bit CRC   | EOP /    |
-| (64 bits)| Sync-1 Sync-2 | (16 bits)      | Objects (0-7 PDOs)| (Polynomial) | Postamble|
-+----------+---------------+----------------+-------------------+--------------+----------+
-\`\`\`
-
-#### 1. Start-of-Packet (SOP) Markers:
-- **SOP**: Transmits 4 K-codes (\`Sync-1\`, \`Sync-1\`, \`Sync-1\`, \`Sync-2\`). Directs message to port partner.
-- **SOP' (SOP Prime)**: \`Sync-1\`, \`Sync-1\`, \`Sync-2\`, \`Sync-2\`. Communicates with the cable's near-end E-Marker chip.
-- **SOP'' (SOP Double Prime)**: Communicates with the cable's far-end E-Marker chip.
-
-#### 2. The Power Negotiation State Machine:
-1. **Source Capabilities Broadcast**: Upon connection, the power supply broadcasts a \`Source_Capabilities\` message containing an array of 32-bit Power Data Objects (PDOs).
-2. **Sink Request**: The sink controller (the STUSB4500, following the PDOs the tool programmed) evaluates the broadcast list, selects a voltage/current contract, and transmits a \`Request\` data message referencing the selected PDO index.
-3. **Accept**: The power supply responds with an \`Accept\` control message.
-4. **Transition & PS_RDY**: The charger ramps its internal DC-DC converter at a controlled slew rate ($30\,\text{mV/ms}$). Once the new voltage stabilizes within the specified $\pm 5\%$ regulation window, the charger transmits a \`PS_RDY (Power Supply Ready)\` message.
-
-</details>
-
-<details>
-<summary>Deep-Dive: 32-Bit Power Data Object (PDO) Bitfield Breakdown</summary>
-
-The 32-bit integer transmitted for each supported supply mode defines electrical capabilities with exact mathematical precision:
-
-#### 1. Fixed Supply PDO (Bits 31:30 = 00):
-- **Bit 31:30**: \`00b\` = Fixed Supply.
-- **Bit 29**: Dual-Role Power (DRP) capability.
-- **Bit 28**: USB Suspend Supported.
-- **Bit 27**: Unconstrained Power (Wall outlet vs battery).
-- **Bit 26**: USB Communications Capable.
-- **Bit 25**: Data Role Swap Supported.
-- **Bits 19:10**: Voltage in 50 mV increments:
-  \`\`\`text
-  Voltage (V) = Raw_Value * 0.05
-  (Example: 400 * 0.05 = 20.0 Volts)
-  \`\`\`
-- **Bits 9:0**: Maximum Current in 10 mA increments:
-  \`\`\`text
-  Current (A) = Raw_Value * 0.01
-  (Example: 300 * 0.01 = 3.0 Amperes -> 60 Watts)
-  \`\`\`
-
-#### 2. Augmented PPS PDO (Bits 31:28 = 1100):
-- **Bits 31:28**: \`1100b\` = Augmented Power Data Object (APDO) / Programmable Power Supply (PPS).
-- **Bits 24:17**: Maximum Voltage in 100 mV increments (e.g. \`210 * 0.1 = 21.0 Volts\`).
-- **Bits 15:8**: Minimum Voltage in 100 mV increments (e.g. \`33 * 0.1 = 3.3 Volts\`).
-- **Bits 6:0**: Maximum Current in 50 mA increments (e.g. \`100 * 0.05 = 5.0 Amperes\`).
-</details>
-
-<details>
-<summary>Deep-Dive: STUSB4500 Registers Used by the Tool</summary>
-
-The STUSB4500 (I2C address \`0x28\`, device ID \`0x21\` or \`0x25\`) is read and written through the Bus Pirate:
-
-| Register Offset | Register Name | Use |
-| :---: | :--- | :--- |
-| **\`0x2F\`** | **DEVICE_ID** | Checked on connect (\`0x21\` / \`0x25\`); anything else is refused. |
-| **\`0x0E\`** | **PORT_STATUS_1** | Bit 0: a source is attached. |
-| **\`0x91\`** | **RDO_STATUS** | 32-bit Request Data Object of the current contract (source PDO position, operating and max current, capability mismatch). |
-| **\`0x70\`** | **DPM_PDO_NUMB** | Number of sink PDOs (1-3). |
-| **\`0x85\`** | **DPM_SNK_PDO1..3** | The three 32-bit little-endian sink PDOs (voltage in 50 mV, current in 10 mA units). |
-| **\`0x51\`** / **\`0x1A\`** | **TX_HEADER_LOW** / **PD_COMMAND_CTRL** | Write \`0x0D\` then \`0x26\` to send a PD soft reset so new sink PDOs are renegotiated. |
-
-</details>
+Nothing needs hardware to try: **Sample device** fills the panel with invented, static values and keeps a "Simulated data" notice on screen. While it is on, the lamp reads SAMPLE and every control that would talk to hardware is off.
 
 ---
 
-### 3. Interactive Workbench Features
+## How to connect
 
-Click **CONNECT STUSB4500 (BUS PIRATE)** and choose the Bus Pirate's serial port. The tool checks the chip ID, records the power-up PDOs, and shows two panels. Nothing is shown before you connect: there are no simulated PPS sliders or VBUS meters, because the chip has neither.
+1. Open the tool. The lamp reads **No adapter** and the displays show dashes.
 
-#### 1. STUSB4500 Contract panel
-- Shows **SOURCE** (ATTACHED / NONE), **CONTRACT** (which source PDO was taken), **OPERATING CURRENT** and **MAX CURRENT**, refreshed every 1.5 s (or with the refresh button), plus the three **Sink PDOs** (voltage / current, "off" for unused ones). A "capability mismatch" note appears if the charger could not satisfy any requested voltage above 5 V and the board fell back to 5 V.
-- **Preset buttons 5 V, 9 V, 12 V, 15 V, 20 V** and a **V at A** field with **SET** request a fixed voltage (5-20 V) at a given current (up to 5 A, default 1.5 A). After a confirmation, the tool keeps PDO1 at 5 V, rewrites PDO2 in the chip's RAM with your voltage and sends a PD soft reset so the charger renegotiates. Choosing 5 V drops back to a single PDO. This only works if the connected charger offers that voltage; these changes are **lost at power-off**.
+![The PD Trigger with nothing connected](/wiki/shots/usb-pd-start.png)
 
-#### 2. NVM: Power-Up PDOs (survive power-off)
-- **READ NVM** reads the chip's NVM sectors and decodes the PDOs; **BACKUP** saves them to a \`.txt\` file; **RESTORE...** writes a backup file back (all 40 bytes, after confirmation).
-- The editor sets the number of PDOs (1-3), PDO2/PDO3 voltage (5-20 V) and each PDO's current from the chip's fixed steps (0.5 to 5 A). **WRITE NVM** is enabled only when the NVM decodes to exactly the PDOs the chip loaded at power-up (the tool shows "Layout verified"); otherwise writing is disabled. Power-cycle the board and reconnect before reading if it says the layout is not verified. New PDOs apply after the next power-up. Check the output with a meter before connecting anything.
+2. Open the **Wiring** tab and wire Bus Pirate MOSI to SDA, CLK to SCL, GND to GND and Vpu to the board's 3.3 V. The Bus Pirate supplies stay off; the board is powered by the charger.
+
+![Wiring tab with the board and meter pinouts](/wiki/shots/usb-pd-wiring.png)
+
+3. Plug the charger into the board and press **Connect**, then choose the Bus Pirate's serial port. The lamp turns to **Source attached** and the panel is read every 1.5 s. To follow along without hardware, press **Sample device** instead.
+
+![The front panel filled by the sample device](/wiki/shots/usb-pd-sample.png)
 
 ---
 
-### 4. Upstream Standards & Engineering Attribution
+## How to request a voltage
 
-| Standard / Component | Authoring Organization / Manufacturer | Upstream Specification & Reference |
-| :--- | :--- | :--- |
-| **USB Power Delivery Specification (PD 2.0 / 3.0 / 3.1)** | USB Implementers Forum (USB-IF) | [USB-IF Power Delivery Specification](https://www.usb.org/usb-charger-pd) |
-| **Type-C Cable & Connector Specification** | USB-IF Working Group (CC pin signaling, BMC 300kHz modulation, SOP framing) | [USB Type-C Specification](https://www.usb.org/developers) |
-| **STUSB4500 USB-PD Sink Controller** | STMicroelectronics | [STUSB4500 product page](https://www.st.com/en/interfaces-and-transceivers/stusb4500.html) |
-| **Bus Pirate** | Dangerous Prototypes / community | [Bus Pirate](https://buspirate.com) |
+A request changes the board's RAM only. It is lost when the board loses power.
+
+1. Choose an **Output limit**. Keys above it are struck through and typed requests above it are refused. The limit is a guard inside this tool, not a hardware protection.
+
+![Output limit of 12 V locking the 15 V and 20 V keys](/wiki/shots/usb-pd-limit.png)
+
+2. Press a voltage key (**5, 9, 12, 15 or 20 V**) and confirm. For another value, type volts (5-20) and amps (up to 5) under **Set output** and press **Request**. The **M1 / M2 / M3** slot keys copy a sink PDO into those two fields without sending anything.
+
+![Slot M2 copied into the set fields](/wiki/shots/usb-pd-set-fields.png)
+
+3. Check the **Contract & PDOs** tab. **Source PDO taken** is the position in the charger's list that was accepted. If the lamp **Mismatch** lights, the charger could not meet the request and the board stayed at 5 V.
+
+![Sink PDO table and request data object](/wiki/shots/usb-pd-contract.png)
+
+Behind a request the tool keeps PDO1 at 5 V, writes your voltage to PDO2 and sends a PD soft reset. Asking for 5 V drops back to a single PDO.
+
+---
+
+## How to measure and log with an INA219 or INA226
+
+1. Wire the meter in series with the output: VIN+ to the board's output, VIN- to your load, VCC to 3.3 V, and SDA, SCL and GND on the same wires as the board.
+
+![Meter connections on the Wiring tab](/wiki/shots/usb-pd-wiring.png)
+
+2. Connect the board, open **Meter log**, set the sensor (or leave auto-detect), its I2C address (\`0x40\` by default) and the shunt value in milliohms (often 100 on INA219 modules), then press **Add meter**. The three displays now say **measured**. **Export CSV** saves the log; **Reset log** clears the mAh and mWh totals. The picture shows the sample log.
+
+![Meter log with minimum, average, maximum, totals and traces](/wiki/shots/usb-pd-meter-log.png)
+
+Auto-detect recognises an INA219 only if it still holds its power-up configuration. If detection fails, pick the type yourself.
+
+---
+
+## How to decode PD messages
+
+The STUSB4500 does not expose the charger's capability list. This tab decodes hex that you paste from a PD analyser, a log or a datasheet. It works without any hardware.
+
+1. Open **Source capabilities**.
+
+![Empty decoder](/wiki/shots/usb-pd-caps-empty.png)
+
+2. Paste one message per line: 32-bit words (\`0801912C 0002D12C\`), or bytes starting with the 2-byte header. Or press the **Charger capabilities** example. Each PDO is listed with voltage, current, power and flags. With a board connected, fixed 5-20 V rows have a **Request** button.
+
+![Decoded source capabilities including a PPS range](/wiki/shots/usb-pd-caps-loaded.png)
+
+3. Paste a whole exchange. A Request that follows Source_Capabilities is read according to the PDO it points at. The **Request exchange** example shows this.
+
+![Request, Accept and PS_RDY decoded](/wiki/shots/usb-pd-caps-exchange.png)
+
+4. For a cable e-marker, choose **an identity reply** (or press **Cable e-marker**) and paste the Discover Identity reply.
+
+![Cable current rating, maximum voltage and data speed](/wiki/shots/usb-pd-caps-cable.png)
+
+5. If something is wrong, the message gives the line and, where it can, the column.
+
+![Error pointing at a non-hex value](/wiki/shots/usb-pd-caps-error.png)
+
+---
+
+## How to change the power-up voltage (NVM)
+
+The NVM holds what the board asks for each time it powers up.
+
+1. Open **NVM memory**.
+
+![NVM tab before a board is connected](/wiki/shots/usb-pd-nvm-empty.png)
+
+2. Connect the board and press **Read NVM**, then **Backup** to save the 40 bytes as a text file. Do this before any write. (The picture shows the sample image, where those buttons are off.)
+
+![NVM image and power-up PDO editor](/wiki/shots/usb-pd-nvm-read.png)
+
+3. Set how many PDOs are enabled, the PDO2 and PDO3 voltages and each current. Bytes that will change turn red.
+
+![A changed PDO2 current highlighted in the hex image](/wiki/shots/usb-pd-nvm-edit.png)
+
+4. Press **Write NVM** and confirm. The tool writes, reads back and compares every byte, then you power-cycle the board. **Write NVM** is enabled only when the NVM decodes to exactly the PDOs the chip loaded at power-up.
+
+![The Write NVM button under the edited PDOs; it is off for the sample device](/wiki/shots/usb-pd-nvm-edit.png)
+
+5. To check the chip against a saved file without writing, press **Verify file**. Differences are listed as sector:byte. **Restore file** writes a backup back after a confirmation.
+
+![Verify result listing the differing bytes](/wiki/shots/usb-pd-nvm-verify.png)
+
+---
+
+## Panel reference
+
+| Control | Purpose |
+| :--- | :--- |
+| Status lamp | No adapter, Connecting, Source attached, Connected with no source, Negotiating, Read failed, Adapter unplugged, or SAMPLE |
+| Voltage / Current / Power | Measured values with a meter; otherwise the negotiated contract (the line under each number says which) |
+| Source / Contract / Mismatch / Meter lamps | State of the last read |
+| Read / Disconnect | Read again now, or release the serial port |
+| Output keys, Set output, Output limit | Request a fixed voltage |
+| Contract & PDOs | Sink PDOs and the request data object |
+| Source capabilities | Decoder for pasted messages |
+| Meter log | INA219 / INA226 setup, statistics, traces, CSV |
+| NVM memory | Read, backup, verify, restore, edit and write |
+
+In a narrow window the panel stacks into one column.
+
+![The tool in a narrow window](/wiki/shots/usb-pd-narrow.png)
+
+---
+
+## Limits
+
+- Fixed voltages from 5 to 20 V only. No PPS, AVS or EPR requests.
+- The STUSB4500 has no voltmeter. Without a meter, the current shown is the negotiated maximum, not what your load draws.
+- With three sink PDOs enabled and no meter, the tool cannot tell whether PDO2 or PDO3 is active, and shows dashes for voltage.
+- A browser cannot listen to the CC line. PD messages have to be captured elsewhere and pasted in.
+- The meter is sampled about every 1.5 s, so short current spikes are missed and mAh is an estimate.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| :--- | :--- |
+| No "BBIO1" reply | Right serial port, no other program holding it, firmware with binary mode |
+| No ACK from 0x28 | SDA and SCL not swapped, common ground, Vpu connected, board powered from the charger |
+| "not an STUSB4500" | Another device answers at that address |
+| Request made but still 5 V | The charger does not offer that voltage; look at the Mismatch lamp |
+| Layout not verified | Power-cycle the board, reconnect, and read the NVM before making any request |
+| Meter not recognised | Choose INA219 or INA226 by hand and check the address |
+| Adapter unplugged | Plug the Bus Pirate back in and press **Connect** |
+
+---
+
+## References
+
+- [USB-IF Power Delivery specification](https://www.usb.org/usb-charger-pd)
+- [STUSB4500 product page](https://www.st.com/en/interfaces-and-transceivers/stusb4500.html)
+- [Bus Pirate](https://buspirate.com)
+- Driver source: \`src/utils/usbPdDriver.js\`, \`src/utils/usbPdMeter.js\`, \`src/utils/usbPdMessages.js\`
 `
   },
   {
@@ -1077,193 +1125,291 @@ Dense 802.11 deployments frequently suffer from co-channel interference and spec
     id: 'fastboot',
     toolId: 'fastboot',
     category: 'programmers',
-    title: 'Android Fastboot — Bootloader Unlock, Partition Flashing & Reboot',
-    summary: 'Drive an Android device in bootloader/fastboot mode over WebUSB: read variables, unlock your own bootloader, flash (sparse-aware, A/B slots) and erase partitions, boot a transient image, flash a whole factory-image zip, and reboot.',
-    tags: ['Fastboot', 'Android', 'Bootloader', 'Unlock', 'Flash', 'WebUSB', 'Partition', 'Recovery', 'A/B slots', 'Homelab'],
-    readTime: '18 min read',
+    title: 'Android Device Manager: Fastboot flashing, slots and unlock',
+    summary: 'Fastboot over WebUSB: variables, partition and factory-image flashing, A/B slots, fastbootd logical partitions, bootloader unlock and reboot, with step-by-step how-tos.',
+    tags: ['Fastboot', 'Android', 'Bootloader', 'Unlock', 'Flash', 'WebUSB', 'Fastbootd', 'A/B slots'],
+    readTime: '10 min read',
     content: `
-# Android Fastboot — Bootloader & Partition Workbench
+# Android Device Manager: Fastboot mode
 
-The **Fastboot** workbench talks to an Android device that is in **bootloader / fastboot mode** over WebUSB. Fastboot is Google's small, text-based protocol spoken by the bootloader before Android boots; it is how you read device variables, unlock the bootloader of a device you own, and flash or erase partitions.
+**Fastboot** mode of the Android Device Manager stands in for platform-tools \`fastboot\` and a web flashing tool. It talks to a phone in **bootloader** or **fastbootd** mode over WebUSB.
 
-> **Scope — owner operations only.** This tool issues standard fastboot commands. It can request a bootloader unlock, but the **phone itself** displays the confirmation and you approve it with the hardware keys; the unlock **wipes all user data**. It cannot bypass a screen-lock PIN, and it cannot defeat Factory Reset Protection or a Google/Samsung account lock — those are cleared by recovering the account and doing a normal factory reset, not by fastboot.
+> **Scope: owner operations only.** Unlocking is confirmed on the phone's own screen and **wipes all user data**. It cannot bypass a screen-lock PIN, Factory Reset Protection or a Google or Samsung account lock.
 
----
-
-### 1. What is fastboot, and when do you see it?
-
-Android devices expose several USB modes:
-
-| Mode | What runs | Protocol | This tool |
-| :--- | :--- | :--- | :--- |
-| **Android** | The OS | ADB (when enabled) | — |
-| **Recovery** | Recovery image | ADB / sideload | — |
-| **Bootloader / fastboot** | The bootloader | **fastboot** | **Yes** |
-| **fastbootd** | Userspace fastboot (in recovery) | fastboot | Yes |
-| **Download / EDL** | Vendor loaders (Odin, Qualcomm EDL) | vendor-specific | No |
-
-Enter fastboot mode by powering the device off and holding **Volume-Down + Power** (the exact keys vary by model), or from a running device with \`adb reboot bootloader\`.
+![Fastboot mode before anything is connected](/wiki/shots/android-fastboot-connect.png)
 
 ---
 
-### 2. The fastboot protocol
+### 1. What you need
 
-Fastboot is a request/response protocol on one **bulk endpoint pair**, on the USB interface with class \`0xFF\`, subclass \`0x42\`, protocol \`0x03\`. The host writes an ASCII command (at most 64 bytes); the device replies with one or more 4-byte-tagged packets:
+- Chrome or Edge with WebUSB, on HTTPS or localhost, and a data cable.
+- A phone in fastboot mode: power it off and hold **Volume-Down + Power** (keys vary), or run \`adb reboot bootloader\`, or use ADB mode's **Wireless** section, **Bootloader**.
+- **Windows:** a WinUSB driver for the bootloader interface.
+- For flashing: an image built for your exact device, and a backup.
 
-| Tag | Meaning |
+**Load sample device** fills every section with made-up values under a "Simulated data" notice; hardware actions stay disabled. The pictures below use it.
+
+---
+
+### 2. How to connect and read variables
+
+1. Pick **Fastboot** in the device strip and press **CONNECT FASTBOOT (WEBUSB)**.
+2. Choose the phone. **Info** shows product, serial, bootloader, lock state, slot and every \`getvar\` value, with a filter. **Re-read vars** refreshes them.
+
+![Bootloader info and all variables](/wiki/shots/android-fastboot-info.png)
+
+---
+
+### 3. How to flash, boot or erase a partition
+
+1. Open **Flash**. Type a partition name or click one in the table. On A/B phones choose the slot: current, A, B or both.
+
+![Flash section with the partition table](/wiki/shots/android-flash.png)
+
+2. Choose the image file. The format, written size and number of transfers are shown.
+
+![A sparse image analyzed before flashing](/wiki/shots/android-flash-image.png)
+
+3. Press **Flash image** and confirm. **Boot once** runs a boot image without writing it; **Erase** clears the named partition. Each asks first, and a locked bootloader refuses them.
+
+---
+
+### 4. How to flash a factory image
+
+1. Open **Factory** and read the note about what is flashed.
+
+![Factory section before a zip is opened](/wiki/shots/android-factory.png)
+
+2. Choose a factory zip or its inner \`image-*.zip\`. Check the **Requirements** list: a product mismatch stops the flash.
+3. Untick images you want to skip. Tick **wipe user data** only if you mean it.
+4. Press **Flash factory image**, confirm and leave the cable in. The steps are listed as they run.
+
+![A small example factory zip with requirements and images](/wiki/shots/android-factory-loaded.png)
+
+---
+
+### 5. How to switch slots and manage logical partitions
+
+1. Open **Slots**. The table shows each slot's boot state; **Set active** switches.
+2. For \`create-\`, \`resize-\` and \`delete-logical-partition\`, first reboot to **Fastbootd**. Enter a name and a size such as \`512M\`, then pick the action and confirm.
+3. **Cancel snapshot** / **Merge snapshot** deal with a half-applied system update.
+
+![A/B slots and fastbootd partition operations](/wiki/shots/android-slots.png)
+
+---
+
+### 6. How to unlock or re-lock the bootloader
+
+1. Back up the phone. Turn on **OEM unlocking** in Android's Developer options where the phone has it.
+2. Open **Unlock**, press **Unlock bootloader** and confirm here.
+3. Confirm again on the phone with its hardware keys. User data is wiped.
+4. **Re-lock** only with stock images installed; it wipes data on most phones too.
+
+![Bootloader lock state and actions](/wiki/shots/android-unlock.png)
+
+---
+
+### 7. How to reboot or send an OEM command
+
+1. Open **Reboot** and pick System, Bootloader, Fastbootd or Recovery. After Bootloader or Fastbootd the tool reconnects by itself.
+2. Under **OEM command**, type what follows \`fastboot oem\`, press **Send** and confirm. The reply shows in the console.
+
+![Reboot targets and OEM command](/wiki/shots/android-reboot.png)
+
+---
+
+### 8. Limits
+
+- Fastboot only: no Samsung Odin, Qualcomm EDL or MediaTek download modes.
+- No \`fetch:\` partition dumps.
+- A factory zip is read into memory; if it is too large, open the inner image zip.
+- Some vendors require their own unlock code or forbid unlocking.
+
+### 9. Troubleshooting
+
+| Symptom | Fix |
 | :--- | :--- |
-| \`OKAY\` | Success; the rest of the packet is the result value. |
-| \`FAIL\` | The command failed; the rest is the reason. |
-| \`DATA\` + 8 hex | The device is ready to receive (or send) that many bytes. |
-| \`INFO\` / \`TEXT\` | Progress text; more packets follow. |
-
-**Flashing** is a two-step dance: the host sends \`download:<size>\`, the device answers \`DATA<size>\`, the host streams exactly that many raw bytes into the device's download buffer and reads \`OKAY\`, then the host sends \`flash:<partition>\` to write the buffer. The \`max-download-size\` variable caps a single transfer; larger system images are split into **sparse** chunks.
-
----
-
-### 3. UI control mapping
-
-The **Android** tool has two tabs, **ADB** and **Fastboot**; the sidebar entries "Fastboot" and "ADB" just open it on the matching tab (only the selected mode holds the WebUSB claim). There is no demo/simulated device.
-
-| UI Element | Purpose |
-| :--- | :--- |
-| **CONNECT FASTBOOT (WEBUSB)** | Opens a device in fastboot mode, claims the fastboot interface and reads \`getvar:all\`. **DISCONNECT** and **RE-READ VARS** appear once connected. |
-| **DEVICE panel** | Product, bootloader version, serial, active slot, baseband, secure, max download size, partition count, and the BOOTLOADER LOCKED / UNLOCKED badge. On A/B devices, **slot A / slot B** buttons run \`set_active\`. |
-| **BOOTLOADER LOCK: UNLOCK BOOTLOADER** | Sends \`flashing unlock\` (falling back to \`oem unlock\`). The phone asks you to confirm; this **wipes user data**. **RE-LOCK** sends the lock command (also wipes on most devices). |
-| **Partition / Slot / CHOOSE IMAGE...** | Partition name (suggestions come from the device's variables), slot (current / A / B / both, on A/B devices) and the image file (raw or Android sparse). The tool shows whether it is sparse and how many pieces it will be split into if larger than \`max-download-size\`. |
-| **FLASH IMAGE** | Download handshake then \`flash:<partition>\` (confirmation first). The bootloader refuses it while locked. |
-| **BOOT ONCE** | Downloads an image and \`boot\`s it without flashing. |
-| **ERASE PARTITION** | \`erase:<partition>\` (confirmation first). |
-| **FACTORY IMAGE (FLASH-ALL)** | **OPEN FACTORY ZIP...** reads a factory image zip (or its inner \`image-*.zip\`), checks the bootloader/baseband requirements against the device, lets you untick individual images, optionally **wipe user data** (like \`flash-all.sh -w\`), and **FLASH FACTORY IMAGE** runs the bootloader, radio, boot-type images, and fastbootd steps in order. Requires an unlocked bootloader; the whole zip is read into memory. |
-| **REBOOT** | **System (Android)**, **Bootloader**, **Fastbootd (userspace)**, **Recovery**. |
-| **All variables / LOG** | The full \`getvar:all\` table and an activity log. |
-
-Every destructive action asks for confirmation first, and flashing/erasing is refused by the bootloader while it is locked.
+| "No fastboot interface" | The phone is in Android or recovery; reboot to the bootloader. |
+| "Another program owns this device" | Stop running \`fastboot\` commands and other tabs; on Windows check the WinUSB driver. |
+| \`flashing unlock\` refused | Enable OEM unlocking in Android, or follow the vendor's unlock process. |
+| "device is locked" on flash or erase | Unlock first. |
+| Logical partition buttons disabled | Reboot to Fastbootd. |
+| Device does not come back after a reboot | Reconnect the cable and press Connect. |
 
 ---
 
-### 4. Walkthrough: reclaim an old phone as a homelab box
+### 10. Under the hood
 
-1. Back up anything you still want — unlocking erases the device.
-2. If the phone has a forgotten PIN or account, first do a normal factory reset and recover the Google/Samsung account; fastboot does not bypass those.
-3. Boot to the bootloader and click **CONNECT FASTBOOT (WEBUSB)**. Confirm the product and serial.
-4. **UNLOCK BOOTLOADER** and approve the prompt on the phone. It reboots and wipes.
-5. Flash a custom recovery (\`flash recovery twrp.img\`) or a ROM per its install guide, or just re-lock and run the stock OS with **Termux** for small always-on services.
-6. For a headless server, enable ADB and use \`adb tcpip 5555\` so you can reach it over the network.
-
----
-
-### 5. Implementation & Architecture
-
-- **Image tools:** [\`src/utils/fastbootTools.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/fastbootTools.js) parses and splits Android sparse images, resolves A/B partition names, and reads and runs factory-image zips.
-- **Driver:** [\`src/utils/fastbootDriver.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/fastbootDriver.js) owns the protocol with no React or \`navigator.usb\` dependency: \`FastbootDevice\` serializes commands on the shared bulk pipe, \`parseResponse\` splits the tag, \`download()\` runs the DATA handshake and chunks the upload, and \`getAllVars()\` parses \`getvar:all\` (splitting on the **last** colon, since names like \`partition-type:boot\` contain colons).
-- **Transport:** \`FastbootUsbTransport\` finds the class \`ff/42/03\` interface and its bulk endpoints.
-- **Workbench:** [\`src/components/tools/FastbootWorkbench.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/FastbootWorkbench.jsx) renders the device summary, the lock/flash/erase/boot/reboot panels and the variable table, with a confirmation on every destructive step.
-- **Tests:** [\`tests/fastboot.test.js\`](https://github.com/olosnoks/usb-tool/blob/main/tests/fastboot.test.js) and [\`tests/fastbootTools.test.js\`](https://github.com/olosnoks/usb-tool/blob/main/tests/fastbootTools.test.js) run the driver and image tools against a simulated bootloader covering getvar, the download handshake, lock-gated flashing, erase, slots, boot, factory zips and reboot.
-
----
-
-### 6. References
-
-| Resource | Source |
-| :--- | :--- |
-| Fastboot protocol | AOSP \`platform/system/core\` — \`fastboot/README.md\` |
-| Android flashing & A/B | source.android.com — Flashing, A/B (Seamless) Updates |
-| WebUSB | W3C WebUSB specification |
+USB interface class \`0xFF\` / \`0x42\` / \`0x03\`. Commands are ASCII; replies are \`OKAY\`, \`FAIL\`, \`DATA\`, \`INFO\` or \`TEXT\`. Flashing is \`download:<size>\` then \`flash:<partition>\`, with sparse splitting above \`max-download-size\`. Code: \`src/utils/fastbootDriver.js\`, \`fastbootTools.js\`, \`src/components/tools/FastbootWorkbench.jsx\`.
 `
   },
   {
     id: 'adb',
     toolId: 'adb',
     category: 'programmers',
-    title: 'Android ADB over WebUSB — Shell, File Transfer & Wireless',
-    summary: 'Connect to an Android device with USB debugging enabled: device info, an interactive shell, streaming file push/pull (including whole folders), app manager with split-APK install, logcat, screen control, bugreport, restart ADB over Wi-Fi, and reboot — all in the browser, with the RSA "Allow USB debugging" handshake handled for you.',
-    tags: ['ADB', 'Android', 'Shell', 'Push', 'Pull', 'WebUSB', 'RSA', 'adbd', 'Wireless', 'Homelab', 'Termux'],
-    readTime: '20 min read',
+    title: 'Android Device Manager: ADB over WebUSB',
+    summary: 'Manage an Android phone from the browser: device info, interactive shell, files, apps and permissions, logcat, screen tap and swipe, wireless ADB and OTA sideload, with step-by-step how-tos.',
+    tags: ['ADB', 'Android', 'Shell', 'Files', 'Logcat', 'Sideload', 'WebUSB', 'Wireless', 'Device manager'],
+    readTime: '14 min read',
     content: `
-# Android ADB over WebUSB
+# Android Device Manager: ADB mode
 
-The **ADB** workbench speaks the Android Debug Bridge transport protocol straight from the browser to a device that has **USB debugging** turned on. It is the companion to the Fastboot tool: once a phone is set up (reset, re-logged-in, ROM of your choice), ADB is how you actually use it — run commands, move files on and off it, and turn on wireless ADB so you can manage it headless.
+The **Android Device Manager** (model plate **DROID-LINK**) stands in for platform-tools \`adb\` and a desktop Android device manager. It speaks the ADB protocol from the browser to a phone with **USB debugging** turned on. The same window has a **Fastboot** mode for the bootloader; see the Fastboot article.
 
-> **Scope.** This does exactly what desktop \`adb\` does after you approve the on-device prompt. It is not a lock bypass: an unauthorized host never receives the device's \`CNXN\`, so the connect call simply reports that the prompt wasn't accepted.
+> **Scope.** It does what desktop \`adb\` does after you approve the on-device prompt. It is not a lock bypass: an unapproved computer is never let in.
 
----
-
-### 1. The authentication handshake
-
-ADB over USB is a small framed protocol: 24-byte headers (command, two args, length, checksum, magic) followed by a payload. The commands are \`CNXN\`, \`AUTH\`, \`OPEN\`, \`OKAY\`, \`WRTE\` and \`CLSE\`.
-
-The interesting part is **AUTH**. When you connect:
-
-1. The host sends \`CNXN\`.
-2. adbd replies \`AUTH\` with a 20-byte random **token**.
-3. The host signs the token with its RSA-2048 private key — **PKCS#1 v1.5 over the SHA-1 DigestInfo of the token** — and sends \`AUTH SIGNATURE\`.
-4. If the device already trusts this key, it sends \`CNXN\` back and you're in. If not, the host sends \`AUTH RSAPUBLICKEY\` with its public key in Android's custom \`android_pubkey\` format, and the phone shows **"Allow USB debugging?"**. Tap *Always allow* and it remembers the key.
-
-Web Crypto can't do step 3 directly (adbd's token is already a hash, and \`SubtleCrypto.sign\` would hash it again), so the tool generates the key with Web Crypto but performs the modular exponentiation with BigInt. The key is stored in the browser so the device keeps trusting it across sessions.
+![The device manager before anything is connected](/wiki/shots/android-connect.png)
 
 ---
 
-### 2. Streams and services
+### 1. What you need
 
-After \`CNXN\`, everything happens on **streams**. The host \`OPEN\`s a service by name; the device answers \`OKAY\` with its stream id; data flows as \`WRTE\` packets that the other side must \`OKAY\` (that acknowledgement is the flow control); either side ends it with \`CLSE\`.
+- **Chrome or Edge** on a computer (or Android) with WebUSB, on HTTPS or localhost. Firefox and Safari have no WebUSB.
+- A **data** USB cable.
+- On the phone: Settings, About phone, tap **Build number** seven times, then Developer options, **USB debugging**.
+- **No local adb server.** Run \`adb kill-server\` and close Android Studio or scrcpy; only one program can hold the USB interface.
+- **Windows:** the ADB interface needs a WinUSB driver (Google USB driver or Zadig).
 
-| Service | What it does |
+To look around without a phone, press **Load sample device**. A "Simulated data" notice stays up, the lamp reads **SAMPLE**, and everything that would talk to a phone is disabled. Most pictures below use it, so their names and numbers are made up.
+
+---
+
+### 2. How to connect and read the device
+
+1. Plug the phone in and press **CONNECT ADB (WEBUSB)**. Pick the phone in the browser dialog.
+2. On the phone tap **Allow**, and tick **Always allow** so it remembers this browser.
+3. The lamp turns to **ADB CONNECTED** and the strip shows model, serial, Android version, battery and mode. **Info** lists the properties, power and display.
+
+![Info section with the device strip (sample device)](/wiki/shots/android-info.png)
+
+4. For a diagnostics dump, pick a service under **Diagnostics snapshot** (battery, meminfo, cpuinfo and so on), press **Read**, then **Save**.
+
+![Diagnostics snapshot picker](/wiki/shots/android-dumpsys.png)
+
+**Bugreport** runs \`bugreportz -p\` (Android 7+, a minute or two) and saves the zip. **All properties** saves \`getprop.txt\`. **Forget key** deletes this browser's ADB key.
+
+---
+
+### 3. How to use the shell
+
+1. Open **Shell** and press **Start**. This is a real pty (\`shell,v2\`, Android 7+).
+2. Type a command and press Enter. Up and Down recall history; **Ctrl-C** stops a long command; **Ctrl-D** ends the shell.
+3. For a single command, use **One-shot command** and **Run**. **Recipes** holds common and recent commands.
+
+![Interactive shell and one-shot command](/wiki/shots/android-shell.png)
+
+---
+
+### 4. How to move and manage files
+
+1. Open **Files** (it starts in \`/sdcard/\`) and press **List**. Click a folder name to open it, use the breadcrumb to go back, or type a path and press Enter.
+
+![Folder listing with size and modified time](/wiki/shots/android-files.png)
+
+2. To copy to the phone, choose files and press **Push here**.
+3. To copy from the phone, click a row to select it, then **Pull** (file) or **Pull folder**. A progress bar with **Cancel** appears under the device strip.
+
+![A selected file over 4 GiB in DCIM/Camera](/wiki/shots/android-files-camera.png)
+
+4. **New folder** and **Rename** use the name typed in the **new name** box. **Delete** asks first, and adds a warning when the path is outside shared storage.
+
+Transfers stream to disk where the browser has a save dialog. Otherwise the file is assembled in memory first and the console says so.
+
+---
+
+### 5. How to manage apps
+
+1. Open **Apps** and press **List apps** (tick **system** to include system packages). Filter by name.
+
+![Package list](/wiki/shots/android-apps.png)
+
+2. Click a package to see its version, target SDK, install dates and **permissions** with their grant state. **Launch**, **Stop**, **Save APK**, **Clear data** and **Uninstall** act on it; the last two ask first.
+
+![Package details and permissions](/wiki/shots/android-app-details.png)
+
+3. To install, choose one \`.apk\`, several split APKs of one app, or one \`.apks\` / \`.xapk\` / \`.apkm\` bundle, then **Install**. Bundles are matched to the phone's CPU, screen density and language.
+
+---
+
+### 6. How to read logcat
+
+1. Open **Logcat** and press **Start**. New lines arrive about once a second.
+
+![Logcat table colored by level](/wiki/shots/android-logcat.png)
+
+2. Choose a minimum **Level** and type a tag, word or PID in the filter. **Save** writes the lines shown; **Clear** empties the view.
+
+![Logcat filtered to one tag](/wiki/shots/android-logcat-filter.png)
+
+---
+
+### 7. How to control the screen
+
+1. Open **Screen** and press **Capture**. Tick **refresh every 1.5 s** to keep it updating.
+2. **Click** the picture to tap, or **drag** to swipe. The buttons send hardware keys, and **Type** enters text in the focused field. **Save PNG** keeps the screenshot.
+
+![Screen capture with hardware keys](/wiki/shots/android-screen.png)
+
+---
+
+### 8. How to go wireless or reboot
+
+1. Open **Wireless**, set the port (default 5555) and press **Restart ADB over TCP/IP**.
+2. From a computer with platform-tools run \`adb connect <phone-ip>:5555\`. The browser itself cannot connect over the network.
+3. The **Reboot** buttons restart to System, Bootloader, Recovery or Fastbootd.
+
+![Wireless ADB and reboot targets](/wiki/shots/android-wireless.png)
+
+---
+
+### 9. How to sideload an update
+
+1. Reboot the phone to **Recovery** and choose **Apply update from ADB**.
+2. Press **CONNECT ADB (WEBUSB)**. The manager opens **Sideload** by itself.
+3. Choose the OTA \`.zip\`, press **Send package** and confirm. Watch the phone for the result.
+
+![Sideload with a package chosen](/wiki/shots/android-sideload.png)
+
+The zip is read block by block as the phone asks for it, so large packages are fine. Recovery checks the signature and refuses packages that are not for the device.
+
+---
+
+### 10. Panel reference
+
+| Area | Contents |
 | :--- | :--- |
-| \`shell:<cmd>\` | Runs a one-shot command; the output comes back as WRTE packets. |
-| \`shell,v2:\` | The interactive shell (Android 7+, feature \`shell_v2\`): a pty with 1-byte-id / 4-byte-length framed stdin, stdout, stderr, exit code and window-size packets. |
-| \`exec:<cmd>\` | A raw, unframed stream; used to pipe APK bytes into \`pm install-write\`. |
-| \`sync:\` | The file-transfer sub-protocol: \`SEND\`/\`DATA\`/\`DONE\` to push, \`RECV\` to pull, each a 4-char id with a length (except \`DONE\`, whose second word is an mtime). Files are streamed in chunks rather than held in memory. When the device advertises \`stat_v2\` the tool uses \`STA2\`/\`LIS2\`, so sizes above 4 GiB are reported correctly (the old \`STAT\`/\`LIST\` wrap at 4 GiB). |
-| \`tcpip:<port>\` | Restarts adbd listening on TCP so you can go wireless. |
-| \`reboot:<target>\` | Reboots to system / bootloader / recovery / fastbootd. |
+| Device strip | Model, serial, Android, battery, mode, and the ADB / Fastboot switch (only the selected mode holds the USB claim). |
+| Navigation | Info, Shell, Files, Apps, Logcat, Screen, Wireless, Sideload. |
+| Console | What the tool did and what the phone answered. |
+| Status lamp | NO DEVICE, CONNECTING, ADB CONNECTED, BUSY, CONNECT FAILED, UNPLUGGED or SAMPLE. |
+
+![The same tool in a narrow window](/wiki/shots/android-narrow.png)
 
 ---
 
-### 3. UI control mapping
+### 11. Limits
 
-ADB and Fastboot share the **Android** tool (tabs **ADB** / **Fastboot**; the sidebar entries open the matching tab). There is no demo/simulated device.
+- No live screen mirroring (scrcpy), \`adb forward\` / \`reverse\`, wireless pairing or \`adb connect\`: a browser cannot listen on or open raw sockets.
+- The shell is line-based; full-screen programs such as \`vi\` and \`top\` do not render.
+- One phone at a time. Data protected from the shell user stays unreadable without root.
+- The host key is kept in this browser's \`localStorage\`. Any script on this site could read it, and it unlocks ADB on every phone that trusts it. Use **Forget key** on shared computers, and **Revoke USB debugging authorizations** on the phone.
 
-| UI Element | Purpose |
+### 12. Troubleshooting
+
+| Symptom | Fix |
 | :--- | :--- |
-| **CONNECT ADB (WEBUSB)** | Opens the device and runs the auth handshake (approve the prompt on the phone); **DISCONNECT** afterwards. |
-| **CANCEL** | Appears next to the connect button while a transfer, install or bugreport is running; aborts it. |
-| **DEVICE tab** | Device summary from \`getprop\` (model, Android version, etc.), battery and screen size; **REFRESH**, **BUGREPORT**, **FORGET KEY**, **ALL PROPERTIES** (saves \`getprop.txt\`). **BUGREPORT** runs \`bugreportz -p\` on the device (Android 7+, a minute or two, with a progress bar), then saves the zip through your browser's save dialog; the device copy is left in place. **FORGET KEY** deletes this browser's ADB key after a confirmation, so the phone asks "Allow USB debugging?" again next time (the phone keeps listing the old key until you use Developer options > Revoke USB debugging authorizations). **WIRELESS: RESTART ADB OVER TCP/IP** (port field, default 5555); afterwards run \`adb connect <ip>:5555\` from any machine. **REBOOT**: System, Bootloader, Recovery, Fastbootd. |
-| **SHELL tab** | **INTERACTIVE SHELL**: **START** opens a real pty (\`shell,v2\`), then a prompt line with **SEND**, Enter to send, Up/Down for history, and **CTRL-C**, **CTRL-D**, **CLOSE** and **CLEAR** buttons. It is a line-based terminal: full-screen programs (\`vi\`, \`top\`) do not render, so press Ctrl-C to leave them. If the device lacks \`shell_v2\` (before Android 7) START is disabled and a notice points you to the box below. **ONE-SHOT COMMAND**: a box with **RUN**, a history list and quick buttons (\`ps -A\`, \`df -h\`, \`ip addr\`, \`dumpsys wifi | grep mWifiInfo\`, \`settings list global\`, \`cat /proc/cpuinfo\`, \`dumpsys activity top | head -40\`, \`id\`); each run is a separate \`shell:\` command. |
-| **FILES tab** | Browsable directory listing (starts at \`/sdcard/\`, breadcrumb and a path box you can type into), with size and modified time. **PUSH HERE** uploads the chosen file(s) by streaming them into the current folder; **PULL** downloads a file and **PULL FOLDER** downloads a directory recursively; the trash button deletes. Pulls stream straight to disk through the browser's save dialog where supported; otherwise the file is assembled in memory first and the log says so. For a folder, pick a destination directory (or, in browsers without that, get a zip built in memory, so keep it small); symlinks and unreadable files are skipped and a failing file is logged without stopping the rest. |
-| **APPS tab** | Package list with a filter and a show-system-apps checkbox; a file picker plus **INSTALL**; per app **INFO**, **LAUNCH**, **STOP**, **SAVE APK**, **CLEAR DATA**, **UNINSTALL**. **INSTALL** takes one \`.apk\`, several \`.apk\` files of one app (a base plus its splits, installed together as a single \`pm install\` session), or one \`.apks\` / \`.xapk\` / \`.apkm\` bundle (the tool picks the splits matching the device's ABI, screen density and language, or \`universal.apk\` if present). Mixing a bundle with loose APKs is refused; a failed or cancelled session is abandoned cleanly. |
-| **LOGCAT tab** | **START** / **STOP** polling (about once a second), level filter (V, D, I, W, E, F), text/tag/PID filter, **CLEAR**, **SAVE**. |
-| **SCREEN tab** | **CAPTURE** a screenshot (optionally refresh every 1.5 s), **SAVE PNG**; click the screenshot to tap there; key buttons (HOME, BACK, APPS, POWER, VOL +/-, WAKE, ENTER, ...) and a type-text box. |
-| **LOG** | Activity log of what the tool did. |
+| "Another program (usually the adb server) owns this device" | \`adb kill-server\`, close other phone tools; on Windows install the WinUSB driver. |
+| Phone not in the browser list | Turn on USB debugging, use a data cable, leave the phone in Android (or sideload mode). |
+| Stuck at connecting | Unlock the phone and answer the **Allow USB debugging** prompt. |
+| Start is disabled in Shell | The device is older than Android 7; use One-shot command. |
+| Screen capture fails | The screen is off or a secure window is showing. |
+| Lamp reads UNPLUGGED | Reconnect the cable and press Connect again. |
 
 ---
 
-### 4. Walkthrough: a phone as a headless homelab box
+### 13. Under the hood
 
-1. Enable Developer options (tap Build number 7×), then turn on **USB debugging**.
-2. **CONNECT ADB (WEBUSB)** and tap **Always allow** on the phone.
-3. Install **Termux** (from F-Droid, via the **APPS** tab's **INSTALL**) and push any scripts or binaries your service needs from the **FILES** tab (**PUSH HERE**).
-4. In **SHELL**, press **START** for an interactive shell and start your service (or set it up to start on boot with Termux:Boot).
-5. On the **DEVICE** tab, **RESTART ADB OVER TCP/IP**, note the phone's IP, and from then on manage it over Wi-Fi with no cable.
-
----
-
-### 5. Implementation & Architecture
-
-- **Crypto:** [\`src/utils/adbCrypto.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/adbCrypto.js) — RSA key generation, \`android_pubkey\` encoding (modulus, Montgomery \`n0inv\` and \`rr\`), and PKCS#1 v1.5 token signing by BigInt modexp.
-- **Protocol:** [\`src/utils/adbDriver.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/adbDriver.js) — message framing, the CNXN/AUTH handshake (the host advertises \`shell_v2\` and \`stat_v2\`), the OPEN/OKAY/WRTE/CLSE stream with flow control, and the shell / shell_v2 / sync (streaming push and pull, STA2/LIS2) / tcpip / reboot services.
-- **Device tools:** [\`src/utils/adbTools.js\`](https://github.com/olosnoks/usb-tool/blob/main/src/utils/adbTools.js) — \`getprop\`/battery/package parsing, single and split-APK install (\`pm install-create\` / \`install-write\` / \`install-commit\`), bundle split selection, uninstall, logcat polling, recursive folder pull, \`bugreportz\` runner, the line-based terminal model, input commands and screenshot (\`screencap\`) decoding.
-- **Workbench:** [\`src/components/tools/AdbWorkbench.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/AdbWorkbench.jsx).
-- **Tests:** [\`tests/adbCrypto.test.js\`](https://github.com/olosnoks/usb-tool/blob/main/tests/adbCrypto.test.js) proves a signed token verifies as a valid PKCS#1 block and the public-key blob round-trips; [\`tests/adb.test.js\`](https://github.com/olosnoks/usb-tool/blob/main/tests/adb.test.js) runs the full handshake, shell, and file push/pull against a simulated adbd; \`tests/adbStreaming.test.js\` and \`tests/adbInstall.test.js\` cover shell_v2, streaming transfers, stat_v2, split-APK install and bugreport.
-
----
-
-### 6. References
-
-| Resource | Source |
-| :--- | :--- |
-| ADB protocol | AOSP \`system/core/adb/protocol.txt\`, \`SERVICES.TXT\` |
-| Public key format | AOSP \`libcrypto_utils/android_pubkey.c\` |
-| WebUSB | W3C WebUSB specification |
+USB interface class \`0xFF\` / \`0x42\` / \`0x01\`; CNXN/AUTH handshake signed with an RSA-2048 key; \`shell,v2\`, \`exec:\`, \`sync:\` (with \`STA2\`/\`LIS2\`), \`tcpip:\`, \`reboot:\` and \`sideload-host:\` services. Code: \`src/utils/adbDriver.js\`, \`adbTools.js\`, \`adbCrypto.js\`, \`src/components/tools/AdbWorkbench.jsx\`.
 `
   },
   {

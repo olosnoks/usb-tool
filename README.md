@@ -60,15 +60,15 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 
 | Tool | Description |
 |---|---|
-| USB Explorer & Autopsy | Mystery-chip recon, baud hunting, and an `lsusb -v`-style descriptor explorer |
+| USB Explorer & Autopsy | USB device-tree viewer (decoded descriptors and hex, file import, compare) with a raw-transfer console and bootloader knocks |
 | USB Protocol RE | Turns a labeled usbmon/USBPcap capture into a protocol report, Python driver scaffold and Wireshark dissector (port of [usb-rea](https://github.com/emirmrkaljevic/usb-rea)) |
-| HID Inspector | Decode live reports, report rate, record/playback, output and feature reports (WebHID) |
-| USB-PD Trigger (STUSB4500) | STUSB4500 sink: contract readout, voltage requests and verified NVM |
-| Chip Intelligence | VID/PID device identification |
-| Mass Storage Inspector | Read-only: partitions, FAT/exFAT browsing, deleted-file recovery, imaging with SHA-256 |
+| HID Inspector | Input monitor: live buttons and axes, report rate, record/playback, output and feature reports, descriptor decoder (WebHID) |
+| USB-PD Trigger (STUSB4500) | STUSB4500 sink: voltage requests, contract, INA219/226 meter log, PD message decoder and NVM |
+| Chip Intelligence | VID/PID lookup and device-list decoder |
+| Mass Storage Inspector | Read-only forensic imager: partitions, deleted-file recovery, hex search, MD5/SHA-1/SHA-256, carving, CSV export |
 | Android (ADB & Fastboot) | ADB (device info, shell, files, apps, logcat, screen, wireless) and Fastboot (unlock, sparse flashing, A/B slots, factory zips, reboot) over WebUSB |
-| PTP / MTP Camera | Storage, thumbnails, bulk download, delete and remote capture over WebUSB |
-| FIDO2 Security Key | Read a security key: versions, AAGUID, options (WebHID, read-only) |
+| PTP / MTP Camera | Camera tether and photo import over PTP: folders, thumbnails, EXIF, settings, shutter, bulk download |
+| FIDO2 Security Key | Security key manager: model, options, PIN attempts and a WebAuthn lab (read-only on the key) |
 | BadUSB & Payload Studio | DuckyScript keystroke compiler, syntax validator and live simulator |
 
 ### Buses & Instruments
