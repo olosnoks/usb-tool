@@ -3,7 +3,8 @@
  *
  * This is read-only discovery: CTAPHID_INIT to allocate a channel, then
  * authenticatorGetInfo (CTAP2) to report the key's versions, AAGUID, options
- * and limits, plus a PING round-trip. It intentionally does NOT create, list,
+ * and limits, the PIN / UV retry counters, PING, WINK and touch-to-identify.
+ * It intentionally does NOT create, list,
  * or delete credentials, change the PIN, or reset the key.
  *
  * I/O goes through an injected transport of 64-byte reports so the HID framing
@@ -17,11 +18,20 @@
  */
 
 
+import bundledAaguids from '../data/aaguids.json';
+
 export const CTAPHID = {
   PING: 0x81, MSG: 0x83, LOCK: 0x84, INIT: 0x86, WINK: 0x88, CBOR: 0x90, CANCEL: 0x91,
   KEEPALIVE: 0xbb, ERROR: 0xbf
 };
-export const CTAP2_CMD = { GET_INFO: 0x04 };
+export const CTAP2_CMD = { GET_INFO: 0x04, CLIENT_PIN: 0x06, SELECTION: 0x0b };
+/** authenticatorClientPIN sub-commands used here. Both only READ a counter; no PIN is ever sent. */
+export const PIN_SUBCMD = { GET_PIN_RETRIES: 0x01, GET_UV_RETRIES: 0x07 };
+const CTAP_STATUS = {
+  0x01: 'invalid command', 0x02: 'invalid parameter', 0x14: 'missing parameter', 0x27: 'operation denied',
+  0x2b: 'unsupported option', 0x2d: 'keep-alive cancelled', 0x2f: 'user action timeout', 0x3a: 'action timeout', 0x3e: 'unauthorized permission'
+};
+const statusText = (s) => `CTAP status 0x${s.toString(16).padStart(2, '0')}${CTAP_STATUS[s] ? ` (${CTAP_STATUS[s]})` : ''}`;
 export const BROADCAST_CID = 0xffffffff;
 const PACKET = 64;
 const td = new TextDecoder();
@@ -103,18 +113,18 @@ export function aaguidToString(bytes) {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-// Authenticator names come from the community passkey AAGUID list
-// (github.com/passkeydeveloper/passkey-authenticator-aaguids). That repository publishes no
-// license, so the list is not bundled: it is fetched on demand from the public file and kept in
-// memory for the session. If it can't be fetched (offline, retired list) names show as unknown.
+// Authenticator names: a small hand-curated table ships with the app (src/data/aaguids.json). For an
+// AAGUID it does not have, the community passkey list can be fetched on demand
+// (github.com/passkeydeveloper/passkey-authenticator-aaguids; it publishes no license, so it is not
+// bundled). If neither knows the model, only the UUID is shown.
 export const AAGUID_LIST_URL =
   'https://raw.githubusercontent.com/passkeydeveloper/passkey-authenticator-aaguids/main/aaguid.json';
-let AAGUIDS = {};
+let AAGUIDS = { ...bundledAaguids.names };
 let aaguidLoad = null;
 
-/** Replace the in-memory name table ({ uuid: name }); used by tests and after a fetch. */
+/** Layer a { uuid: name | {name} } table over the bundled one; used by tests and after a fetch. */
 export function setAaguidNames(map) {
-  AAGUIDS = {};
+  AAGUIDS = { ...bundledAaguids.names };
   for (const [k, v] of Object.entries(map || {})) {
     const name = typeof v === 'string' ? v : v?.name;
     if (name) AAGUIDS[k.toLowerCase()] = String(name);
@@ -133,7 +143,7 @@ export function loadAaguidNames(fetchImpl = globalThis.fetch) {
   return aaguidLoad;
 }
 
-/** Authenticator model for an AAGUID (UUID string, any case), or null when it is not in the loaded list. */
+/** Authenticator model for an AAGUID (UUID string, any case), or null when it is not known. */
 export function aaguidName(uuid) {
   if (!uuid) return null;
   return AAGUIDS[String(uuid).toLowerCase()] || null;
@@ -311,6 +321,53 @@ export class Fido2Device {
     });
   }
 
+  /**
+   * PIN and built-in user-verification attempts left (authenticatorClientPIN getPINRetries / getUVRetries).
+   * Reads counters only: no PIN is asked for or sent, and nothing on the key changes. Pass the getInfo result.
+   * Each field is null when the key has nothing to report.
+   */
+  getRetries(info) {
+    return this._serialize(async () => {
+      const ask = async (subCommand) => {
+        const protocol = info?.pinUvAuthProtocols?.[0] || 1;
+        // CBOR {1: pinUvAuthProtocol, 2: subCommand}
+        await this._send(CTAPHID.CBOR, Uint8Array.from([CTAP2_CMD.CLIENT_PIN, 0xa2, 0x01, protocol, 0x02, subCommand]));
+        const { data } = await this._recv();
+        if (data[0] !== 0x00) throw new Fido2Error(`authenticatorClientPIN returned ${statusText(data[0] ?? 0)}.`);
+        const { value } = decodeCbor(data, 1);
+        if (!(value instanceof Map)) throw new Fido2Error('authenticatorClientPIN did not return a CBOR map.');
+        return value;
+      };
+      const out = { pinRetries: null, powerCycleState: null, uvRetries: null };
+      if (info?.options?.clientPin === true) {
+        const m = await ask(PIN_SUBCMD.GET_PIN_RETRIES);
+        out.pinRetries = m.get(0x03) ?? null;
+        out.powerCycleState = m.get(0x04) ?? null;
+      }
+      if (info?.options?.uv === true && info?.versions?.some((v) => v.startsWith('FIDO_2_1'))) {
+        out.uvRetries = (await ask(PIN_SUBCMD.GET_UV_RETRIES)).get(0x05) ?? null;
+      }
+      return out;
+    });
+  }
+
+  /**
+   * authenticatorSelection (CTAP 2.1): the key blinks and waits for a touch, to show which key this is.
+   * Creates and changes nothing. Resolves true on touch; sends CTAPHID_CANCEL if the wait times out.
+   */
+  select({ timeout = INTERACTIVE_TIMEOUT_MS } = {}) {
+    return this._serialize(async () => {
+      await this._send(CTAPHID.CBOR, Uint8Array.from([CTAP2_CMD.SELECTION]));
+      let reply;
+      try { reply = await this._recv({ timeout }); } catch (e) {
+        await this._send(CTAPHID.CANCEL, new Uint8Array(0)).catch(() => {});
+        throw e;
+      }
+      if (reply.data[0] !== 0x00) throw new Fido2Error(`authenticatorSelection returned ${statusText(reply.data[0] ?? 0)}.`);
+      return true;
+    });
+  }
+
   /** CTAPHID_PING round-trip: returns true if the echo matches. */
   ping(size = 16) {
     return this._serialize(async () => {
@@ -354,6 +411,14 @@ export class Fido2HidTransport {
     try { this.device.removeEventListener('inputreport', this._onReport); } catch (e) { /* ignore */ }
     try { await this.device.close(); } catch (e) { /* ignore */ }
   }
+}
+
+/** Call `onGone` when the WebHID `device` is unplugged. Returns an unsubscribe function. */
+export function watchUnplug(hid, device, onGone) {
+  if (!hid?.addEventListener) return () => {};
+  const handler = (e) => { if (e.device === device) onGone(); };
+  hid.addEventListener('disconnect', handler);
+  return () => hid.removeEventListener('disconnect', handler);
 }
 
 export async function requestFido2Device() {

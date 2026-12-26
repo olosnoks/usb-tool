@@ -264,18 +264,115 @@ export function describeAssertion(cred) {
   };
 }
 
+// --- relying-party checks ----------------------------------------------------
+
+/** clientDataJSON bytes -> object, or { error }. */
+export function decodeClientData(buf) {
+  try { return JSON.parse(new TextDecoder().decode(new Uint8Array(buf))); } catch (e) { return { error: 'clientDataJSON is not valid JSON.' }; }
+}
+
+const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unhex = (h) => Uint8Array.from(h.match(/../g) || [], (x) => parseInt(x, 16));
+
+/** ECDSA signature: DER SEQUENCE{r, s} -> fixed width r||s (what WebCrypto wants). */
+export function derToRawSignature(der, size = 32) {
+  const seq = tlv(der, 0);
+  const r = tlv(der, seq.start);
+  const s = tlv(der, r.next);
+  const out = new Uint8Array(size * 2);
+  [r, s].forEach((part, i) => {
+    let v = der.subarray(part.start, part.end);
+    while (v.length > size && v[0] === 0) v = v.subarray(1);
+    if (v.length > size) throw new Error('signature integer is too long.');
+    out.set(v, size * (i + 1) - v.length);
+  });
+  return out;
+}
+
+/** Verify `signature` over `data` with a described COSE key. null = this browser / key type cannot be checked. */
+export async function verifySignature(key, signature, data, subtle = globalThis.crypto?.subtle) {
+  if (!key || !subtle) return null;
+  try {
+    if (key.alg === -7 && key.x && key.y) {
+      const raw = cat(Uint8Array.of(4), unhex(key.x), unhex(key.y));
+      const k = await subtle.importKey('raw', raw, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      return await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, k, derToRawSignature(signature), data);
+    }
+    if (key.alg === -257 && key.n && key.e) {
+      const jwk = { kty: 'RSA', n: b64url(unhex(key.n)), e: b64url(unhex(key.e)), alg: 'RS256', ext: true };
+      const k = await subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+      return await subtle.verify('RSASSA-PKCS1-v1_5', k, signature, data);
+    }
+    if (key.alg === -8 && key.x) {
+      const k = await subtle.importKey('raw', unhex(key.x), { name: 'Ed25519' }, false, ['verify']);
+      return await subtle.verify('Ed25519', k, signature, data);
+    }
+    return null;
+  } catch { return null; }
+}
+
+function cat(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+/**
+ * The checks a relying party runs on a ceremony. `response` is the credential's response object,
+ * `ceremony` 'create' | 'get', `registered` the description of this lab's registration (for the
+ * signature and sign-count checks). Each entry: { id, label, ok: true|false|null, detail }.
+ * The attestation signature and certificate chain are NOT verified, and no check claims to.
+ */
+export async function verifyCeremony({ ceremony, response, challenge, rpId, origin, registered, credentialId, previousSignCount, subtle = globalThis.crypto?.subtle }) {
+  const out = [];
+  const add = (id, label, ok, detail) => out.push({ id, label, ok, detail });
+  const client = decodeClientData(response.clientDataJSON);
+  const type = `webauthn.${ceremony}`;
+  add('type', 'Ceremony type', client.type === type, client.type || client.error);
+  add('challenge', 'Challenge matches', challenge ? client.challenge === b64url(challenge) : null, challenge ? 'clientDataJSON.challenge' : 'no challenge kept');
+  add('origin', 'Origin is this page', origin ? client.origin === origin : null, client.origin || '');
+  const authData = ceremony === 'get'
+    ? new Uint8Array(response.authenticatorData)
+    : (() => { try { return decodeCbor(new Uint8Array(response.attestationObject)).value.get('authData'); } catch { return new Uint8Array(0); } })();
+  let decoded = null;
+  try { decoded = decodeAuthenticatorData(authData); } catch (e) { add('authData', 'authenticatorData decodes', false, e.message); }
+  if (decoded && subtle) {
+    const want = hex(new Uint8Array(await subtle.digest('SHA-256', new TextEncoder().encode(rpId))));
+    add('rpIdHash', 'RP ID hash', decoded.rpIdHash === want, `SHA-256("${rpId}")`);
+  }
+  if (decoded) add('up', 'User presence (UP)', decoded.flags.UP, decoded.flags.UP ? 'key was touched' : 'flag not set');
+  if (ceremony === 'get' && decoded) {
+    const cred = registered?.attestation?.authData?.attestedCredential;
+    const same = cred && credentialId === registered.id;
+    let ok = null;
+    if (same && subtle) {
+      const clientHash = new Uint8Array(await subtle.digest('SHA-256', new Uint8Array(response.clientDataJSON)));
+      ok = await verifySignature(cred.publicKey, new Uint8Array(response.signature), cat(authData, clientHash), subtle);
+    }
+    add('signature', 'Signature verifies', ok, ok === null ? (same ? 'this key type cannot be checked here' : 'public key unknown: not the credential registered here') : 'with the registered public key');
+    if (previousSignCount != null) {
+      const none = decoded.signCount === 0 && previousSignCount === 0;
+      add('counter', 'Sign count increased', none ? null : decoded.signCount > previousSignCount, none ? 'this authenticator keeps no counter' : `${previousSignCount} -> ${decoded.signCount}`);
+    }
+  }
+  return out;
+}
+
 // --- thin wrappers over navigator.credentials -------------------------------
 
 export async function registerCredential(opts, creds = globalThis.navigator?.credentials) {
   if (!creds) throw new Error('navigator.credentials is not available here (needs a secure context).');
-  const cred = await creds.create(buildCreateOptions(opts));
+  const options = buildCreateOptions(opts);
+  const cred = await creds.create(options);
   if (!cred) throw new Error('No credential was created.');
-  return { credential: cred, rawId: new Uint8Array(cred.rawId), description: describeRegistration(cred) };
+  return { credential: cred, rawId: new Uint8Array(cred.rawId), challenge: options.publicKey.challenge, rpId: options.publicKey.rp.id, description: describeRegistration(cred) };
 }
 
 export async function authenticateCredential(opts, creds = globalThis.navigator?.credentials) {
   if (!creds) throw new Error('navigator.credentials is not available here (needs a secure context).');
-  const cred = await creds.get(buildGetOptions(opts));
+  const options = buildGetOptions(opts);
+  const cred = await creds.get(options);
   if (!cred) throw new Error('No assertion was returned.');
-  return { credential: cred, description: describeAssertion(cred) };
+  return { credential: cred, challenge: options.publicKey.challenge, rpId: options.publicKey.rpId, description: describeAssertion(cred) };
 }

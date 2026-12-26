@@ -131,7 +131,7 @@ Wireshark dissector conventions; ChibiOS/RT (PortaPack shell); DuckyScript
 - **Google Public DNS** DNS-over-HTTPS endpoint (DNS Toolkit).
 - **crt.sh** (Sectigo) Certificate Transparency search (crt.sh Subdomain Finder, Certificate Inspector).
 - **Shodan**, **urlscan.io** and **HackerTarget** APIs (OSINT API Clients; bring your own key).
-- **Passkey authenticator AAGUID list** (FIDO2 tool's authenticator names) — github.com/passkeydeveloper/passkey-authenticator-aaguids. The repository publishes no license, so the list is not bundled; the browser fetches `aaguid.json` from GitHub on demand when you open the FIDO2 tool.
+- **Passkey authenticator AAGUID list** (FIDO2 tool's authenticator names) — github.com/passkeydeveloper/passkey-authenticator-aaguids. The repository publishes no license, so the list is not bundled; the browser fetches `aaguid.json` from GitHub on demand only when a key reports an AAGUID that the tool's own short hand-curated table (`src/data/aaguids.json`, publicly documented vendor values) does not contain.
 - **usb.ids** (USB vendor/product/class names; Chip Intelligence, Descriptor Explorer) — Stephen J. Gowdy & contributors, linux-usb.org — dual-licensed BSD-3-Clause / GPL-2.0-or-later, used here under BSD-3-Clause; upstream header kept in `src/data/usb-ids.json`, regenerate with `scripts/build-usb-ids.mjs`.
 - **OpenDeviceDB** (optional online lookup in USB Protocol RE).
 
