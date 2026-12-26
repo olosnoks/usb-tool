@@ -14,7 +14,7 @@
 // No npm dependencies: Node standard library only.
 
 const http = require('http');
-const { spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 
 const PORT = Number(process.env.PORT) || 47102;
 const MAX_RUNTIME_MS = Number(process.env.SCAN_TIMEOUT_MS) || 120000;
@@ -23,6 +23,8 @@ const MAX_RUNTIME_MS = Number(process.env.SCAN_TIMEOUT_MS) || 120000;
 const TARGET_RE = /^[a-zA-Z0-9._:-]{1,255}$/;
 // Ports: digits, commas, dashes only.
 const PORTS_RE = /^[0-9,\-]{1,400}$/;
+// nmap reads "10.0.0.1-254" as a range of hosts; this service scans one host.
+const RANGE_RE = /^[0-9.]+-[0-9.\-]*$/;
 
 const PROFILES = {
   quick: ['-T4', '-F'],
@@ -44,7 +46,7 @@ function sendJson(res, code, obj) {
 function parseGreppable(raw) {
   // Parse nmap -oX is richer, but -oG is easy and dependency-free to read.
   const hosts = [];
-  const re = /(\d+)\/(open|closed|filtered)\/(tcp|udp)\/\/([^\/]*)\/\/([^\/,]*)/g;
+  const re = /(\d+)\/(open|closed|filtered)\/(tcp|udp)\/\/([^\/]*)\/\/([^\/]*)/g;
   let m;
   while ((m = re.exec(raw))) {
     hosts.push({ port: Number(m[1]), state: m[2], proto: m[3], service: m[4] || '', version: (m[5] || '').replace(/\|/g, ' ').trim() });
@@ -52,15 +54,34 @@ function parseGreppable(raw) {
   return hosts;
 }
 
-function runScan({ target, ports, profile }) {
+// One scan at a time. The child is killed if the browser stops waiting (Stop).
+let running = false;
+
+function runScan({ target, ports, profile }, res) {
   const args = [...(PROFILES[profile] || PROFILES.default)];
   if (ports) args.push('-p', ports);
   args.push('-oG', '-'); // greppable to stdout
   args.push('--', target);
-  const r = spawnSync('nmap', args, { timeout: MAX_RUNTIME_MS, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' });
-  if (r.error) throw new Error(r.error.message);
-  const raw = (r.stdout || '') + (r.stderr ? `\n${r.stderr}` : '');
-  return { raw, hosts: parseGreppable(r.stdout || '') };
+  return new Promise((resolve, reject) => {
+    const child = spawn('nmap', args);
+    let stdout = '';
+    let stderr = '';
+    let failure = null;
+    const stop = (why) => { failure = why; child.kill('SIGKILL'); };
+    const timer = setTimeout(() => stop(new Error(`nmap did not finish within ${MAX_RUNTIME_MS} ms`)), MAX_RUNTIME_MS);
+    const onClose = () => { if (!res.writableEnded) stop(new Error('cancelled')); };
+    res.on('close', onClose);
+    const add = (buf, chunk) => (buf.length > 16 * 1024 * 1024 ? buf : buf + chunk);
+    child.stdout.on('data', (c) => { stdout = add(stdout, c); });
+    child.stderr.on('data', (c) => { stderr = add(stderr, c); });
+    child.on('error', (e) => { failure = e; });
+    child.on('close', () => {
+      clearTimeout(timer);
+      res.off('close', onClose);
+      if (failure) return reject(failure);
+      resolve({ raw: stdout + (stderr ? `\n${stderr}` : ''), hosts: parseGreppable(stdout) });
+    });
+  });
 }
 
 const server = http.createServer((req, res) => {
@@ -76,15 +97,18 @@ const server = http.createServer((req, res) => {
     const target = String(p.target || '').trim();
     const ports = p.ports ? String(p.ports).trim() : '';
     const profile = String(p.profile || 'default');
-    if (!TARGET_RE.test(target)) return sendJson(res, 400, { error: 'Invalid target (hostname or IP only)' });
+    if (!TARGET_RE.test(target) || RANGE_RE.test(target)) return sendJson(res, 400, { error: 'Invalid target (hostname or IP only)' });
     if (ports && !PORTS_RE.test(ports)) return sendJson(res, 400, { error: 'Invalid ports (digits, commas, dashes only)' });
-    try {
-      const { raw, hosts } = runScan({ target, ports, profile });
-      sendJson(res, 200, { ok: true, target, ports, profile, hosts, raw });
-    } catch (e) {
-      sendJson(res, 500, { error: e.message });
-    }
+    if (running) return sendJson(res, 409, { error: 'A scan is already running; wait for it to finish' });
+    running = true;
+    runScan({ target, ports, profile }, res)
+      .then(({ raw, hosts }) => sendJson(res, 200, { ok: true, target, ports, profile, hosts, raw }))
+      .catch((e) => { if (!res.destroyed) sendJson(res, 500, { error: e.message }); })
+      .finally(() => { running = false; });
   });
 });
 
-server.listen(PORT, () => console.log(`nmap backend listening on :${PORT}`));
+if (require.main === module) {
+  server.listen(PORT, () => console.log(`nmap backend listening on :${PORT}`));
+}
+module.exports = { server, parseGreppable };

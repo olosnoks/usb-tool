@@ -97,8 +97,15 @@ const server = http.createServer((req, res) => {
         }
         cors(res);
         const out = { ...up.headers };
+        for (const k of Object.keys(out)) if (k.startsWith('x-proxy-')) delete out[k]; // never trust the target's
+        // This proxy replaces the CORS headers and drops CSP, so report the
+        // target's own values separately (the Web Analyzer grades those).
+        out['x-proxy-version'] = '2';
+        if (out['access-control-allow-origin']) out['x-proxy-acao'] = out['access-control-allow-origin'];
+        if (out['content-security-policy']) out['x-proxy-csp'] = out['content-security-policy'];
         // strip hop-by-hop / CORS-conflicting headers from upstream
         delete out['access-control-allow-origin'];
+        delete out['access-control-expose-headers']; // would hide headers from the browser
         delete out['content-security-policy'];
         delete out['transfer-encoding'];
         delete out['set-cookie']; // browsers hide it from fetch(); expose a copy instead

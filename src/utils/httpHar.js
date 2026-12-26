@@ -10,6 +10,12 @@ export const HISTORY_CAP = 100;
 
 const headersToHar = (pairs) => pairs.map(([name, value]) => ({ name, value }));
 
+function toBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
 function queryOf(url) {
   try { return [...new URL(url).searchParams.entries()].map(([name, value]) => ({ name, value })); } catch { return []; }
 }
@@ -42,19 +48,21 @@ export function historyToHar(entries, { creator = 'Skon USB Tool' } = {}) {
             ...(hasBody ? { postData: { mimeType: ct || 'text/plain', text: req.body } } : {}),
           },
           response: {
-            status: res?.status ?? 0,
-            statusText: res?.statusText || '',
+            // imported and reloaded entries keep status and size at the top level
+            status: res?.status ?? e.status ?? 0,
+            statusText: res?.statusText || e.statusText || '',
             httpVersion: 'HTTP/1.1',
             cookies: [],
             headers: headersToHar(res?.headers || []),
             content: {
-              size: res?.size ?? 0,
+              size: res?.size ?? e.size ?? 0,
               mimeType: res?.contentType || '',
               ...(res && !res.isBinary && res.body !== undefined ? { text: res.body } : {}),
+              ...(res?.isBinary && res.bytes ? { text: toBase64(res.bytes), encoding: 'base64' } : {}),
             },
             redirectURL: '',
             headersSize: -1,
-            bodySize: res?.size ?? -1,
+            bodySize: res?.size ?? e.size ?? -1,
           },
           cache: {},
           timings: { send: 0, wait: e.timeMs ?? 0, receive: 0 },

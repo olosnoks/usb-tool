@@ -1,6 +1,8 @@
 // Dependency-free OpenAPI/Swagger helpers for the API Client tool.
 // Supports OpenAPI 3.x and Swagger 2.0 specs as JSON or (a common subset of) YAML.
 
+import { base64Utf8 } from './httpRequest';
+
 // --- minimal YAML parser (OpenAPI subset) ----------------------------------
 // Handles nested maps, "- " sequences, scalars, quoted strings, inline
 // JSON-style flow (`[...]`, `{...}`), comments and blank lines. Not a full YAML
@@ -260,7 +262,7 @@ export function buildRequest({ op, spec, baseUrl, paramValues = {}, bodyText = '
 
   // auth
   if (auth.type === 'bearer' && auth.token) headerLines.push(`Authorization: Bearer ${substituteVars(auth.token, env)}`);
-  else if (auth.type === 'basic' && auth.user) headerLines.push(`Authorization: Basic ${btoa(`${auth.user}:${auth.pass || ''}`)}`);
+  else if (auth.type === 'basic' && auth.user) headerLines.push(`Authorization: Basic ${base64Utf8(`${auth.user}:${auth.pass || ''}`)}`);
   else if (auth.type === 'apikey' && auth.token) headerLines.push(`${auth.headerName || 'X-API-Key'}: ${substituteVars(auth.token, env)}`);
 
   const ct = bodyContentType(op);

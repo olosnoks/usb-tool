@@ -1,14 +1,11 @@
-// Pure helpers for the Packet Analyzer tab: turn parsed radiotap/802.11 pcap records (and serial lines)
-// into display frames, classify 802.11 frames, and produce CSV rows. No React, no browser APIs.
-import { extractLayer3Metadata } from './layer3Parser.js';
+// Frame model for the Packet & Protocol Lab: bytes -> list rows, display filter,
+// WLAN summary and CSV / .pcap export. No React, no browser APIs.
+import { dissect, wlanSubtype, hexByte, LINK_OF_PCAP, PCAP_LINKTYPE } from './packetDissect.js';
 import { generatePcapBuffer } from './pcapExporter.js';
+import { writePcap } from './pcap.js';
 
-const MGMT = { 0: 'Association Request', 1: 'Association Response', 2: 'Reassociation Request', 3: 'Reassociation Response', 4: 'Probe Request', 5: 'Probe Response', 8: 'Beacon', 9: 'ATIM', 10: 'Disassociation', 11: 'Authentication', 12: 'Deauthentication', 13: 'Action' };
-const CTRL = { 7: 'Control Wrapper', 8: 'Block Ack Request', 9: 'Block Ack', 10: 'PS-Poll', 11: 'RTS', 12: 'CTS', 13: 'ACK', 14: 'CF-End', 15: 'CF-End + CF-Ack' };
-const DATA = { 0: 'Data', 1: 'Data + CF-Ack', 2: 'Data + CF-Poll', 3: 'Data + CF-Ack + CF-Poll', 4: 'Null', 8: 'QoS Data', 12: 'QoS Null' };
-const SHORT = { 'Association Request': 'Assoc Req', 'Association Response': 'Assoc Resp', 'Reassociation Request': 'Reassoc Req', 'Reassociation Response': 'Reassoc Resp', 'Probe Request': 'Probe Req', 'Probe Response': 'Probe Resp', Disassociation: 'Disassoc', Authentication: 'Auth', Deauthentication: 'Deauth' };
+export { freqToChannel } from './packetDissect.js';
 
-const mac = (b, o) => (b.length >= o + 6 ? Array.from(b.subarray(o, o + 6), (x) => x.toString(16).padStart(2, '0').toUpperCase()).join(':') : '');
 const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(' ');
 
 /** Length of the radiotap header (0 when the buffer is not radiotap). */
@@ -18,37 +15,6 @@ export function radiotapLength(buf) {
   return len >= 8 && len <= buf.length ? len : 0;
 }
 
-/** Channel frequency (MHz) and dBm signal from a radiotap header; undefined when absent. */
-export function parseRadiotap(buf) {
-  const len = radiotapLength(buf);
-  if (!len) return { len: 0 };
-  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  const present = dv.getUint32(4, true);
-  let o = 8;
-  let ext = present;
-  while (ext & 0x80000000 && o + 4 <= len) { ext = dv.getUint32(o, true); o += 4; }
-  const out = { len };
-  // Fields 0..5 in order: TSFT(8,a8) flags(1) rate(1) channel(4,a2) FHSS(2) dbm_antsignal(1)
-  const spec = [[0, 8, 8], [1, 1, 1], [2, 1, 1], [3, 4, 2], [4, 2, 1], [5, 1, 1]];
-  for (const [bit, size, align] of spec) {
-    if (!(present & (1 << bit))) continue;
-    o = Math.ceil(o / align) * align;
-    if (o + size > len) break;
-    if (bit === 3) out.freq = dv.getUint16(o, true);
-    if (bit === 5) out.rssi = dv.getInt8(o);
-    o += size;
-  }
-  return out;
-}
-
-export function freqToChannel(f) {
-  if (!f) return 0;
-  if (f === 2484) return 14;
-  if (f >= 2412 && f <= 2472) return (f - 2407) / 5;
-  if (f >= 5000 && f <= 5900) return (f - 5000) / 5;
-  return 0;
-}
-
 /**
  * Classify an 802.11 MAC frame starting at `off`.
  * Returns { type, subtype, protocol, isQoS, isProtected, eapol } or null when too short.
@@ -56,150 +22,263 @@ export function freqToChannel(f) {
  */
 export function classifyFrame(buf, off = 0) {
   if (!buf || buf.length < off + 10) return null;
-  const fc0 = buf[off];
-  const fc1 = buf[off + 1];
-  const t = (fc0 >> 2) & 3;
-  const st = fc0 >> 4;
-  const isProtected = (fc1 & 0x40) !== 0;
-  if (t === 0) {
-    const sub = MGMT[st] || `Management ${st}`;
-    return { type: 'Management', subtype: sub, protocol: `802.11 ${SHORT[sub] || sub}`, isQoS: false, isProtected, eapol: null };
-  }
-  if (t === 1) {
-    const sub = CTRL[st] || `Control ${st}`;
-    return { type: 'Control', subtype: sub, protocol: `802.11 ${sub}`, isQoS: false, isProtected, eapol: null };
-  }
-  if (t === 2) {
-    const isQoS = (st & 8) !== 0;
-    const sub = DATA[st] || `Data ${st}`;
-    let hdr = isQoS ? 26 : 24;
-    if ((fc1 & 3) === 3) hdr += 6;
-    const p = off + hdr;
-    if (!isProtected && buf.length >= p + 8 && buf[p] === 0xaa && buf[p + 1] === 0xaa && buf[p + 2] === 0x03
-      && buf[p + 6] === 0x88 && buf[p + 7] === 0x8e) {
-      let n = 0;
-      // EAPOL: version, type(3 = Key), len(2), descriptor(1), key info(2)
-      if (buf[p + 9] === 3 && buf.length >= p + 8 + 7) {
-        const ki = (buf[p + 8 + 5] << 8) | buf[p + 8 + 6];
-        const ack = ki & 0x80; const mic = ki & 0x100; const inst = ki & 0x40; const sec = ki & 0x200;
-        if (ack && !mic) n = 1;
-        else if (ack && mic && inst) n = 3;
-        else if (mic && !ack && sec) n = 4;
-        else if (mic && !ack) n = 2;
-        return { type: 'Data', subtype: 'EAPOL Key', protocol: n ? `EAPOL 4-Way #${n}` : 'EAPOL Key', isQoS, isProtected, eapol: n };
-      }
-      return { type: 'Data', subtype: 'EAPOL', protocol: 'EAPOL', isQoS, isProtected, eapol: 0 };
-    }
-    return { type: 'Data', subtype: sub, protocol: `802.11 ${isProtected ? 'Data (protected)' : sub}`, isQoS, isProtected, eapol: null };
-  }
-  return { type: 'Extension', subtype: `Extension ${st}`, protocol: '802.11 Extension', isQoS: false, isProtected, eapol: null };
+  const d = dissect(buf.subarray(off), 'ieee80211');
+  const type = (buf[off] >> 2) & 3;
+  const st = buf[off] >> 4;
+  return {
+    type: d.summary.type,
+    subtype: d.summary.subtype || wlanSubtype(type, st),
+    protocol: d.summary.protocol,
+    isQoS: type === 2 && (st & 8) !== 0,
+    isProtected: (buf[off + 1] & 0x40) !== 0,
+    eapol: d.summary.subtype?.startsWith('EAPOL') ? d.summary.eapol || 0 : null,
+  };
 }
 
-function parseTags(buf, start) {
-  const tags = {};
-  let o = start;
-  while (o + 2 <= buf.length) {
-    const id = buf[o];
-    const len = buf[o + 1];
-    if (o + 2 + len > buf.length) break;
-    if (!(id in tags)) tags[id] = buf.subarray(o + 2, o + 2 + len);
-    o += 2 + len;
-  }
-  return tags;
-}
-
-function fmtClock(sec) {
+export function fmtClock(sec) {
   const ms = Math.max(0, Math.round(sec * 1000));
   const p = (n, w = 2) => String(n).padStart(w, '0');
   return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)}.${p(ms % 1000, 3)}`;
 }
 
 /**
- * Convert one record from pcapReader.parsePcap().packetRecords into a display frame.
- * `t0Ms` is the first packet's timeMs so that times read relative to capture start.
+ * One row of the frame list, from user-supplied bytes.
+ * origin: 'pcap' | 'paste' | 'serial' | 'demo'. link: a LINKS id or 'auto'.
  */
-export function recordToFrame(record, id, t0Ms = record.timestamp.timeMs) {
-  const data = record.data;
-  const rt = parseRadiotap(data);
-  const off = rt.len;
-  const cls = classifyFrame(data, off);
-  const frame = {
+export function makeFrame(bytes, { id, origin, link = 'auto', timeMs = 0, t0Ms = timeMs, origLen }) {
+  const d = dissect(bytes, link);
+  return {
+    ...d.summary,
     id,
-    time: fmtClock((record.timestamp.timeMs - t0Ms) / 1000),
-    timeMs: record.timestamp.timeMs,
-    origin: 'pcap',
-    raw: data,
-    protocol: 'Unknown',
-    source: '', dest: '', bssid: 'N/A', addr1: '', addr2: '', addr3: '',
-    channel: freqToChannel(rt.freq),
-    rssi: rt.rssi ?? 0,
-    ssid: '',
-    type: 'Unknown', subtype: 'Unknown',
-    length: record.origLen ?? data.length,
-    hex: hex(data),
+    origin,
+    demo: origin === 'demo',
+    link: d.link,
+    time: fmtClock((timeMs - t0Ms) / 1000),
+    timeMs,
+    raw: bytes,
+    length: origLen ?? bytes.length,
+    hex: hex(bytes),
+    fields: d.fields,
+    protos: d.protos,
+    bad: d.checks.some((c) => c.status === 'bad'),
+    error: d.error,
   };
-  if (!cls) return frame;
-  frame.type = cls.type;
-  frame.subtype = cls.subtype;
-  frame.protocol = cls.protocol;
-  frame.addr1 = mac(data, off + 4);
-  frame.addr2 = mac(data, off + 10);
-  frame.addr3 = mac(data, off + 16);
-  frame.dest = frame.addr1;
-  frame.source = frame.addr2 || frame.addr1;
-  frame.bssid = frame.addr3 || 'N/A';
-  if (cls.type === 'Management') {
-    const sub = (data[off] >> 4);
-    const fixed = sub === 8 || sub === 5 ? 12 : sub === 4 ? 0 : -1;
-    if (fixed >= 0) {
-      const tags = parseTags(data, off + 24 + fixed);
-      if (tags[0]) {
-        const s = new TextDecoder('utf-8', { fatal: false }).decode(tags[0]);
-        frame.ssid = s || (sub === 4 ? 'Broadcast (Wildcard)' : '(hidden)');
-      } else if (sub === 4) frame.ssid = 'Broadcast (Wildcard)';
-      if (!frame.channel && tags[3] && tags[3].length) frame.channel = tags[3][0];
-    }
-  } else if (cls.type === 'Data' && !cls.isProtected) {
-    const l3 = extractLayer3Metadata(data, off, cls.isQoS);
-    if (l3) {
-      frame.protocol = l3.protocol === 'ARP' ? `ARP ${l3.op}` : `DHCP${l3.messageType ? ` ${l3.messageType}` : ''}`;
-      frame.ssid = [l3.ip, l3.hostname].filter(Boolean).join(' ');
-    }
-  }
-  return frame;
 }
 
-/** Wrap one serial line (Uint8Array) as a display frame. */
-export function serialToFrame(bytes, id, timeMs, t0Ms = timeMs) {
+/** Convert one record from pcapReader.parsePcap().packetRecords (radiotap) into a frame. */
+export function recordToFrame(record, id, t0Ms = record.timestamp.timeMs) {
+  return makeFrame(record.data, { id, origin: 'pcap', link: 'radiotap', timeMs: record.timestamp.timeMs, t0Ms, origLen: record.origLen });
+}
+
+/** Convert the packets of utils/pcap.js parsePcap() (pcap or pcapng, any link type). */
+export function captureToFrames(packets, origin = 'pcap') {
+  const t0 = (packets[0]?.ts || 0) * 1000;
+  return packets.map((p, i) => makeFrame(p.data, { id: i + 1, origin, link: LINK_OF_PCAP[p.linktype] || 'raw', timeMs: p.ts * 1000, t0Ms: t0, origLen: p.origlen }));
+}
+
+/** Wrap one frame cut from the serial stream (usually a line). */
+export function serialToFrame(bytes, id, timeMs, t0Ms = timeMs, link = 'auto') {
+  const f = makeFrame(bytes, { id, origin: 'serial', link, timeMs, t0Ms });
+  if (f.link !== 'raw') return { ...f, type: 'Serial', source: f.source || 'UART RX', dest: f.dest || 'Serial Host' };
   let text = '';
   for (const b of bytes) text += b >= 32 && b < 127 ? String.fromCharCode(b) : (b === 9 ? ' ' : '');
-  const nmea = /^\$[A-Z]{2}[A-Z0-9]{3},/.test(text);
-  return {
-    id, time: fmtClock((timeMs - t0Ms) / 1000), timeMs, origin: 'serial', raw: bytes,
-    protocol: nmea ? 'NMEA 0183' : 'Serial', source: 'UART RX', dest: 'Serial Host', bssid: 'N/A', addr1: '', addr2: '', addr3: '',
-    channel: 0, rssi: 0, ssid: text, type: 'Serial', subtype: nmea ? text.slice(3, 6) : 'Raw',
-    length: bytes.length, hex: hex(bytes),
-  };
+  return { ...f, protocol: 'Serial', type: 'Serial', subtype: 'Raw', source: 'UART RX', dest: 'Serial Host', ssid: '', info: text };
 }
 
 export const CSV_HEADER = ['No', 'Time', 'Protocol', 'Type', 'Subtype', 'Source', 'Destination', 'BSSID', 'SSID/Info', 'Channel', 'RSSI (dBm)', 'Length', 'Hex'];
 
 function cell(v) {
   let s = v === undefined || v === null ? '' : String(v);
-  if (/^[=+@]/.test(s)) s = `'${s}`; // SSIDs are attacker-controlled; keep spreadsheets from evaluating them
+  if (/^[=+@\-\t\r]/.test(s) && Number.isNaN(Number(s))) s = `'${s}`; // SSIDs and payloads are attacker-controlled; keep spreadsheets from evaluating them
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 export function frameToCsvRow(f) {
-  return [f.id, f.time, f.protocol, f.type, f.subtype, f.source, f.dest, f.bssid, f.ssid, f.channel || '', f.rssi || '', f.length, f.hex];
+  return [f.id, f.time, f.protocol, f.type, f.subtype, f.source, f.dest, f.bssid, f.ssid || f.info, f.channel || '', f.rssi || '', f.length, f.hex];
 }
 
 export function framesToCsv(frames) {
   return [CSV_HEADER, ...frames.map(frameToCsvRow)].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }
 
-/** Real radiotap .pcap bytes of the frames that came from a capture (serial/demo frames are not packets). */
+/**
+ * .pcap bytes of the frames that have a capture link type. A pcap file holds one link
+ * type, so the most common one is written; `skipped` counts the rest (serial protocols,
+ * raw bytes, other link types).
+ */
 export function framesToPcap(frames) {
-  const pk = frames.filter((f) => f.origin === 'pcap').map((f) => ({ data: f.raw, timestamp: f.timeMs }));
-  return { bytes: generatePcapBuffer(pk), count: pk.length };
+  const tally = new Map();
+  for (const f of frames) {
+    const lt = PCAP_LINKTYPE[f.link];
+    if (lt !== undefined) tally.set(lt, (tally.get(lt) || 0) + 1);
+  }
+  const linktype = [...tally].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const use = frames.filter((f) => PCAP_LINKTYPE[f.link] === linktype && linktype !== undefined);
+  const bytes = linktype === 127 || linktype === undefined
+    ? generatePcapBuffer(use.map((f) => ({ data: f.raw, timestamp: Math.round(f.timeMs) })))
+    : writePcap(use.map((f) => ({ data: f.raw, ts: f.timeMs / 1000, caplen: f.raw.length, origlen: f.length, linktype }))).bytes;
+  return { bytes, count: use.length, skipped: frames.length - use.length, linktype };
 }
+
+// ---------------------------------------------------------------- display filter
+
+const TOKEN = /\s*(?:(&&|\|\||==|!=|>=|<=|[!()<>])|"((?:[^"\\]|\\.)*)"|([^\s!()<>=&|"]+))/y;
+
+function tokenize(text) {
+  const out = [];
+  TOKEN.lastIndex = 0;
+  while (TOKEN.lastIndex < text.length) {
+    const start = TOKEN.lastIndex;
+    if (!text.slice(start).trim()) break;
+    const m = TOKEN.exec(text);
+    if (!m) throw new Error(`Filter: cannot read position ${start + 1}`);
+    const at = TOKEN.lastIndex - m[0].trimStart().length + 1;
+    if (m[1]) out.push({ op: m[1], at });
+    else if (m[2] !== undefined) out.push({ word: m[2].replace(/\\(.)/g, '$1'), quoted: true, at });
+    else out.push({ word: m[3], at });
+  }
+  return out;
+}
+
+const FIELD_PREFIX = /^(wlan|eth|ip|ipv6|tcp|udp|vlan|arp|dns|dhcp|http|tls|eapol|modbus|radiotap|frame)\./;
+const COMPARE = new Set(['==', '!=', '>', '<', '>=', '<=', 'contains']);
+
+function fieldValues(f, name) {
+  if (name === 'frame.len') return [f.length];
+  if (name === 'frame.number') return [f.id];
+  return f.fields[name] || [];
+}
+
+function compare(a, op, b) {
+  if (op === 'contains') return String(a).toLowerCase().includes(b.toLowerCase());
+  const numeric = typeof a === 'number' && b.trim() !== '' && !Number.isNaN(Number(b));
+  const x = numeric ? a : String(a).toLowerCase();
+  const y = numeric ? Number(b) : b.toLowerCase();
+  if (op === '==' || op === '!=') return x === y;
+  if (op === '>') return x > y;
+  if (op === '<') return x < y;
+  return op === '>=' ? x >= y : x <= y;
+}
+
+/**
+ * Wireshark-like display filter: protocol names (eapol, tcp), field comparisons
+ * (wlan.ssid == "x", tcp.port == 80, frame.len > 100), contains, && || ! and ( ).
+ * Any other word is a text search. Throws an Error naming the position.
+ */
+export function compileDisplayFilter(text) {
+  const tokens = tokenize(text || '');
+  if (!tokens.length) return () => true;
+  let i = 0;
+  const peek = () => tokens[i];
+  const isOp = (t, ...ops) => !!t && (t.op ? ops.includes(t.op) : !t.quoted && ops.includes(t.word.toLowerCase()));
+
+  const or = () => {
+    let left = and();
+    while (isOp(peek(), '||', 'or')) { i++; const l = left; const r = and(); left = (f) => l(f) || r(f); }
+    return left;
+  };
+  const and = () => {
+    let left = unary();
+    while (peek() && !isOp(peek(), '||', 'or', ')')) {
+      if (isOp(peek(), '&&', 'and')) i++;
+      const l = left; const r = unary(); left = (f) => l(f) && r(f);
+    }
+    return left;
+  };
+  const unary = () => {
+    const t = tokens[i++];
+    if (!t) throw new Error('Filter: expression ends too early');
+    if (isOp(t, '!', 'not')) { const r = unary(); return (f) => !r(f); }
+    if (t.op === '(') {
+      const inner = or();
+      if (!isOp(peek(), ')')) throw new Error(`Filter: missing ) for ( at position ${t.at}`);
+      i++;
+      return inner;
+    }
+    if (t.op) throw new Error(`Filter: unexpected ${t.op} at position ${t.at}`);
+    const name = t.word.toLowerCase();
+    const next = peek();
+    if (next && COMPARE.has(next.op || (next.quoted ? '' : next.word.toLowerCase()))) {
+      const op = next.op || next.word.toLowerCase();
+      if (!FIELD_PREFIX.test(name)) throw new Error(`Filter: unknown field "${t.word}" at position ${t.at}`);
+      i++;
+      const v = tokens[i++];
+      if (!v || v.op) throw new Error(`Filter: ${op} at position ${next.at} needs a value`);
+      return (f) => {
+        const values = fieldValues(f, name);
+        if (op === '!=') return values.length > 0 && !values.some((a) => compare(a, '==', v.word));
+        return values.some((a) => compare(a, op, v.word));
+      };
+    }
+    if (!t.quoted && FIELD_PREFIX.test(name)) return (f) => fieldValues(f, name).length > 0;
+    return (f) => (!t.quoted && f.protos.has(name))
+      || [f.protocol, f.source, f.dest, f.ssid, f.info, f.bssid].some((v) => String(v || '').toLowerCase().includes(name));
+  };
+
+  const test = or();
+  if (i < tokens.length) throw new Error(`Filter: unexpected ${tokens[i].op || tokens[i].word} at position ${tokens[i].at}`);
+  return test;
+}
+
+// ---------------------------------------------------------------- summaries
+
+export function protocolCounts(frames) {
+  const map = new Map();
+  for (const f of frames) {
+    const row = map.get(f.protocol) || { protocol: f.protocol, frames: 0, bytes: 0 };
+    row.frames++;
+    row.bytes += f.length;
+    map.set(f.protocol, row);
+  }
+  return [...map.values()].sort((a, b) => b.frames - a.frames);
+}
+
+const isUnicast = (m) => m && !(parseInt(m.slice(0, 2), 16) & 1);
+
+/** Per-network view of the 802.11 frames that are loaded: what they show, nothing more. */
+export function wlanSummary(frames) {
+  const aps = new Map();
+  const probes = new Map();
+  const get = (bssid) => {
+    if (!aps.has(bssid)) aps.set(bssid, { bssid, ssid: '', channel: 0, security: '', beacons: 0, frames: 0, rssi: 0, clients: new Set(), handshake: new Map() });
+    return aps.get(bssid);
+  };
+  for (const f of frames) {
+    if (!f.protos.has('wlan')) continue;
+    if (f.subtype === 'Probe Request') {
+      const p = probes.get(f.addr2) || { station: f.addr2, count: 0, ssids: new Set() };
+      p.count++;
+      if (f.ssid) p.ssids.add(f.ssid);
+      probes.set(f.addr2, p);
+      continue;
+    }
+    if (!isUnicast(f.bssid)) continue;
+    const ap = get(f.bssid);
+    ap.frames++;
+    if (f.subtype === 'Beacon' || f.subtype === 'Probe Response') {
+      if (f.subtype === 'Beacon') ap.beacons++;
+      if (f.ssid) ap.ssid = f.ssid;
+      if (f.channel) ap.channel = f.channel;
+      if (f.security) ap.security = f.security;
+      if (f.rssi) ap.rssi = f.rssi;
+    }
+    const station = f.addr1 === f.bssid ? f.addr2 : f.addr2 === f.bssid ? f.addr1 : '';
+    if (station && station !== f.bssid && isUnicast(station)) {
+      ap.clients.add(station);
+      if (f.eapol) {
+        if (!ap.handshake.has(station)) ap.handshake.set(station, new Set());
+        ap.handshake.get(station).add(f.eapol);
+      }
+    }
+  }
+  return {
+    networks: [...aps.values()].map((a) => ({
+      ...a,
+      clients: [...a.clients],
+      handshake: [...a.handshake].map(([station, msgs]) => ({ station, messages: [...msgs].sort(), complete: msgs.size === 4 })),
+    })),
+    probes: [...probes.values()].map((p) => ({ ...p, ssids: [...p.ssids] })),
+  };
+}
+
+export { hexByte };
