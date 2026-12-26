@@ -1,0 +1,5 @@
+! A typo on line 4
+ENDIR IDLE;
+ENDDR IDLE;
+STATE RESTE IDLE;
+SIR 6 TDI (09);
