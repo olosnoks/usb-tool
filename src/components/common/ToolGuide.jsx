@@ -405,7 +405,7 @@ export const TOOL_GUIDES = {
     shortcuts: 'Silicon hardware introspection'
   },
   setup: {
-    title: 'Linux Setup & Drivers',
+    title: 'Setup & Drivers',
     shortDesc: 'Symptom-first troubleshooter, udev rule builder, driver matrix, adapter identification and browser check.',
     steps: [
       'Pick your system at the top (Linux, Windows, macOS, ChromeOS); on Linux pick the distribution family too.',

@@ -31,7 +31,7 @@ const TABS = [['wardrive', 'Receiver'], ['nmea', 'NMEA console'], ['ubx', 'UBX m
 const SOURCES = [
   ['pau09', 'Panda PAU09 (RT5572)', 'Panda Wireless PAU09 (RT5572 Dual-Band WebUSB)'],
   ['alfa', 'Alfa RTL8812AU', 'Alfa AWUS036ACH (RTL8812AU WebUSB)'],
-  ['warhog-cyd', 'Warhog CYD (2432S028R)', 'Warhog CYD (ESP32-2432S028R)'],
+  ['warhog-cyd', 'Warhog CYD (Freenove S3)', 'Warhog CYD (Freenove ESP32-S3, 2.8" touch)'],
   ['piglet', 'Piglet (ESP32-C5/S3)', 'Piglet Wardriver (Seeed XIAO ESP32-C5 / S3 Dual-Band + ATGM336H)'],
   ['serial', 'GNSS / serial UART', 'Serial UART NMEA / ESP32 Stream']
 ];
@@ -197,7 +197,7 @@ export default function GpsWardriverDeck({
               { usbVendorId: 0x10c4, usbProductId: 0xea60 }
             ]
           : [
-              { usbVendorId: 0x1a86, usbProductId: 0x7523 }, // ESP32-2432S028R CYD CH340C
+              { usbVendorId: 0x1a86, usbProductId: 0x7523 }, // CH340 USB-serial bridge
               { usbVendorId: 0x1a86, usbProductId: 0x55d4 }, // CH9102F
               { usbVendorId: 0x10c4, usbProductId: 0xea60 }, // CP2102
               { usbVendorId: 0x303a }

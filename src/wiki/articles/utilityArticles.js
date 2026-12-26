@@ -1314,7 +1314,7 @@ A tethering and import app for cameras and phones that speak the **Picture Trans
 | Camera or phone | USB data cable. On a phone choose **Transfer photos / PTP** in the USB notification and keep the screen unlocked. On a camera pick PTP / PC connection if it asks. |
 | Windows | The device must use the **WinUSB** driver (for example set with Zadig). The stock camera driver keeps the browser out; switching it back restores Windows import. |
 | macOS | The system service \`ptpcamerad\` grabs cameras. Close Photos and Image Capture; you may need to stop \`ptpcamerad\` before connecting. |
-| Linux | Eject the camera in your file manager, and add a udev rule if access is denied (see the Linux Setup tool). |
+| Linux | Eject the camera in your file manager, and add a udev rule if access is denied (see the Setup & Drivers tool). |
 
 No camera? The **Sample device** fills every panel with invented data and generated placeholder pictures. The status lamp reads SAMPLE, a notice stays on screen, and everything that would talk to hardware is disabled. The screenshots below use it, so the shutter and download buttons appear greyed out in them; with a camera connected they are live.
 

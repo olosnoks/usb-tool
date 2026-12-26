@@ -11,12 +11,12 @@ export const REFERENCE_ARTICLES = [
     id: 'setup',
     toolId: 'setup',
     category: 'reference',
-    title: 'Linux Setup & Drivers: Troubleshooter, udev Rules and Driver Matrix',
+    title: 'Setup & Drivers: Troubleshooter, udev Rules and Driver Matrix',
     summary: 'Fix a missing, locked or busy serial port on Linux, Windows, macOS or ChromeOS, build safe udev rules, look up chip drivers and check what your browser supports.',
     tags: ['Setup', 'Drivers', 'Linux', 'udev', 'Windows', 'macOS', 'ChromeOS', 'CH340', 'CP2102', 'WebSerial', 'WebUSB', 'ModemManager', 'Zadig'],
     readTime: '10 min read',
     content: `
-# Linux Setup & Drivers
+# Setup & Drivers
 
 This tool (tool id \`setup\`) stands in for a driver and setup assistant: you pick your system, pick what is wrong, and follow a short checklist with commands you can copy. It also writes udev rules, shows which chips need a driver and checks which device APIs your browser offers.
 
