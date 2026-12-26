@@ -83,6 +83,26 @@ export function substituteVars(text, vars = {}) {
     Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : m));
 }
 
+/** Control characters -> the escapes Send accepts, so they survive a text field. */
+export function toEscaped(text) {
+  const named = { '\r': '\\r', '\n': '\\n', '\t': '\\t', '\0': '\\0', '\x1b': '\\e' };
+  // eslint-disable-next-line no-control-regex
+  return String(text ?? '').replace(/[\x00-\x1f\x7f]/g, (c) => named[c] ?? `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
+/** Decode \r \n \t \\ and \xNN in a text pattern (Expect), leaving other backslashes alone. */
+export function unescapePattern(text) {
+  return String(text).replace(/\\(r|n|t|\\|x[0-9a-fA-F]{2})/g, (m, e) => {
+    if (e === 'r') return '\r';
+    if (e === 'n') return '\n';
+    if (e === 't') return '\t';
+    if (e === '\\') return '\\';
+    return String.fromCharCode(parseInt(e.slice(1), 16));
+  });
+}
+
+const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // ---------------------------------------------------------------------------
 // Expect
 
@@ -96,7 +116,10 @@ export function buildMatcher(step, vars = {}) {
   const mode = step.expectMode || 'plain';
   const ci = step.caseSensitive === false;
   if (mode === 'regex') {
-    const re = new RegExp(step.expect, ci ? 'i' : '');
+    // ${name} inside a regex inserts the captured text literally.
+    const source = String(step.expect).replace(/\$\{([A-Za-z0-9_]+)\}/g, (m, name) => (
+      Object.prototype.hasOwnProperty.call(vars, name) ? escapeRegex(vars[name]) : m));
+    const re = new RegExp(source, ci ? 'i' : '');
     return (text) => {
       const m = re.exec(text);
       if (!m) return null;
@@ -109,7 +132,7 @@ export function buildMatcher(step, vars = {}) {
   const list = (mode === 'any' || mode === 'not'
     ? substituteVars(step.expect, vars).split(ANY_SEPARATOR)
     : [substituteVars(step.expect, vars)]
-  ).filter((p) => p !== '');
+  ).map(unescapePattern).filter((p) => p !== '');
   const norm = (t) => (ci ? t.toLowerCase() : t);
   const needles = list.map(norm);
   return (text) => {
@@ -128,7 +151,9 @@ const trimOut = (t) => (t.length > 4000 ? t.slice(-4000) : t);
  * setBaud(n), buffer ({text, clear()}), isActive(), now, sleep, onUpdate(id, result), log(msg) }.
  * Returns { results, passed, aborted, vars }.
  */
-export async function runScript(inputSteps, io, { gapMs = 200, maxExecutions = 10000, initialVars = {} } = {}) {
+export async function runScript(inputSteps, io, {
+  gapMs = 200, maxExecutions = 10000, initialVars = {}, startIndex = 0, single = false,
+} = {}) {
   const steps = inputSteps.map(normalizeStep);
   const now = io.now || Date.now;
   const sleep = io.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -205,7 +230,8 @@ export async function runScript(inputSteps, io, { gapMs = 200, maxExecutions = 1
     return { ...last, attempts: step.retries + 1 };
   };
 
-  let i = 0;
+  let i = startIndex;
+  let next = null; // where single-step mode continues; null = the suite is over
   mainLoop:
   while (i < steps.length) {
     if (!isActive()) { aborted = true; break; }
@@ -218,6 +244,10 @@ export async function runScript(inputSteps, io, { gapMs = 200, maxExecutions = 1
     let lastError = '';
 
     for (let it = 0; it < step.loopCount; it++) {
+      if (!isActive()) {
+        update(step, { status: 'aborted', timeMs: stepTime, iterations });
+        passed = false; aborted = true; break mainLoop;
+      }
       if (++executions > maxExecutions) {
         update(step, { status: 'fail', error: 'execution limit reached (loop guard)', iterations });
         passed = false; aborted = true; break mainLoop;
@@ -262,10 +292,41 @@ export async function runScript(inputSteps, io, { gapMs = 200, maxExecutions = 1
       }
     }
     i = nextIndex;
+    if (single) { next = i < steps.length ? i : null; break; }
     if (gapMs > 0 && i < steps.length && isActive()) await sleepActive(gapMs);
   }
 
-  return { results, passed, aborted, vars };
+  return { results, passed, aborted, vars, nextIndex: next };
+}
+
+/**
+ * Run the whole suite `repeat` times (a soak run). Every run starts with fresh
+ * variables; an abort ends the series. Returns { runs, tally, aborted, durationMs }.
+ * tally: { [stepId]: { pass, fail } }.
+ */
+export async function runRepeated(steps, io, { repeat = 1, gapMs = 200, onRunStart, onRunEnd } = {}) {
+  const now = io.now || Date.now;
+  const start = now();
+  const total = Math.min(1000, Math.max(1, Math.floor(Number(repeat) || 1)));
+  const runs = [];
+  const tally = {};
+  let aborted = false;
+  for (let n = 1; n <= total && !aborted; n++) {
+    if (io.isActive && !io.isActive()) { aborted = true; break; }
+    onRunStart?.(n, total);
+    const t0 = now();
+    const out = await runScript(steps, io, { gapMs });
+    aborted = out.aborted;
+    for (const [id, r] of Object.entries(out.results)) {
+      if (r.status !== 'pass' && r.status !== 'fail') continue;
+      tally[id] = tally[id] || { pass: 0, fail: 0 };
+      tally[id][r.status] += 1;
+    }
+    const run = { n, passed: out.passed && !out.aborted, aborted: out.aborted, timeMs: now() - t0 };
+    runs.push(run);
+    onRunEnd?.(run, out);
+  }
+  return { runs, tally, aborted, durationMs: now() - start };
 }
 
 // ---------------------------------------------------------------------------
@@ -279,7 +340,7 @@ const xmlEsc = (v) => String(v ?? '')
 
 function stepLabel(step, idx) {
   const s = normalizeStep(step);
-  const what = s.type === 'send' ? (s.send || s.expect || 'step') : `${s.type} ${s.value}`;
+  const what = s.type === 'send' ? toEscaped(s.send || s.expect || 'step') : `${s.type} ${s.value}`;
   return `#${idx + 1} ${what}`;
 }
 
@@ -314,10 +375,33 @@ export function buildCsv(steps, results) {
   const rows = steps.map((step, idx) => {
     const s = normalizeStep(step);
     const r = results[step.id];
-    return [idx + 1, s.type, s.send, s.expect, s.expectMode, r?.status || 'untested',
+    return [idx + 1, s.type, toEscaped(s.send), toEscaped(s.expect), s.expectMode, r?.status || 'untested',
       r?.iterations?.length || 0, r?.timeMs || 0, r?.error || '', r?.output || ''].map(csvCell).join(',');
   });
   return [head.join(','), ...rows].join('\r\n') + '\r\n';
+}
+
+/** Human-readable report: summary, one line per step, then the transcript. */
+export function buildTextReport({ suite, steps, results, summary, port, transcript = [], simulated = false, timestamp = new Date().toISOString() }) {
+  const lines = [
+    `Test report: ${suite}`,
+    ...(simulated ? ['SIMULATED: dry run against the sample device. No hardware was involved.'] : []),
+    `Date: ${timestamp}`,
+    `Port: ${port || 'not recorded'}`,
+    `Passed ${summary.passed}, failed ${summary.failed}, not run ${summary.pending} of ${steps.length} steps; duration ${(summary.durationMs / 1000).toFixed(2)} s; runs ${summary.runsPassed}/${summary.runs} passed`,
+    '',
+    'Steps',
+  ];
+  steps.forEach((step, idx) => {
+    const r = results[step.id];
+    lines.push(`${String(r?.status || 'untested').toUpperCase().padEnd(8)} ${stepLabel(step, idx)}${r ? ` (${r.timeMs || 0} ms)` : ''}${r?.error ? ` - ${toEscaped(r.error)}` : ''}`);
+  });
+  lines.push('', 'Transcript (ms, direction, data)');
+  const dec = new TextDecoder();
+  for (const e of transcript) {
+    lines.push(`${String(e.t).padStart(7)}  ${e.dir.toUpperCase().padEnd(3)}  ${e.dir === 'sys' ? e.text : toEscaped(dec.decode(Uint8Array.from(e.bytes)))}`);
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 // ---------------------------------------------------------------------------
