@@ -21,7 +21,7 @@ export function ToolbarButton({ icon, label, onClick, variant = 'ghost', active,
       title={title}
       aria-label={label ? undefined : title}
       aria-pressed={active === undefined ? undefined : !!active}
-      className={`inline-flex min-h-[28px] items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide transition active:scale-95 disabled:pointer-events-none disabled:opacity-40 ${look}`}
+      className={`inline-flex min-h-[28px] items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-bold uppercase tracking-wide transition active:scale-95 disabled:pointer-events-none disabled:opacity-40 ${look}`}
     >
       {renderIcon(icon, 'h-3.5 w-3.5 shrink-0')}
       {label && <span>{label}</span>}

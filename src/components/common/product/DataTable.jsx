@@ -14,7 +14,7 @@ export default function DataTable({ columns, rows, rowKey, onRowClick, selectedK
   const pad = dense ? 'px-2 py-0.5' : 'px-3 py-1.5';
   return (
     <div className="max-h-full min-w-0 shrink-0 overflow-auto" style={maxHeight ? { maxHeight } : undefined}>
-      <table className="w-full border-collapse text-[11px]">
+      <table className="w-full border-collapse text-xs text-slate-100">
         <thead>
           <tr>
             {columns.map((c) => (
@@ -22,7 +22,7 @@ export default function DataTable({ columns, rows, rowKey, onRowClick, selectedK
                 key={c.key}
                 scope="col"
                 style={c.width ? { width: c.width } : undefined}
-                className={`sticky top-0 z-10 whitespace-nowrap border-b border-slate-700 bg-slate-900 text-[10px] font-bold uppercase tracking-widest text-slate-400 ${pad} ${ALIGN[c.align] || ALIGN.left}`}
+                className={`sticky top-0 z-10 whitespace-nowrap border-b border-slate-700 bg-slate-900 text-[11px] font-bold uppercase tracking-wider text-slate-300 ${pad} ${ALIGN[c.align] || ALIGN.left}`}
               >
                 {c.label}
               </th>
@@ -57,7 +57,7 @@ export default function DataTable({ columns, rows, rowKey, onRowClick, selectedK
           })}
         </tbody>
       </table>
-      {rows.length === 0 && <div className="px-3 py-6 text-center text-slate-500">{empty || 'No rows'}</div>}
+      {rows.length === 0 && <div className="px-3 py-6 text-center text-slate-400">{empty || 'No rows'}</div>}
     </div>
   );
 }

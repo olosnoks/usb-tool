@@ -176,8 +176,17 @@ async function main() {
       await sleep(1500);
       await warm.close();
       for (const shot of shots) {
-        try { await takeShot(browser, server.base, tool, shot, errors); }
-        catch (e) { errors.push(`${tool}/${shot.name}: ${e.message}`); }
+        // Window framing can lose a click race on a loaded machine; one retry settles it.
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          const shotErrors = [];
+          try {
+            await takeShot(browser, server.base, tool, shot, shotErrors);
+            errors.push(...shotErrors);
+            break;
+          } catch (e) {
+            if (attempt === 2) errors.push(...shotErrors, `${tool}/${shot.name}: ${e.message}`);
+          }
+        }
       }
     }
   } finally {

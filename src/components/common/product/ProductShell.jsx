@@ -40,7 +40,7 @@ export default function ProductShell({
                     <span data-brand className={`whitespace-nowrap rounded-sm border bg-slate-950 px-1.5 py-px text-[9px] font-bold uppercase tracking-[0.25em] shadow-inner shadow-black/60 ${a.border} ${a.text}`}>{brand}</span>
                   )}
                 </div>
-                {subtitle && <p className="text-[11px] leading-snug text-slate-400">{subtitle}</p>}
+                {subtitle && <p className="text-xs leading-snug text-slate-300">{subtitle}</p>}
               </div>
             </div>
             {(status || actions) && (
@@ -54,7 +54,7 @@ export default function ProductShell({
         {toolbar && <div className="shrink-0 border-b border-slate-800 bg-slate-900/70 px-3 py-1.5">{toolbar}</div>}
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">{children}</div>
         {footer && (
-          <footer className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-800 bg-slate-950 px-3 py-1.5 text-[11px] text-slate-400">
+          <footer className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-300">
             {footer}
           </footer>
         )}

@@ -8,7 +8,7 @@ export default function Panel({ title, icon, actions, accent, padded = true, cla
     <section className={`flex min-w-0 flex-col rounded-xl border border-slate-800 bg-cyber-card ${className}`}>
       {(title || actions) && (
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-t-xl border-b border-slate-800 bg-slate-900/70 px-3 py-2">
-          <h3 className="flex min-w-0 items-center gap-2 text-[11px] font-bold uppercase tracking-widest text-slate-200">
+          <h3 className="flex min-w-0 items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-100">
             {icon ? renderIcon(icon, `h-3.5 w-3.5 shrink-0 ${a.text}`) : <span aria-hidden="true" className={`h-3 w-1 rounded-full bg-current ${a.text}`} />}
             <span className="truncate">{title}</span>
           </h3>
