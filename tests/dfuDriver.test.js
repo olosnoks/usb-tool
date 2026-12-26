@@ -29,9 +29,9 @@ describe('parseDfuSuffix', () => {
     dv.setUint16(base + 2, pid, true); // idProduct
     dv.setUint16(base + 4, vid, true); // idVendor
     dv.setUint16(base + 6, 0x011a, true); // bcdDFU
-    total[base + 8] = 0x44; // 'D'
+    total[base + 8] = 0x55; // 'U' (the signature is stored as "UFD")
     total[base + 9] = 0x46; // 'F'
-    total[base + 10] = 0x55; // 'U'
+    total[base + 10] = 0x44; // 'D'
     total[base + 11] = 16; // bLength
     const crc = dfuCrc32(total.subarray(0, total.length - 4));
     dv.setUint32(base + 12, crc, true);

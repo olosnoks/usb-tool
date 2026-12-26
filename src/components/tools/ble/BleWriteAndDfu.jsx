@@ -4,11 +4,11 @@ import { bytesToHex } from '../../../utils/bleDriver';
 import { WRITE_FORMATS, encodeValue, DFU_UUIDS, NordicSecureDfu, readDfuPackage, enterBootloader } from '../../../utils/nordicDfu';
 
 import { confirmAction } from '../../../utils/sessionLog';
-const inp = 'bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200 outline-none';
+const inp = 'bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-100 outline-none focus:border-sky-500';
 const btn = 'flex items-center gap-1 px-2.5 py-1 rounded border font-bold disabled:opacity-40';
 
 /** Compose a value in a chosen format and write it to one characteristic. */
-export function WriteComposer({ ch, onClose, onWritten, addLog }) {
+export function WriteComposer({ ch, onClose, onWritten, addLog, disabledReason = '' }) {
   const [format, setFormat] = useState('hex');
   const [text, setText] = useState('');
   const [mode, setMode] = useState(ch.properties.write ? 'response' : 'noresponse');
@@ -18,7 +18,7 @@ export function WriteComposer({ ch, onClose, onWritten, addLog }) {
   try { preview = text ? encodeValue(text, format) : null; } catch (e) { problem = e.message; }
 
   const send = async (bytes = preview) => {
-    if (!bytes) return;
+    if (!bytes || disabledReason) return;
     try {
       if (mode === 'noresponse') await ch._ref.writeValueWithoutResponse(bytes);
       else await ch._ref.writeValueWithResponse(bytes);
@@ -31,29 +31,30 @@ export function WriteComposer({ ch, onClose, onWritten, addLog }) {
   };
 
   return (
-    <div className="bg-[#030712] border border-cyan-500/40 rounded-xl p-3 shadow-xl space-y-2 text-xs">
-      <div className="flex items-center justify-between">
-        <span className="font-bold text-cyan-300 flex items-center gap-1.5"><Send className="w-3.5 h-3.5" /> WRITE TO {ch.name}</span>
-        <button onClick={onClose} className="text-slate-500 hover:text-slate-200"><X className="w-4 h-4" /></button>
+    <div className="space-y-2 rounded-lg border border-slate-700 bg-slate-950/70 p-2.5 text-xs" data-testid="ble-composer">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-sky-300"><Send className="w-3.5 h-3.5 shrink-0" /> WRITE TO {ch.name}</span>
+        {onClose && <button onClick={onClose} title="Close" className="text-slate-300 hover:text-slate-100"><X className="w-4 h-4" /></button>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <select value={format} onChange={(e) => setFormat(e.target.value)} className={inp}>
+        <select aria-label="Value format" value={format} onChange={(e) => setFormat(e.target.value)} className={inp}>
           {Object.entries(WRITE_FORMATS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </select>
-        <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !problem && send()} placeholder={format === 'hex' ? '01 ff a0' : format === 'utf8' ? 'text' : '1, 2, 3'} className={`${inp} flex-1 min-w-[10rem]`} autoFocus />
+        <input aria-label="Value to write" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !problem && send()} placeholder={format === 'hex' ? '01 ff a0' : format === 'utf8' ? 'text' : '1, 2, 3'} className={`${inp} flex-1 min-w-[10rem]`} />
         {ch.properties.write && ch.properties.writeWithoutResponse && (
-          <select value={mode} onChange={(e) => setMode(e.target.value)} className={inp}>
+          <select aria-label="Write mode" value={mode} onChange={(e) => setMode(e.target.value)} className={inp}>
             <option value="response">with response</option>
             <option value="noresponse">without response</option>
           </select>
         )}
-        <button onClick={() => send()} disabled={!preview || !!problem} className={`${btn} border-cyan-500/40 text-cyan-300`}><Send className="w-3 h-3" /> WRITE</button>
+        <button onClick={() => send()} disabled={!preview || !!problem || !!disabledReason} title={disabledReason || undefined} className={`${btn} border-sky-500/50 text-sky-300`}><Send className="w-3 h-3" /> WRITE</button>
       </div>
-      <div className={problem ? 'text-rose-300' : 'text-slate-500'}>{problem || (preview ? `${preview.length} byte(s): ${bytesToHex(preview)}` : 'Type a value.')}</div>
+      <div className={problem ? 'text-rose-300' : 'text-slate-300'}>{problem || (preview ? `${preview.length} byte(s): ${bytesToHex(preview)}` : 'Type a value.')}</div>
+      {disabledReason && <div className="text-amber-300">{disabledReason}</div>}
       {history.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {history.map((h) => (
-            <button key={h.hex} onClick={() => send(h.bytes)} title={`${WRITE_FORMATS[h.format]}: ${h.text}`} className="px-1.5 py-0.5 rounded border border-slate-700 text-slate-400 hover:text-cyan-300">{h.hex}</button>
+            <button key={h.hex} onClick={() => send(h.bytes)} disabled={!!disabledReason} title={`${WRITE_FORMATS[h.format]}: ${h.text}`} className="px-1.5 py-0.5 rounded border border-slate-700 text-slate-300 hover:text-sky-300 disabled:opacity-40">{h.hex}</button>
           ))}
         </div>
       )}
@@ -118,31 +119,31 @@ export function DfuPanel({ tree, addLog }) {
   };
 
   return (
-    <div className="bg-[#030712] border border-amber-500/40 rounded-xl p-4 shadow-xl space-y-2 text-xs">
+    <div className="space-y-2 text-xs">
       <div className="font-bold text-amber-300 flex items-center gap-1.5"><Cpu className="w-4 h-4" /> NORDIC SECURE DFU (FIRMWARE UPDATE)</div>
       {inBootloader ? (
         <>
-          <p className="text-slate-400">The device is in its DFU bootloader. Pick a DFU package (.zip from nrfutil / the vendor). It must be signed with the key the bootloader trusts.</p>
+          <p className="text-slate-300">The device is in its DFU bootloader. Pick a DFU package (.zip from nrfutil / the vendor). It must be signed with the key the bootloader trusts.</p>
           <div className="flex flex-wrap items-center gap-2">
             <input ref={fileRef} type="file" accept=".zip" className="hidden" onChange={onFile} />
             <button onClick={() => fileRef.current?.click()} disabled={running} className={`${btn} border-slate-700 text-slate-200`}><Upload className="w-3 h-3" /> {fileName || 'OPEN DFU .ZIP'}</button>
-            {parts && <span className="text-slate-400">{parts.map((p) => `${p.type} (${p.firmware.length} B)`).join(' → ')}</span>}
+            {parts && <span className="text-slate-300">{parts.map((p) => `${p.type} (${p.firmware.length} B)`).join(' → ')}</span>}
             <button onClick={flash} disabled={!parts || running} className={`${btn} border-amber-500/50 text-amber-300`}>{running ? <><Square className="w-3 h-3" /> UPDATING</> : 'START UPDATE'}</button>
           </div>
           {progress && (
             <div className="space-y-1">
-              <div className="text-slate-400">{progress.part}: {progress.phase === 'init' ? 'init packet' : 'firmware'} {Math.round(progress.fraction * 100)}%</div>
+              <div className="text-slate-300">{progress.part}: {progress.phase === 'init' ? 'init packet' : 'firmware'} {Math.round(progress.fraction * 100)}%</div>
               <div className="h-1.5 bg-slate-900 rounded"><div className="h-1.5 bg-amber-400 rounded" style={{ width: `${Math.round(progress.fraction * 100)}%` }} /></div>
             </div>
           )}
         </>
       ) : buttonless ? (
         <>
-          <p className="text-slate-400">This application supports buttonless DFU. Restart it into the bootloader, then reconnect to the device advertising as DfuTarg to flash.</p>
+          <p className="text-slate-300">This application supports buttonless DFU. Restart it into the bootloader, then reconnect to the device advertising as DfuTarg to flash.</p>
           <button onClick={toBootloader} className={`${btn} border-amber-500/50 text-amber-300`}>ENTER BOOTLOADER</button>
         </>
       ) : (
-        <p className="text-slate-500">The DFU service is present but neither the bootloader nor the buttonless characteristic is exposed.</p>
+        <p className="text-slate-400">The DFU service is present but neither the bootloader nor the buttonless characteristic is exposed.</p>
       )}
     </div>
   );

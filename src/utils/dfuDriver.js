@@ -127,9 +127,10 @@ export function parseDfuSuffix(input) {
   }
 
   const suffix = bytes.subarray(bytes.length - 16);
-  // Signature: suffix[8..10] = 'D','F','U'; suffix[11] = bLength (16).
+  // Signature: suffix[8..10] reads "UFD" on disk ("DFU" backwards, as dfu-util
+  // writes it); suffix[11] = bLength (16).
   const sigOk =
-    suffix[8] === 0x44 && suffix[9] === 0x46 && suffix[10] === 0x55 && suffix[11] === 16;
+    suffix[8] === 0x55 && suffix[9] === 0x46 && suffix[10] === 0x44 && suffix[11] === 16;
 
   if (!sigOk) {
     return { present: false, valid: false, payload: bytes };
@@ -181,25 +182,37 @@ export function parseDfuSeImage(input) {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const bTargets = bytes[10];
   let off = 11; // after szSignature(5) + bVersion(1) + DFUImageSize(4) + bTargets(1)
+  const need = (at, n, what) => {
+    if (at + n > bytes.length) {
+      throw new Error(`Truncated DfuSe file: ${what} at offset 0x${at.toString(16)} needs ${n} bytes, ${Math.max(0, bytes.length - at)} left.`);
+    }
+  };
 
   const targets = [];
   for (let t = 0; t < bTargets; t++) {
     // Target prefix: szSignature[6]='Target', bAlternateSetting(1),
     // bTargetNamed(4), szTargetName[255], dwTargetSize(4), dwNbElements(4)
+    need(off, 274, `target ${t + 1} header`);
     const alternate = bytes[off + 6];
+    let name = '';
+    if (dv.getUint32(off + 7, true)) {
+      for (let i = off + 11; i < off + 266 && bytes[i]; i++) name += String.fromCharCode(bytes[i]);
+    }
     const nbElements = dv.getUint32(off + 270, true);
     let eoff = off + 274;
 
     const elements = [];
     for (let e = 0; e < nbElements; e++) {
+      need(eoff, 8, `target ${t + 1} element ${e + 1} header`);
       const address = dv.getUint32(eoff, true) >>> 0;
       const size = dv.getUint32(eoff + 4, true) >>> 0;
+      need(eoff + 8, size, `target ${t + 1} element ${e + 1} data`);
       const data = bytes.subarray(eoff + 8, eoff + 8 + size);
       elements.push({ address, data });
       eoff += 8 + size;
     }
 
-    targets.push({ alternate, elements });
+    targets.push({ alternate, name, elements });
     off = eoff;
   }
 
@@ -572,21 +585,26 @@ export class DfuDevice {
    *  - else opts.erasePageSize > 0: fixed pages, aligned down to the page boundary;
    *  - else opts.massErase === true: explicit mass erase;
    *  - else throw.
+   * opts.skipErase === true is for a later element after a mass erase.
    * @param {number} address
    * @param {Uint8Array} data
-   * @param {object} [opts] { layout, erasePageSize, massErase, erased: Set, leave = true }
+   * @param {object} [opts] { layout, erasePageSize, massErase, erased: Set, leave = true, onErase(sector, done) }
    * @param {(info:{written:number,total:number})=>void} [onProgress]
    */
   async dfuseDownloadElement(address, data, opts = {}, onProgress) {
     await this.ensureIdle();
 
     const erased = opts.erased instanceof Set ? opts.erased : new Set();
-    if (Array.isArray(opts.layout) && opts.layout.length) {
+    if (opts.skipErase === true) {
+      // the flash was already mass-erased by an earlier element
+    } else if (Array.isArray(opts.layout) && opts.layout.length) {
       for (const sector of planDfuseErase(opts.layout, address, data.length)) {
         if (erased.has(sector.start)) continue;
         this.log(`Erasing sector @ 0x${sector.start.toString(16)} (${sector.size} B)`);
+        opts.onErase?.(sector, false);
         await this.dfuseErasePage(sector.start);
         erased.add(sector.start);
+        opts.onErase?.(sector, true);
       }
     } else if (opts.erasePageSize > 0) {
       const ps = opts.erasePageSize;
