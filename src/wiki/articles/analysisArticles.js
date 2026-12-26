@@ -752,383 +752,506 @@ Serial Peripheral Interface (SPI) is a 4-wire full-duplex synchronous bus. Commu
     id: 'modbus-rtu',
     toolId: 'modbus-rtu',
     category: 'analysis',
-    title: 'Modbus RTU & RS-485 — Industrial Telemetry & Holding Registers',
-    summary: 'Master industrial RS-485 differential signaling, Modbus RTU framing, CRC-16 calculation, slave-ID scan, function codes 01-17 and 43/14, typed values and word-order conversions.',
-    tags: ['Modbus', 'RS-485', 'Industrial', 'Holding Registers', 'PLC', 'CRC-16', 'Inverter', 'Telemetry'],
-    readTime: '22 min read',
+    title: 'Modbus RTU & RS-485 — Master and Register Poller',
+    summary: 'Poll coils and registers over RS-485, decode 16 and 32-bit values with any byte order, read the traffic log and exceptions, write with a frame preview, and keep register maps.',
+    tags: ['Modbus', 'RS-485', 'RTU', 'ASCII', 'Holding Registers', 'PLC', 'CRC-16', 'Register Map'],
+    readTime: '10 min read',
     content: `
-# Modbus RTU & RS-485 — Industrial Diagnostics
+# Modbus Master (MB-MASTER)
 
-The **Modbus RTU** workbench allows you to communicate with Programmable Logic Controllers (PLCs), industrial power meters, solar inverters, environmental sensors, and Variable Frequency Drives (VFDs) communicating over half-duplex RS-485 industrial networks.
+The **Modbus RTU & RS-485** tool is a Modbus master: a poll station in the spirit of the desktop poll programs used to commission PLCs, energy meters, inverters, drives and sensors. You pick a slave, a function and an address range, and it shows the registers live with the frames that went over the wire.
 
----
+## What you need
 
-### 1. What Is Modbus RTU & RS-485?
+- A browser with Web Serial (desktop Chrome or Edge).
+- A USB-to-RS485 adapter (or USB-to-RS232 for point-to-point devices) with its driver installed. An adapter with automatic direction control is needed: this tool does not toggle RTS to switch the transceiver.
+- The device's Modbus manual: slave ID, baud rate, parity, stop bits and register table.
+- Wiring: A to A, B to B, ground to ground, and a 120 ohm terminator at both ends of long runs. Vendors disagree on which line is called A, so swap them if nothing answers.
 
-In factories, oil refineries, and solar farms, electrical noise from high-voltage motors destroys standard UART signals within a few feet. **RS-485** solves this using balanced differential signaling over twisted pair cabling spanning up to **1,200 meters (4,000 feet)**:
-- **Line A (D-)**: Inverting pin.
-- **Line B (D+)**: Non-inverting pin.
-- **Half-Duplex Operation**: Devices share the same wire pair for transmit and receive. A direction control pin (**DE/RE** — Driver Enable / Receiver Enable) switches the transceiver from listening to driving.
+No hardware is needed to explore: the built-in **Sample device** is a software slave.
 
-**Modbus RTU** is the messaging protocol running on top of RS-485. It uses a Master/Slave (Client/Server) architecture where only the master can initiate requests.
+## Try it with the sample slave
 
----
+1. Open the tool. The lamp reads **No port** and the grid says what to plug in.
 
-### 2. Modbus RTU Packet Anatomy & CRC-16
+![The tool before anything is connected](/wiki/shots/modbus-rtu-start.png)
 
-A Modbus RTU frame has no text delimiters. Instead, message boundaries are delimited by **3.5 character times (t3.5) of silence** on the bus:
-\`\`\`
-+---------------------+-------------------+------------------+------------------+
-| Slave Address (1 B) | Function Code (1B)| Data Payload (NB)| CRC-16 (2 Bytes) |
-+---------------------+-------------------+------------------+------------------+
-\`\`\`
+2. Click **Sample device**. The lamp reads **SAMPLE**, a banner says the data is simulated, and a sample meter is polled once. Line settings and writes are off.
 
-<details>
-<summary>Modbus RTU CRC-16 Calculation Algorithm (JavaScript & C Reference)</summary>
+![Sample slave with decoded registers and the first request in the traffic log](/wiki/shots/modbus-rtu-sample.png)
 
-Every Modbus RTU packet must conclude with an inverted polynomial CRC-16-IBM checksum transmitted Little-Endian (Low-Byte First):
+## Read a real device
 
-\`\`\`javascript
-/**
- * Calculates Modbus RTU CRC-16
- * @param {Uint8Array} buffer - Frame bytes excluding last 2 CRC bytes
- * @returns {number} 16-bit CRC integer
- */
-function calculateModbusCRC(buffer) {
-  let crc = 0xFFFF;
-  for (let i = 0; i < buffer.length; i++) {
-    crc ^= buffer[i];
-    for (let j = 0; j < 8; j++) {
-      if ((crc & 0x0001) !== 0) {
-        crc = (crc >> 1) ^ 0xA001;
-      } else {
-        crc = crc >> 1;
-      }
-    }
-  }
-  return crc; // Low byte: crc & 0xFF, High byte: (crc >> 8) & 0xFF
-}
-\`\`\`
-If a received response fails this mathematical check, the workbench drops the packet and warns of RS-485 bus noise or loose cabling.
+1. Plug in the adapter and click **Open serial port**, then pick the adapter in the browser's dialog.
 
-</details>
+![Open serial port is the main action while no port is open](/wiki/shots/modbus-rtu-start.png)
 
-<details>
-<summary>Master Exception Response Codes & Troubleshooting</summary>
+2. Set **Slave ID**, **Baud**, **Parity**, **Stop** and **Framing** to match the device (RTU 9600 8-N-1 and 8-E-1 are both common). Choose the read function (**01** coils, **02** discrete inputs, **03** holding, **04** input registers), **Addr** (0-based) and **Qty**, then click **Connect**. The port reopens with those settings and reads once. The lamp reads **Linked**, or **No valid reply** with the reason above the grid.
 
-When a slave device cannot fulfill a master request, it returns the requested Function Code with the highest bit set (\`FunctionCode | 0x80\`) followed by an **Exception Code**:
+![The connection strip and function bar, shown here with the sample slave](/wiki/shots/modbus-rtu-sample.png)
 
-| Exception Code | Name | Cause & Recovery Action |
+3. Click **Poll once**, or **Start polling** to repeat. **Every ms** is the pause after each reply, so requests never overlap. Values that changed since the previous reply are highlighted.
+
+![After several polls, changed values are highlighted](/wiki/shots/modbus-rtu-poll.png)
+
+## Decode 32-bit values and name registers
+
+1. In each grid row choose **Type**: u16, s16, u32, s32, float32, float64 or ascii. A 32-bit type takes that register and the next one.
+
+![Each row has its own type and byte order](/wiki/shots/modbus-rtu-sample.png)
+
+2. Choose **Order**: ABCD (big-endian), CDAB (word swapped), BADC (byte swapped) or DCBA (reversed). A nonsense number usually means the wrong order. Here **Active power** has been switched from CDAB to ABCD.
+
+![The wrong byte order turns a power reading into a tiny nonsense number](/wiki/shots/modbus-rtu-format.png)
+
+3. Type a name in the **Name** column. Names, types and orders all become part of the register map. Scale, offset and unit are edited on the **Maps** tab.
+
+![The Maps tab lists every range with scale, offset and unit](/wiki/shots/modbus-rtu-maps.png)
+
+## Watch one value
+
+1. Click a row, then open **Trend & bits**: a trend line with min, max and sample count (up to 120 samples since the address or table last changed), and the 16 bits of the row's first register.
+
+![Trend and bit view of the selected register](/wiki/shots/modbus-rtu-trend.png)
+
+2. To record values, tick **Log CSV**, keep polling, then use the download button beside it. The log keeps the newest 5000 rows.
+
+![The Log CSV control sits in the grid header](/wiki/shots/modbus-rtu-poll.png)
+
+## Read and switch coils
+
+1. Click **01 Coils** (or **02 Inputs**), set **Qty** and poll. Each bit is a lamp with its address and Modicon number.
+
+![32 coils shown as a lamp board](/wiki/shots/modbus-rtu-coils.png)
+
+2. On a real device, double-click a coil to open the write dialog with the opposite state filled in, then click **Send write**. Discrete inputs are read-only.
+
+![The write dialog shows the frame before anything is sent](/wiki/shots/modbus-rtu-write.png)
+
+## Write registers
+
+1. Click **05**, **06**, **15** or **16** in the function bar, or double-click a holding value (also the pencil button). From a row, the dialog is filled with what the device stores, before scale and offset.
+
+![Holding registers with a write button on each row](/wiki/shots/modbus-rtu-sample.png)
+
+2. Enter the address and value. For FC16 pick a type and order and list several values separated by spaces. The dialog shows the exact frame, including CRC. Click **Send write**. Success is reported only when the slave echoes the request; the grid is then read again. The sample slave accepts no writes.
+
+![FC16 write of two float32 values, previewed byte for byte](/wiki/shots/modbus-rtu-write.png)
+
+## Diagnose a bad link
+
+1. Look at the **Traffic** tab. Every attempt shows the request, the reply, **CRC OK**, **CRC BAD** or **NO REPLY**, and the reply time. **Errors only** filters, **Save log** writes a text file. The footer counts Tx, OK and each error kind.
+
+2. An **exception** is a valid reply that refuses the request. Code 02 (Illegal Data Address) usually means an address the device does not have, or a manual that counts from 1 or 40001. In the sample, address 200 does this.
+
+![An exception reply, decoded](/wiki/shots/modbus-rtu-exception.png)
+
+3. A bad CRC or no reply points at wiring, baud, parity or slave ID. In the sample, holding address 900 returns a damaged CRC and slave 5 never answers.
+
+![A damaged reply and a timeout](/wiki/shots/modbus-rtu-crc.png)
+
+| Code | Exception | Meaning |
 | :--- | :--- | :--- |
-| **\`0x01\`** | Illegal Function | The function code received is not supported by the slave (e.g. attempting to write registers on a read-only sensor). |
-| **\`0x02\`** | Illegal Data Address | The register address queried does not exist on this device. Double check manual for 0-based vs 1-based indexing! |
-| **\`0x03\`** | Illegal Data Value | The quantity of registers requested exceeds maximum (typically max 125 registers), or write data is out of bounds. |
-| **\`0x04\`** | Slave Device Failure | An unrecoverable error occurred while the slave was attempting to perform the requested action. |
-| **\`0x05\`** | Acknowledge | The slave accepted request but needs significant time to process (used in programming cycles). |
-| **\`0x06\`** | Slave Device Busy | The slave is currently executing a long-duration command; retry request later. |
-| **\`0x0A\`** | Gateway Path Unavailable | Misconfigured RS-485 to Ethernet gateway bridge. |
+| 01 | Illegal Function | The device does not support that function code |
+| 02 | Illegal Data Address | No such register or coil |
+| 03 | Illegal Data Value | Quantity or value out of range |
+| 04 | Slave Device Failure | The device failed while doing it |
+| 05 / 06 | Acknowledge / Busy | Try again later |
+| 0A / 0B | Gateway errors | The gateway cannot reach the target |
 
-</details>
+## Find a device
 
----
+1. Open **Bus tools** and click **Scan slave IDs**. Each ID gets a one-item read of the selected table and address; an exception reply also counts. **Use** selects that ID. Silent IDs wait up to 300 ms, so 1-247 can take over a minute.
 
-### 3. Master Function Code Reference
+![Scan results and device identification](/wiki/shots/modbus-rtu-scan.png)
 
-| Code | Function Name | Typical Real-World Application |
-| :--- | :--- | :--- |
-| **\`0x01\`** | Read Coils | Reads ON/OFF status of digital output relays (1 bit each) |
-| **\`0x02\`** | Read Discrete Inputs | Reads state of optical safety barriers, limit switches |
-| **\`0x03\`** | Read Holding Registers | Reads 16-bit configuration words, setpoints, inverter output |
-| **\`0x04\`** | Read Input Registers | Reads 16-bit read-only analog sensor values (volts, current) |
-| **\`0x05\`** | Write Single Coil | Sets or clears a single output relay bit |
-| **\`0x06\`** | Write Single Register | Modifies a single 16-bit configuration parameter |
-| **\`0x0F\`** | Write Multiple Coils | Sets or clears a block of output bits in one request |
-| **\`0x10\`** | Write Multiple Registers | Block writes multiple 16-bit setpoints simultaneously |
-| **\`0x11\`** | Report Server ID | Returns the device's identity string and run indicator |
-| **\`0x2B\` / MEI \`0x0E\`** | Read Device Identification | Vendor, product code and revision objects |
+2. If you know the ID but not the line settings, connect on any setting and click **Detect baud and parity**. It tries 9 baud rates with 8-N-1, 8-E-1, 8-O-1 and 8-N-2 framing, stops at the first answer and otherwise restores your settings. It needs real hardware.
 
----
+![Detection sits under the scan and is off for the sample](/wiki/shots/modbus-rtu-scan.png)
 
-### 4. Float32 & Word Endianness Conversion
+3. **Report server ID (17)**, **Device ID (43/14)** and **Loopback (08)** query the selected slave. Many devices support none of them and answer with exception 01.
 
-Modbus registers are strictly 16 bits wide. To transmit a 32-bit floating point number (like \`124.50 Volts\` or \`1520.40 kWh\`), the slave splits the 32 bits across two consecutive 16-bit registers (e.g. registers \`40001\` and \`40002\`).
+![Identification and link test buttons](/wiki/shots/modbus-rtu-scan.png)
 
-Because the original 1979 Modbus specification didn't define 32-bit float order, manufacturers implemented four conflicting byte orders. The workbench decodes multi-register values for you: in the **Register Map** (and in the write form) pick a type — \`u16\`, \`i16\`, \`u32\`, \`i32\`, \`f32\`, \`f64\` or \`ascii\` — and a word/byte order, with an optional scale and offset. The four orders are:
-1. **ABCD (Big-Endian)**: High byte first, high word first (Standard for Schneider Electric).
-2. **CDAB (Little-Endian word order)**: Low word first, high word second.
-3. **BADC (Byte Swap)**: High word first, but bytes inside each word swapped.
-4. **DCBA (fully reversed)**: Low byte first, low word first; seen on some Eastron / Chint energy meters.
+## Keep a register map
 
-If a value looks wrong, try the other orders; the raw hex column always shows the untouched register.
+1. On the **Maps** tab name the map and click **Save map**. Saved maps stay in this browser and can be loaded or deleted.
+2. **Export JSON** fills the text box, **File** downloads it, **Open file** or **Import JSON** brings a map back. **Load example: solar inverter** is a template, not a description of your device.
 
----
+![Saved maps and the JSON form](/wiki/shots/modbus-rtu-maps.png)
 
-### 5. Complete UI Control Mapping
+## Controls
 
-The workbench is **live only**: it talks to real hardware over a USB-to-RS485
-adapter through the app's shared serial connection. There is no simulation mode.
-After connecting, a banner states the slave and baud being polled.
+| Control | What it does |
+| :--- | :--- |
+| Slave ID | Target node, 1-247 |
+| Baud, Parity, Stop | 1200-230400 bps; none, even or odd; 1 or 2. Locked while linked |
+| Framing | RTU (8 data bits, CRC-16) or ASCII (7 or 8 data bits, LRC) |
+| Timeout ms, Retries | Per request; only timeouts, short and CRC-failed replies are retried |
+| Read 01-04 / Write 05, 06, 15, 16 | Select what is polled / open the write dialog |
+| Addr, Qty | 0-based start; up to 125 registers or 2000 bits |
+| Start polling / Stop polling, Poll once | Continuous or single read |
+| Disconnect | Stops polling and clears the grid |
+| Reset counters | Zeroes the footer statistics |
 
-| UI Element | Type | Purpose & Behavior |
-| :--- | :--- | :--- |
-| **CONNECT SERIAL PORT…** | Button | Shown when no serial port is open. Prompts the browser's port picker to attach your USB-RS485 adapter. |
-| **CONNECT LIVE (RS-485)** | Button | Reopens the connected port with the selected baud, parity and stop bits and polls the real slave. Responses are CRC-16, slave-ID and function-code validated and Modbus exceptions are decoded; frames stream into the app's live terminal. |
-| **Slave ID:** | Number | Target node address (1 to 247). |
-| **Baud:** / **Parity:** / **Stop bits:** | Dropdowns | 1200 to 230400 bps; None / Even / Odd; 1 or 2 stop bits (8 data bits). |
-| **Timeout:** / **Retries:** | Numbers | Per-request timeout in ms (default 800) and how many times a failed request is retried (default 0). |
-| **Table:** | Dropdown | What to read: Holding registers (FC03), Input registers (FC04), Coils (FC01) or Discrete inputs (FC02). |
-| **Start:** / **Qty:** | Numbers | Start address (0-based) and quantity (max 125 registers, 2000 bits). |
-| **Interval:** | Number | Auto-poll delay in ms after each reply. |
-| **POLL ONCE** | Button | Sends one read of the chosen table and shows the result. |
-| **START AUTO-POLL** | Toggle | Repeats the read; reads "AUTO-POLLING (n ms after each reply)" while active. |
-| **Result table** | Table | Registers: Address, Register, Label, Type, Raw Hex, UINT16, INT16 and Value. Coils / discrete inputs: Address, Number and ON/OFF state. Unmapped registers show generic "Register N" labels. |
-| **Stats line** | Counters | Sent, OK, Timeouts, CRC, Exceptions, ID/FC mismatch and response min/avg/max time, with a **reset** button. |
-| **Log polls to CSV / Download CSV / Clear** | Checkbox + buttons | Records every polled value with a timestamp and downloads it as CSV. |
-| **REGISTER MAP** | Collapsible panel | Per range: start, type (u16 to f64, ascii), word order (ABCD / CDAB / BADC / DCBA), scale, offset, unit, label. **Load example: solar inverter**, **Clear map**, **Export JSON** and **Import JSON** manage maps. With no map the table is generic. |
-| **WRITE (FC05 / FC06 / FC15 / FC16)** | Form | **Function:** single register, multiple registers, single coil or multiple coils; **Address:**; for multiple registers a **Type:** and **Order:** plus **Values**; coils take a state or bits like \`1 0 1\`. The **WRITE** button reports success only when the slave echoes correctly. |
-| **Report Server ID (FC17)** / **Read Device ID (FC43/14)** | Buttons | Query the device's identity strings (not every slave supports them). |
-| **SCAN SLAVE IDs / STOP SCAN** | Button | Probes a range of IDs (**Scan from:** / **to:**) with a one-register read; a valid exception reply also counts. Found IDs appear as buttons that set **Slave ID:**. Unanswered IDs wait up to 300 ms, so 1-247 can take over a minute. |
-| **DISCONNECT** | Button | Stops polling and clears the table. |
+In a narrow window the panes stack and the raw hex and byte order columns are hidden.
 
----
+![The layout in a narrow window](/wiki/shots/modbus-rtu-narrow.png)
 
-### 6. Step-by-Step Engineering Walkthroughs
+## Limits
 
-#### Walkthrough A: Polling a Real RS-485 Energy Meter / Inverter
-1. Wire RS-485 **A (D-)** to the meter's **A/D-** and **B (D+)** to **B/D+**, with a common ground and $120\Omega$ termination at both ends of the run.
-2. Click **CONNECT SERIAL PORT…** and pick your USB-RS485 adapter in the browser prompt.
-3. Set **Slave ID:** to the meter's address (e.g. \`1\`) and **Baud:** / **Parity:** / **Stop bits:** to match the device (e.g. 9600, None, 1). Not sure of the address? Use **SCAN SLAVE IDs** after connecting and click the ID that answers.
-4. Click **CONNECT LIVE (RS-485)**. The port reopens with those settings and a read of the chosen **Table:** / **Start:** / **Qty:** is issued automatically (default: 8 holding registers from address 0).
-5. The table fills with CRC-validated values as generic "Register N" rows showing raw hex, UINT16 and INT16. Open the **REGISTER MAP** and give ranges a type (e.g. \`f32\`), word order, scale, unit and label (or **Load example: solar inverter** as a template) to see decoded values. Empty results mean no or invalid response (check A/B polarity, baud, and slave ID); the reason is shown under the table and written to the terminal log, and the stats line counts timeouts, CRC errors and exceptions.
-6. Click **START AUTO-POLL** to keep polling (the **Interval:** is the delay after each reply), and tick **Log polls to CSV** to record the values. Use the **WRITE** form (FC05 / FC06 / FC15 / FC16) to set a writable setpoint. The tool reports success only when the slave echoes the write; a timeout, CRC failure, mismatched echo or Modbus exception (named, e.g. \`0x02: Illegal Data Address\`) is shown in red next to the form and logged to the terminal.
----
+- Modbus RTU and ASCII over a serial port only. Modbus TCP is not possible: a web page cannot open raw sockets.
+- Master only; it cannot act as a slave.
+- No RTS direction control, so half-duplex adapters must switch by themselves.
+- Frame gaps are handled by length, not by timing the 3.5-character silence, and the browser and USB adapter add some milliseconds to every reply time.
+- Adapters that echo what they send (local echo) will cause mismatched replies.
 
-### 7. Complete Troubleshooting & Diagnostic Matrix
+## Troubleshooting
 
-| Error Message / Symptom | Root Cause | Engineering Solution |
-| :--- | :--- | :--- |
-| **\`No response (timeout)\`** (in the terminal log) | Inverted A/B differential polarity, wrong baud/slave address, or missing termination. | Swap wires A and B. Verify the slave address and baud configured in the physical meter menu. The tool waits about 800 ms per request. |
-| **\`CRC mismatch — frame rejected\`** (in the terminal log) | RS-485 bus reflections or missing $120\Omega$ termination resistors. | Install a $120\Omega$ resistor across lines A and B at both physical ends of the cable run. |
-| **32-bit float / uint32 values look like nonsense** | Wrong type or word order in the register map (unmapped registers show as separate 16-bit values). | Map the range as \`u32\` / \`f32\` and try the word orders ABCD, CDAB, BADC, DCBA (see section 4). |
+| Symptom | Likely cause and fix |
+| :--- | :--- |
+| NO REPLY | Swap A and B; check slave ID, baud, parity and power; raise the timeout |
+| CRC BAD | Wrong baud or parity, noise, or missing termination |
+| Exception 02 | Wrong address base: try the manual's number minus 1, or minus 40001 |
+| A float looks like nonsense | Try the other byte orders, or move the start address by one |
+| A row falls back to u16 | The type needs more registers than were read: raise Qty |
+| Adapter lost | The port closed or another board became active: reopen it and connect again |
+| Writes do nothing | The device may be write-protected, or the register is read-only |
 
----
+## Standards
 
-### 8. Upstream Standards & Engineering Attribution
-
-| Standard / Organization | Role & Contribution | Reference & License |
-| :--- | :--- | :--- |
-| **Modbus Organization, Inc.** | Modbus Application Protocol Specification V1.1b3 and Modbus over Serial Line Specification V1.02. | [modbus.org](https://modbus.org) (Royalty-Free Open Standard) |
-| **Modicon (Schneider Electric)** | Original creator of the Modbus industrial communication protocol (1979). | [Schneider Electric Industrial Automation](https://www.se.com) |
-| **TIA/EIA-485-A (RS-485) Standard** | Telecommunications Industry Association differential balanced multi-point electrical standard. | [TIA Standards](https://global.ihs.com) |
+The Modbus Application Protocol and Modbus over Serial Line specifications are published by the [Modbus Organization](https://modbus.org). RS-485 is TIA/EIA-485.
 `
   },
   {
     id: 'plotter',
     toolId: 'plotter',
     category: 'analysis',
-    title: 'Oscilloscope Plotter — Multi-Channel Real-Time Waveforms',
-    summary: 'Real-time serial waveform grapher with auto-scaling, CSV and key:value telemetry parsing, multi-channel colors, per-channel statistics, and CSV export.',
-    tags: ['Plotter', 'Oscilloscope', 'Waveforms', 'ADC', 'Telemetry', 'Sensors', 'Graphing', 'CSV'],
-    readTime: '18 min read',
+    title: 'Oscilloscope Plotter — Multi-Channel Serial Scope',
+    summary: 'A scope front end for numeric serial data: per-channel scales, edge trigger, A/B cursors, measurements, FFT and XY views, CSV and PNG export.',
+    tags: ['Plotter', 'Oscilloscope', 'Waveforms', 'Trigger', 'Cursors', 'FFT', 'CSV', 'Telemetry'],
+    readTime: '7 min read',
     content: `
-# Oscilloscope Plotter — Live Waveform Visualizer
+# Oscilloscope Plotter
 
-The **Oscilloscope Plotter** transforms numeric serial streams from analog-to-digital converters (ADCs), IMU motion sensors, temperature probes, and power monitors into real-time graphical waveforms rendered on an HTML5 canvas.
+A bench-oscilloscope front end for numbers your board prints over serial. It stands in for a small four-channel scope or a desktop serial plotter: a graticule with coloured traces, a channel strip, a trigger, cursors, measurements and export. The model plate reads **SCOPE-4**. It takes up to eight trace colours, and more channels reuse them.
 
----
+![The plotter before any data arrives](/wiki/shots/plotter-start.png)
 
-### 1. What Is This Tool & Why Do You Need It?
+## What you need
 
-Reading numerical numbers scrolling down a text terminal at 100 Hz is impossible for the human eye. If an analog sensor has noise spikes, if a PID temperature loop is oscillating, or if an accelerometer is vibrating, you need a visual graph to understand the signal over time.
+- For live data: Chrome or Edge on desktop (WebSerial), a board with a serial port, and its USB driver if your operating system needs one (CP210x, CH340, FTDI).
+- Firmware that prints **one line per sample**.
+- No hardware? Use **Load sample** (invented data, clearly labelled) or **Open CSV**.
 
-The **Oscilloscope Plotter** reads numeric serial output from any microcontroller code without requiring specialized graphing libraries. It auto-scales the vertical axis, tracks multi-channel variables with distinct neon colors, lets you hide channels, zoom and pan the time axis, trigger on an edge, switch to an FFT or XY view, shows live min/mean/max/RMS per channel, and exports the data as CSV or the plot as a PNG.
+### Line formats
 
----
-
-### 2. Supported Serial Text Data Formats
-
-The plotter's parsing engine automatically recognizes and splits numbers from any standard serial format:
-
-#### Format 1: Comma-Separated Values (CSV)
-\`\`\`text
-124.5, 88.2, 312.0\r\n
-\`\`\`
-
-#### Format 2: Whitespace / Tab Delimited
-\`\`\`text
-124.5    88.2    312.0\r\n
-\`\`\`
-
-#### Format 3: Labeled Key-Value Pairs
-\`\`\`text
-voltage:3.31 current:0.42 temp:24.8\r\n
-\`\`\`
-The plotter extracts the variable labels (\`voltage\`, \`current\`, \`temp\`) and uses them as channel names on the cards. \`name=value\` also works. Unlabeled numeric lines are named **CH 0**, **CH 1**, and so on. Lines that do not parse as numbers (text, boot logs) are ignored. For other layouts use the **Delimiter** box (a custom separator; blank is auto) and the **Columns** box (e.g. \`0,2,3\`) to plot only some columns.
-
-<details>
-<summary>Statistics Shown Per Channel</summary>
-
-Over the visible sample window the plotter shows, for each channel:
-- **Current**: the latest value.
-- **Min / Max**: the smallest and largest values in the window (peak-to-peak is $V_{\max} - V_{\min}$).
-- **Mean**: the arithmetic mean of the window.
-- **RMS**: $V_{rms} = \sqrt{\frac{1}{N}\sum_{i=1}^N x_i^2}$
-
-By default the vertical axis is auto-scaled with 10% padding; untick **Auto-scale** to set a fixed Min/Max. Each channel card also has **scale**, **offset** and **unit** boxes (x1, +0, unit) that convert raw readings (for example ADC counts to volts) for the plot, statistics and exports. There is no moving-average filter or frequency counter; use the **FFT** view for frequency content.
-
-</details>
-
----
-
-### 3. Complete UI Control Mapping
-
-The plotter has no connect button of its own: it plots whatever numeric text arrives on the app's shared serial connection.
-
-| UI Element | Type | Purpose & Behavior |
+| Format | Example | Channel names |
 | :--- | :--- | :--- |
-| **Firmware Sketches** | Button | Opens a modal with copy-ready Arduino C++ (ESP32 / Uno), MicroPython (ESP32 / Pico) and Key:Value Named Channels snippets (**Copy Code**). |
-| **TIME / FFT / XY** | Buttons | View mode. TIME is the scrolling waveform with a real time axis; FFT shows the spectrum of one channel (pick **Channel**; **Rate Hz** defaults to the rate measured from the sample timestamps); XY plots one channel against another (pick **X** and **Y**). |
-| **Window selector** | Dropdown | Visible history: 50, 100, 150, 300, 500, 1000 or 5000 Samples. The buffer itself holds up to 50,000 samples. |
-| **Auto-scale / Min / Max** | Checkbox + number inputs | Auto-scale (on by default) fits the Y axis to the visible channels plus 10% padding. Untick it to enable the Min and Max inputs and fix the Y range. |
-| **Pause / Resume** | Icon button | Freezes the display on a snapshot. Samples **keep being recorded** in the background, and Resume lets the display catch up. |
-| **Trigger** | Checkbox + controls | Enables an edge trigger: **channel**, **rising / falling / either**, **level**, **pre** and **post** sample counts and **single** (one-shot). Click **Arm**; the status text shows armed, capturing or captured, and the captured window is displayed. |
-| **Reset view (n.nnx)** | Button | Appears when zoomed or panned; double-clicking the canvas does the same. |
-| **Export CSV** (icon) | Icon button | Downloads the samples as \`serial-plot-<timestamp>.csv\` with true per-sample timestamps and one column per channel. |
-| **Export the plot as PNG** (icon) | Icon button | Saves the canvas as \`serial-plot-<timestamp>.png\`. |
-| **Save plot config / Load plot config** (icons) | Icon buttons | Save or restore the window, scale, delimiter, columns, view, per-channel scale/offset/unit, hidden channels and trigger settings as \`plotter-config.json\`. |
-| **Clear Waveform Data** | Icon button | Empties the buffer. |
-| **Canvas viewport** | Canvas | Grid, dashed zero line when in range, one colored trace per channel, auto-scaled (or fixed Min/Max). Scroll the mouse wheel to zoom, drag to pan back through history, hover for a crosshair readout of every channel at that moment. |
-| **Channel cards** | Cards | Per channel: label, current value, Min / Max / Mean / RMS over the window, **scale / offset / unit** inputs, and an eye button to hide or show its trace. |
+| Comma, semicolon, space or tab separated | \`124.5,88.2,312\` | CH 0, CH 1, ... |
+| Key:value or key=value | \`temp:24.5 vcc:3.31\` | taken from the keys |
+| JSON object | \`{"temp":24.5,"vcc":3.31}\` | taken from the keys |
+| Tagged row | \`$ADC,124,88\` | CH 0, CH 1, ... |
 
----
+Scientific notation and 0x hex are accepted. Other text, including common boot-log lines, is ignored. The **Delimiter** and **Columns** boxes under *Input* handle other layouts (for example columns \`0,2\`).
 
-### 4. Step-by-Step Engineering Walkthroughs
+## How to plot your board
 
-#### Walkthrough A: Visualizing an Analog Light Sensor on an ESP32
-1. Flash your ESP32 with a simple loop:
-   \`\`\`cpp
-   void loop() {
-     Serial.printf("%d\\n", analogRead(36));
-     delay(10);
-   }
-   \`\`\`
-2. Connect to the ESP32 from the app header at **115,200 baud** (the plotter uses the shared connection), then open the **Oscilloscope Plotter**.
-3. The canvas starts plotting the analog value at 100 Hz as channel **CH 0**.
-4. Wave your hand over the photodiode and watch the real-time dip; the CH 0 card shows the current, min, avg and max over the window.
-5. Click the **Pause** button to freeze the trace for a closer look (recording continues behind it), zoom with the mouse wheel, then export the CSV or a PNG of the plot.
+1. Press **Sketches**, choose Arduino, MicroPython or Named Channels, press **Copy code** and flash it.
 
----
+![Firmware sketches dialog](/wiki/shots/plotter-sketches.png)
 
-### Implementation & Architecture
+2. Set the baud rate in the top bar (the sketches use 115200) and press **CONNECT**. The lamp changes from *No port* to *Waiting for data*, then to *Run* when the first number arrives.
 
-- **Component:** [\`src/components/SerialPlotter.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/SerialPlotter.jsx) subscribes to the shared serial text stream (\`latestTextStream\` from \`SerialContext\`), so it plots **live data from the connected device** — no separate connection and no simulated data. Pausing only freezes the display; samples keep being recorded (up to 50,000) by the engine in \`src/utils/plotterCore.js\`.
-- **Parsing:** \`parseLineTelemetry()\` splits each chunk into lines and auto-detects the format per line — key/value (\`temp:24.5 volt:3.3\` or \`temp=24.5\`, when the pairs cover at least 40% of the line), or lines made only of numbers separated by commas, semicolons, spaces or tabs. Common boot-log lines (\`rst:\`, \`boot:\`, \`=>\`, \`[SYS]\`, \`[WiFi]\`, ...) are ignored.
-- **Rendering:** parsed values go into a rolling buffer; the last 50–5000 samples (the window selector, with zoom and pan) are drawn on an HTML5 canvas, redrawn whenever new data arrives. Auto-scaling is on by default (the vertical range follows the visible channels plus 10% padding); unticking it uses the Min/Max inputs instead. Max/Min labels are drawn either way. Each channel card shows current, min, max, mean and RMS over the window, and **CSV export** writes every buffered sample with its true arrival timestamp.
+![The empty screen says what to connect](/wiki/shots/plotter-start.png)
 
----
+3. Watch the traces. **Stop** freezes the display while samples keep recording, and **Run** catches up. The trash button empties the buffer. The screenshot shows the sample signal, which looks the way a live stream does.
 
-### 5. Upstream Standards & Engineering Attribution
+![Four traces on the graticule](/wiki/shots/plotter-sample.png)
 
-| Standard / Component | Authoring Entity | Purpose & Reference |
-| :--- | :--- | :--- |
-| **W3C WebSerial API** | W3C Web Incubator Community Group (WICG) | Standardized browser streaming endpoint for real-time binary telemetry. [W3C Spec](https://wicg.github.io/serial/) |
-| **HTML5 Canvas 2D Rendering Context** | W3C / WHATWG | High-performance 60 FPS hardware-accelerated immediate-mode waveform rendering pipeline. |
+## How to try it without hardware
+
+1. Press **Load sample**. A 2 second, 1 kHz recording opens with a sine, a square wave, an RC-filtered square and a noisy slow sine. The lamp reads *SAMPLE* and a notice stays up until you press **Exit sample**.
+
+![Sample signal loaded](/wiki/shots/plotter-sample.png)
+
+## How to set up the channels
+
+1. In the **Channels** strip type a name, and click the colour bar to step through colours.
+2. To overlay signals of very different size, give a channel its own **/div** and move it with **Pos** (in divisions). Channels with /div left blank share one auto-scaled axis.
+
+![Square and RC on their own scale, moved down three divisions](/wiki/shots/plotter-channels.png)
+
+3. **Scale** and **Offset** convert raw readings (for example ADC counts to volts) and **Unit** labels them.
+4. Click the eye, or a channel name under the screen, to hide a trace.
+
+![The noisy channel hidden](/wiki/shots/plotter-hide.png)
+
+5. **Filter** applies a moving average of 2 to 64 samples to the trace and its measurements.
+
+![A 16-sample average on the noisy channel](/wiki/shots/plotter-filter.png)
+
+## How to measure
+
+1. Open the **Measurements** tab for min, max, peak-to-peak, mean, RMS, frequency and period of every channel over the samples on screen.
+
+![Measurements table](/wiki/shots/plotter-measure.png)
+
+2. Press **Cursors**. Two vertical cursors, A and B, appear with a readout of dt, 1/dt and each channel's value at A, at B and the difference.
+
+![Cursors and readout](/wiki/shots/plotter-cursors.png)
+
+3. Drag a cursor on the screen, or use the sliders under *Cursors*. Here they are one sine period apart: 50 ms, 20 Hz.
+
+![Cursors one period apart](/wiki/shots/plotter-cursors-moved.png)
+
+## How to trigger
+
+1. Tick **Edge trigger**, choose **Source**, **Slope** and **Level**. The level is in the raw units your board sends, before Scale and Offset. **T** marks the trigger point and level.
+
+![Triggered on the rising edge of the square wave](/wiki/shots/plotter-trigger.png)
+
+2. **Autoset** picks a repeating channel as the source, puts the level at its middle and chooses a window holding at least three periods.
+
+![After Autoset](/wiki/shots/plotter-autoset.png)
+
+3. On a live port, **Arm** waits for the next edge. **Single** (toolbar) captures one sweep and stops re-arming. **Pre** and **Post** set how many samples are kept on each side; keep the window at least as large as their sum. On a sample or file recording the trigger searches the recording: the last edge, or the first with *single* ticked.
+
+![Trigger settings](/wiki/shots/plotter-trigger.png)
+
+## How to use FFT and XY
+
+1. Press **fft** and pick **FFT channel**. The peak is labelled. Set **Rate Hz** if you know your real sample rate.
+
+![Spectrum of the sine channel](/wiki/shots/plotter-fft.png)
+
+2. Press **xy** and pick the **X** and **Y** channels to plot one against the other.
+
+![Sine against the RC signal](/wiki/shots/plotter-xy.png)
+
+## How to export and reload
+
+1. **CSV** downloads the whole buffer (up to 50,000 samples) with a timestamp per sample. Values are raw: Scale, Offset and Filter are not applied. **PNG** saves the traces with a legend and the time per division.
+
+![Export buttons on the toolbar](/wiki/shots/plotter-sample.png)
+
+2. **Open CSV** reads an export, or any numeric CSV with or without a header. The lamp reads *FILE*; **Back to live** returns to the port. A file without a time column needs **Rate Hz** before frequencies and time/div appear.
+
+![A logged CSV reopened](/wiki/shots/plotter-csv-open.png)
+
+3. A bad cell is reported with its line and column, and nothing is loaded.
+
+![CSV error message in the status bar](/wiki/shots/plotter-csv-error.png)
+
+4. The disk button saves the setup (window, scales, channel names and colours, trigger, parser) as plotter-config.json. The folder button loads it.
+
+![Setup saved](/wiki/shots/plotter-setup-saved.png)
+
+## Panels and controls
+
+| Control | What it does |
+| :--- | :--- |
+| Status lamp | No port, Waiting for data, Run, Stopped, Armed, Trig'd, Captured, SAMPLE or FILE |
+| Screen header | Time per division, shared-axis units per division and trigger state |
+| Screen | Wheel zooms the time axis, drag pans back, double-click resets, hover reads values |
+| Horizontal | Window of 50 to 5000 samples, sample rate override |
+| Trigger | Edge trigger with level, slope, pre/post and single shot |
+| Vertical | Auto-scale the shared axis, or set Y min and max |
+| Input | Custom delimiter and column mapping (applies to new lines) |
+
+On a narrow window the panels stack and the tool scrolls.
+
+![The plotter in a narrow window](/wiki/shots/plotter-narrow.png)
+
+## Limits
+
+- This is not a real oscilloscope. It draws what the board prints, so the bandwidth is set by your firmware and the baud rate, typically hundreds to a few thousand samples per second.
+- Timestamps are taken when data reaches the browser, in bursts. Frequency, time/div and cursor times use the average rate; set **Rate Hz** for accurate figures.
+- Frequency is estimated from repeated swings across the middle of the signal. Noisy or irregular signals show -- or a misleading number.
+- The buffer keeps the newest 50,000 samples in memory. Closing the tool discards them.
+- Binary frame formats are not decoded.
+
+## Troubleshooting
+
+| Problem | Try |
+| :--- | :--- |
+| Lamp stays on *Waiting for data* | Check the baud rate, and that each sample ends with a newline. Text mixed into a number row makes the row ignored. |
+| Garbled or jumping channels | Wrong baud rate, or the number of columns changes between lines. |
+| Time or frequency looks wrong | Enter the real sample rate in **Rate Hz**. |
+| Trigger never fires | The level is in raw units; try **Autoset**. |
+| One trace looks flat | It shares an axis with a much larger one; give it its own **/div**. |
+
+## Under the hood
+
+The component is src/components/SerialPlotter.jsx; parsing, decimation, trigger, measurements and CSV live in src/utils/plotterCore.js. It only listens to the shared serial stream and never writes to the port. Live data uses the [W3C WebSerial API](https://wicg.github.io/serial/).
 `
   },
   {
     id: 'bridge',
     toolId: 'bridge',
     category: 'analysis',
-    title: 'MitM Serial Bridge — Dual-Port Pass-Through & Sniffer',
-    summary: 'Relay traffic between two concurrently connected serial boards while logging, searching and exporting the conversation between a master controller and slave device.',
-    tags: ['Serial Bridge', 'MitM', 'Sniffer', 'Dual Port', 'Pass-Through', 'Reverse Engineering'],
-    readTime: '18 min read',
+    title: 'MitM Serial Bridge — Two-Port Tap, Timeline & Injector',
+    summary: 'Sit between two serial devices: relay their traffic, read it on a timestamped two-way timeline, inject or rewrite bytes and export the capture.',
+    tags: ['Serial Bridge', 'MitM', 'Sniffer', 'Serial Tap', 'Dual Port', 'Pass-Through', 'PCAP', 'Reverse Engineering'],
+    readTime: '7 min read',
     content: `
-# MitM Serial Bridge — Dual-Port Interceptor
+# MitM Serial Bridge (Serial Tap)
 
-The **MitM Serial Bridge** enables hardware Man-in-the-Middle (MitM) inspection by relaying between two serial boards connected concurrently in your browser. It lets you place your computer between two devices communicating over serial to watch and log their conversation.
+The tool puts your computer **between two serial devices**. Everything port A receives is written to port B and the other way round, and both directions appear on one timeline. Its real-world counterparts are an inline serial line tap or sniffer, and programs such as Portmon-style serial monitors or a \`socat\` relay with logging.
 
----
+Use it on equipment you own or are allowed to test: a host board and its modem, a display and a mainboard, a controller and a sensor module.
 
-### 1. What Is This Tool & Why Do You Need It?
-
-When reverse engineering a proprietary system (such as an electric scooter motor controller talking to a dashboard, a 3D printer mainboard talking to a display, or a drone flight controller talking to a GPS), both sides are already exchanging messages.
-
-If you unplug one device to talk to it from your PC, it may refuse to boot because it misses heartbeat packets from the other side.
-The **MitM Serial Bridge** solves this by inserting your computer between them:
-\`\`\`
-[Device A: Controller] <---USB-UART A---> [Skon's USB Tool] <---USB-UART B---> [Device B: Display]
-\`\`\`
-Traffic from Device A is displayed in the browser and transparently forwarded to Device B, and vice versa.
-
-<details>
-<summary>Baud Rate Matching & Latency Tuning for Dual-Port Bridges</summary>
-
-#### Baud Rates & Forwarding
-1. **Independent Baud Rates**: Each board is connected at its own baud rate, so Port A and Port B do **not** need to match. The bridge just relays received bytes, so a 9600 baud device can be bridged to a 115200 baud one.
-2. **No Flow Control Beyond the Ports**: Bytes are written to the other port as they arrive. When forwarding from a fast port to a slow port, make sure traffic is light enough for the slow side to keep up.
-3. **Browser Latency**: Forwarding happens in the browser per received chunk, so it adds a small, non-deterministic delay (typically a few milliseconds). Very timing-sensitive protocols may not tolerate it.
-
-</details>
+![The tap with nothing connected: two port panels, the wire between them and an empty timeline.](/wiki/shots/bridge-start.png)
 
 ---
 
-### 2. Hardware Wiring Guide
+## What you need
 
-You need **two** USB-UART adapters connected to your computer:
-1. **Adapter A**: Connect TX to Device A RX, RX to Device A TX, GND to Device A GND.
-2. **Adapter B**: Connect TX to Device B RX, RX to Device B TX, GND to Device B GND.
-3. Common ground must be shared across all devices.
+- **Two USB-serial adapters** (or boards with their own USB serial port).
+- **Desktop Chrome or Edge** (Web Serial). Browsers without it fall back to WebUSB where the adapter allows. A Bluetooth serial device already connected from the header also appears in the port lists.
+- The usual OS driver for your adapter, and permission to open it (on Linux, the \`dialout\` group or a udev rule).
+- The logic level and baud rate of the devices. A USB adapter must match the device's voltage (3.3 V, 5 V or RS-232 through a proper converter).
 
----
+## Wiring
 
-### 3. Complete UI Control Mapping
+Cut or unplug the link between the two devices, then:
 
-| UI Element | Type | Purpose & Behavior |
-| :--- | :--- | :--- |
-| **PORT A / PORT B** | Dropdowns | Pick which connected board is on each side (shown as name and baud). Locked while the bridge is active. |
-| **+ Add serial port** | Button | Adds and connects another board via the browser serial picker. |
-| **START MitM BRIDGE / BRIDGE ACTIVE (SNIFFING)** | Button | Starts or stops forwarding bytes between the two boards. Needs two distinct boards. |
-| **Feed viewport** | Viewport | Log of each chunk: time, direction (cyan for A to B, amber for B to A), delta in ms, text and hex. |
-| **Search dialogue text or hex...** | Input | Filters the feed. |
-| **Export JSON** | Button | Downloads the feed as \`serial_bridge_capture_<timestamp>.json\`. |
-| **Clear Feed** | Icon button | Empties the log. |
+1. **Adapter A** to device 1: adapter TX to device RX, adapter RX to device TX, GND to GND.
+2. **Adapter B** to device 2 in the same way.
+3. Keep the grounds common. Do not connect the two devices' TX/RX directly to each other any more: the tool now carries the traffic.
 
 ---
 
-### 4. Step-by-Step Engineering Walkthroughs
+## Try it without hardware
 
-#### Walkthrough A: Intercepting Scooter Dashboard Communications
-1. Unplug the 4-wire waterproof connector between the scooter handlebar dashboard and motor controller.
-2. Connect Adapter A to the dashboard harness and Adapter B to the controller harness.
-3. Connect both adapters as boards in Skon's USB Tool (each at **115,200 baud** in this example).
-4. Open the bridge, choose the two boards in **PORT A** and **PORT B**, and click **START MitM BRIDGE**. The scooter powers on normally; the button reads **BRIDGE ACTIVE (SNIFFING)**.
-5. In the feed, observe periodic 100ms packets flowing back and forth (with the \`+ms\` delta since the previous chunk).
-6. Pull the brake lever: observe which byte flips value in the \`A -> B\` stream. Use the search box to filter by text or hex.
-7. Click **Export JSON** to save the capture for offline analysis. (The bridge only observes and relays; it cannot modify or inject bytes.)
+1. Press **Sample device** (or **Load sample exchange** in the empty timeline). A made-up AT-command conversation between a host MCU and a modem plays into the timeline. The status lamp reads **SAMPLE**, a simulated-data banner stays visible, and nothing is sent anywhere.
 
----
+![The sample exchange: sky rows go A to B, amber rows B to A.](/wiki/shots/bridge-sample.png)
 
-### Implementation & Architecture
+2. **Replay** plays it again; **Exit sample** returns to your ports.
 
-> **How it works.** The bridge relays between two boards in the app's multi-board session.
-> Use **+ Add serial port** (next to **PORT A / PORT B**) to open the browser's serial picker and
-> add another board, then pick its baud rate in the board status row (the rate is locked once the
-> board is connected) and use **Connect** on any board that shows *disconnected*. Each board keeps
-> its own baud rate. With fewer than two distinct boards, **START MitM BRIDGE** is disabled and an
-> inline hint explains what to do.
-
-- **Component:** [\`src/components/SerialBridgeDeck.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/SerialBridgeDeck.jsx) is built on the **multi-board** capability of \`SerialContext\`: two independently-connected boards (A and B) registered in the same provider.
-- **Data flow:** while active, \`subscribeRx\` receives every chunk read from either board; a chunk from board A is written to board B with \`sendRawToBoard\` and vice-versa, and each chunk is logged with its direction (\`A->B\` / \`B->A\`), the delay since the previous chunk, hex and printable text. The log keeps the last 2000 entries. The relay forwards bytes unchanged: there is no injection, filtering or rewriting.
+![Replay and Exit sample sit at the top right.](/wiki/shots/bridge-sample.png)
 
 ---
 
-### 5. Upstream Architecture & Engineering Attribution
+## How to tap a link
 
-| Technique / Device Class | Historical Precedent & Tools | Reference |
-| :--- | :--- | :--- |
-| **Hardware Serial TAPs & MitM Bridges** | Bus Pirate (Dangerous Prototypes), GreatFET (Great Scott Gadgets), and hardware serial packet sniffers. | [Dangerous Prototypes Bus Pirate](http://dangerousprototypes.com/docs/Bus_Pirate) |
-| **W3C Multi-Port WebSerial Implementation** | W3C WICG Serial API concurrent device claim specification. | [W3C WebSerial](https://wicg.github.io/serial/) |
+1. Press **Connect** on port A and choose the first adapter in the browser's prompt. Then press **+ Add serial port** and choose the second one.
+
+![Before connecting: port A offers Connect, port B waits for a second port.](/wiki/shots/bridge-start.png)
+
+2. Check each side's baud rate, data bits, parity and stop bits. These are locked while a port is connected, so set them first (disconnect from the header to change them). The two sides may differ; a warning appears on the wire between them.
+
+![Line settings sit under each port name.](/wiki/shots/bridge-start.png)
+3. Press **START MitM BRIDGE**. It is enabled once two different ports are connected. The lamp reads **TAPPING**. Each row shows the time of the first byte, the idle gap before it in milliseconds, the direction, the length and the data.
+
+![A tapped exchange on the timeline (shown here with the sample).](/wiki/shots/bridge-sample.png)
+
+4. Press **Stop bridge** to stop forwarding. The capture stays on screen.
+
+![The timeline keeps its rows after forwarding stops (sample shown).](/wiki/shots/bridge-sample.png)
+
+## How to read the traffic
+
+1. Click a row. The **Frame** tab shows its direction, timing, chunk count and an offset / hex / ASCII dump.
+
+![A selected frame with its hex dump.](/wiki/shots/bridge-frame.png)
+
+2. Switch the data view between **Both**, **ASCII** and **Hex**. Control characters show as \`\\r\`, \`\\n\` or \`\\xNN\` in ASCII.
+
+![Hex-only view.](/wiki/shots/bridge-hex.png)
+
+3. Limit the direction with **A▶B** or **A◀B**, and type in the search box to match text (\`OK\`, \`\\r\\n\`) or hex bytes (\`0D 0A\`).
+
+![Only B to A frames containing OK.](/wiki/shots/bridge-filter.png)
+
+4. Set **Frame gap**. Serial data reaches the browser in arbitrary chunks, so chunks of one direction that arrive within the gap (default 20 ms) are joined into one frame. Choose **per chunk** to see them as they arrived.
+
+![Per-chunk view: replies that were one frame are now split.](/wiki/shots/bridge-per-chunk.png)
+
+5. Open **Stats** for bytes, chunks and frames per direction, and the **turnaround** time: how long each side took to start answering the other.
+
+![Traffic totals and turnaround times.](/wiki/shots/bridge-stats.png)
+
+**Pause** freezes the view while the bridge keeps forwarding; **Resume** catches up. Exports made while paused contain what is on screen.
+
+## How to inject bytes
+
+1. Start the bridge. Injecting is disabled otherwise, so that the reply is always captured.
+2. Type into the **Inject** bar, or select a frame and press **Copy to inject field**.
+
+![A frame copied into the inject field as hex (Send stays off in sample mode).](/wiki/shots/bridge-inject.png)
+
+3. Pick the target (**to B (as A)** or **to A (as B)**), **Text** or **Hex**, and for text a line ending. Text accepts \`\\r \\n \\t \\0 \\\\ \\xNN\`. A mistake is reported with its position.
+
+![Target, format and payload in the inject bar.](/wiki/shots/bridge-inject.png)
+4. Press **Send** (or Enter). The row is marked **injected**.
+
+![An injected row carries its own badge (from a saved capture).](/wiki/shots/bridge-open-file.png)
+
+## How to delay, rewrite or drop traffic
+
+1. Open the **Rules** tab. Set a forwarding delay per direction (0 to 10000 ms). Order within a direction is kept.
+
+![Delay fields and rule form in the Rules tab.](/wiki/shots/bridge-rules.png)
+2. Add a rule: direction, **Replace** or **Drop chunk**, text or hex match, and the replacement. Each rule has a checkbox and a remove button. Nothing is altered until you add one.
+
+![One replace rule and a 250 ms delay from B to A.](/wiki/shots/bridge-rules.png)
+
+3. With the bridge running, affected rows are marked **modified** or **dropped**. The timeline shows what was received; the Frame tab also shows what was forwarded instead.
+
+![Modified and dropped badges (from a saved capture).](/wiki/shots/bridge-open-file.png)
+
+## How to save and reopen a capture
+
+1. Press **JSON**, **CSV** or **PCAP** in the toolbar. Sample exports have \`SAMPLE\` in the file name.
+
+![The export buttons at the right of the toolbar.](/wiki/shots/bridge-sample.png)
+    - **JSON**: every chunk with time, direction, hex, text and any flag.
+    - **CSV**: one row per chunk with a \`direction\` column, for a spreadsheet.
+    - **PCAP**: link type \`USER0\` (147). The first byte of each packet is the direction (\`00\` = A to B, \`01\` = B to A), followed by the received data. In Wireshark, map DLT 147 under *Preferences, Protocols, DLT_USER* to decode the payload.
+2. Press **Open** and choose a JSON capture to review it offline. **Close file** returns to the live view.
+
+![A reopened capture with modified, dropped and injected rows.](/wiki/shots/bridge-open-file.png)
+
+---
+
+## Narrow windows
+
+The port panels, the timeline and the inspector stack vertically.
+
+![The tool at 420 px wide.](/wiki/shots/bridge-narrow.png)
+
+## Controls
+
+| Control | What it does |
+| :--- | :--- |
+| **+ Add serial port** | Opens the browser's port prompt and adds another port. |
+| Port panels **A** / **B** | Port choice, line settings, Connect, link state, bytes / frames / B per second. |
+| **START MitM BRIDGE** / **Stop bridge** | Starts or stops forwarding. |
+| **Sample device** | Loads the made-up exchange. Unavailable while the bridge runs. |
+| **Pause**, follow arrow, bin | Freeze the view, keep scrolled to the newest row, clear the capture. |
+| Status lamp | NOT ARMED, CONNECTING, ARMED, TAPPING, FORWARD FAILED, PORT LOST, FILE REVIEW or SAMPLE. |
+
+## Limits
+
+- **Not a passive tap.** A browser cannot watch a port another program holds, and serial ports are exclusive. The computer must sit in the line and relay it.
+- **Adds latency.** Forwarding happens in the page, per received chunk, typically a few milliseconds and not constant. Protocols with tight turnaround deadlines may fail.
+- **Timestamps are arrival times in the browser**, not bit-level line timing. Frame gaps and turnaround figures are approximate.
+- **Data only.** DTR, RTS, CTS, DSR and break are not mirrored from one side to the other. No parity or framing error reports, and no 9-bit, mark or space parity.
+- **Rules match inside one chunk.** A pattern split across two chunks is not replaced or dropped.
+- The capture keeps the last **2000 chunks**. It is held in memory: export before closing the tool or the tab. Closing the tool stops the bridge. A background tab may be throttled by the browser.
+
+## Troubleshooting
+
+| Symptom | Check |
+| :--- | :--- |
+| **START MitM BRIDGE** is greyed out | Two different ports must both show *connected*. |
+| Garbage characters | Baud rate or framing does not match that device. |
+| Traffic in one direction only | That adapter's RX goes to the device's TX; common ground. |
+| Rows marked **failed** | The other port was not connected or the write was rejected. |
+| Lamp reads **PORT LOST** | An adapter was unplugged. Plug it in, press **Connect**, then start again. |
+| The browser lists no port | Driver, cable (charge-only cables carry no data), permissions, or another program holding the port. |
 `
   },
   {

@@ -112,52 +112,52 @@ export const TOOL_GUIDES = {
     shortcuts: 'Use Alt+1 for Flasher workspace'
   },
   terminal: {
-    title: 'Diagnostic Terminal & Console',
-    shortDesc: 'Full-duplex ANSI serial console with live hex stream, automated baud rate scanner, and frame injector.',
+    title: 'Terminal & Console',
+    shortDesc: 'Serial terminal with line, hex and timing views, macros, capture to file, baud scan and a checksummed frame sender.',
     steps: [
-      'Select your baud rate (default: 115200 bps) and click "CONNECT" in the top bar.',
-      'Incoming device logs appear in real-time with microsecond timestamps.',
-      'Type commands in the bottom input bar and select line ending (CRLF, LF, CR, None, or Hex).',
-      'Click "Hex Stream" to inspect raw incoming and outgoing bytes side-by-side.',
-      'If output displays garbage characters, click "Baud Hunter" to automatically find the correct baud rate.'
+      'Set baud and framing in the settings strip, then press "Connect port". With no hardware, press "Replay sample log".',
+      'Read the log as STREAM, LINES, HEX or a timing table; filter RX/TX and search with plain text or a regex.',
+      'Type in the send bar and press Enter. "TX end" picks CRLF, LF, CR, none or hex bytes.',
+      'Press "Capture to file" to write every received byte to disk.',
+      'Garbled text? Open "Baud Hunter", run a scan and press "Apply" on the readable rate.'
     ],
     tips: [
-      'Click "Protocol Injector" to calculate and send Modbus CRC, CCITT, and XOR frames.',
-      'Use Ctrl+L to clear terminal log history.',
-      'Click the download button in the console toolbar to export logs as a .txt file.'
+      'Press "TOOLS" for macros, highlight rules, paced file sending and local echo.',
+      'Switch to "Interactive" for shells and REPLs: keys go straight to the device.',
+      'Ctrl+L clears the log while the console has focus.'
     ],
     shortcuts: 'Use Alt+2 for Terminal workspace'
   },
   hardware: {
     title: 'Hardware & Bootloader Strapping Controls',
-    shortDesc: 'Drive DTR/RTS strapping pins, configure pulse hold timings, assert line breaks, and halt U-Boot autoboot.',
+    shortDesc: 'DTR/RTS front panel: line switches and lamps, reset and bootloader push buttons with a timing diagram, and an autoboot prompt catcher.',
     steps: [
-      'Connect your microcontroller via USB-UART.',
-      'Adjust "Reset Hold Duration" (50–500ms) and "Boot Pin Hold Duration" (20–250ms).',
-      'Click "TRIGGER ESP32 BOOTLOADER" to put the chip into ROM download mode without touching hardware buttons.',
-      'Use manual DTR and RTS toggles to assert continuous logic levels.',
-      'Use the U-Boot Spammer to broadcast 25ms keystroke bursts to halt bootloader countdowns.'
+      'Plug in a USB-UART adapter and press "Connect port". Profiles and timing diagrams can be explored without one.',
+      'Pick a platform key (ESP32, ESP8266, ESP32-S/C, Arduino, STM32, RP2040), check the diagram, then press "Enter bootloader" or "Reset board".',
+      'Flip the DTR and RTS rockers, send a UART break, and watch the CTS, DSR, DCD and RI lamps.',
+      'Open "Prompt catcher", press "Start catcher", then power-cycle the target to halt U-Boot autoboot.',
+      'Build your own pulse train in "Sequence editor"; "Line log" keeps a timed record.'
     ],
     tips: [
-      'The U-Boot Spammer automatically detects prompts ("=>", "u-boot>", "#") and stops spamming.',
-      'Use the 1-click "Bypass Root Password" button to inject single-user init=/bin/sh arguments.',
-      'Input signals (CTS, DSR, DCD, RI) are polled live from the USB-UART bridge every 250ms.'
+      'The catcher stops by itself at a prompt such as "=>" or "u-boot>", or after the "Give up after" time.',
+      'Asserted lines usually pull the pin LOW. Use "Invert DTR/RTS polarity" if your circuit is the other way round.',
+      'Bluetooth serial links have no DTR, RTS or break lines.'
     ],
     shortcuts: 'Use Alt+3 for Hardware workspace'
   },
   plotter: {
     title: 'Oscilloscope & Multi-Channel Serial Plotter',
-    shortDesc: 'Visualize numeric serial telemetry as live real-time waveforms with auto-scaling.',
+    shortDesc: 'A scope front end for numeric serial data with trigger, cursors, measurements and export.',
     steps: [
-      'Have your microcontroller print numeric values separated by commas, spaces, or key:value pairs (e.g. "24.5, 60.1" or "temp:25 hum:60").',
-      'Connect the serial port at your firmware\'s baud rate.',
-      'Watch multi-channel colored waveforms render in real-time.',
-      'Pause the graph to inspect specific data points or freeze high-frequency signals.'
+      'Print one line per sample from your board ("24.5,60.1" or "temp:25 hum:60"), or press Load sample or Open CSV to explore without hardware.',
+      'Press CONNECT in the top bar at your firmware\'s baud rate. Stop freezes the display while samples keep recording.',
+      'Name, colour and scale each channel in the Channels strip; give a channel its own /div to overlay very different signals.',
+      'Set an edge trigger or press Autoset, then use Cursors and the Measurements tab; export CSV or PNG.'
     ],
     tips: [
-      'CSV output (val1, val2, val3) is automatically separated into distinct colored channels.',
-      'Keep the Live Terminal Drawer open at the bottom to verify incoming raw numbers.',
-      'Hover over waveforms to view exact point values.'
+      'Trigger level is in the raw units your board sends.',
+      'Set Rate Hz when you know the real sample rate: timestamps are taken as data reaches the browser.',
+      'Wheel zooms, drag pans, double-click resets the view.'
     ],
     shortcuts: 'Use Alt+4 for Telemetry workspace'
   },
@@ -193,18 +193,19 @@ export const TOOL_GUIDES = {
     shortcuts: 'Protocol analysis & packet carving'
   },
   bridge: {
-    title: 'MitM Serial Bridge & Bus Sniffer',
-    shortDesc: 'Bidirectional bridge between 2 connected USB serial ports with packet logging and delta timing.',
+    title: 'MitM Serial Bridge (Serial Tap)',
+    shortDesc: 'Sit between two serial devices: forward their traffic and read it on one timestamped, colour-coded timeline.',
     steps: [
-      'Plug in two USB-UART adapters (Board A connected to target, Board B connected to controller).',
-      'Connect both ports in the tool.',
-      'Toggle the MitM Bridge to "Active".',
-      'All bytes received from Port A are forwarded to Port B, and vice versa.',
-      'Inspect the bidirectional transaction log with millisecond delta timing.'
+      'Plug in two USB-serial adapters, one wired to each device (TX to RX, RX to TX, common ground).',
+      'Press Connect on port A, then "+ Add serial port" for port B, and set both line settings to match the devices.',
+      'Press "START MitM BRIDGE". A to B traffic is sky blue, B to A amber.',
+      'Select a row for its hex dump; filter, search, pause or change the frame gap as needed.',
+      'Optionally inject bytes, or add delay, replace and drop rules in the Rules tab.',
+      'Export the capture as JSON, CSV or PCAP. "Open" reloads a JSON capture.'
     ],
     tips: [
-      'Great for sniffing serial communication between proprietary touchscreens and mainboards.',
-      'Export the conversation log to analyze command-response patterns.'
+      'No hardware? "Sample device" replays a made-up AT-command exchange.',
+      'Pause freezes the view only; the bridge keeps forwarding.'
     ],
     shortcuts: 'Man-in-the-Middle serial sniffer'
   },
@@ -225,49 +226,52 @@ export const TOOL_GUIDES = {
     shortcuts: 'u-blox GNSS hardware tuning'
   },
   micropython: {
-    title: 'MicroPython On-Chip File Manager',
-    shortDesc: 'Explore, upload, download, and manage files on your ESP32 or Raspberry Pi Pico running MicroPython.',
+    title: 'MicroPython Files',
+    shortDesc: 'Browse, edit and run the files on a MicroPython or CircuitPython board, with a REPL console.',
     steps: [
-      'Connect your MicroPython board at 115200 bps.',
-      'Click "Scan Filesystem" to list root files and directories (`main.py`, `boot.py`, lib).',
-      'Click on any script to edit it, or drag and drop files from your PC to upload.',
-      'Use the Live Terminal Drawer at the bottom as your interactive Python REPL prompt.'
+      'Connect the board with CONNECT in the header (usually 115200 baud), or press Load sample board to look around.',
+      'Press Scan files to list the flash and free space. This interrupts a running program.',
+      'Click a file to open it in a tab, edit it, and press Save (Ctrl-S).',
+      'Press Run (F5) to run the open tab; Stop sends Ctrl-C.',
+      'Use Upload, Download (a folder downloads as a zip), New folder, Rename and Delete on the tree.',
+      'Open Packages (mip) to install libraries into /lib.'
     ],
     tips: [
-      'Press Ctrl+C in the bottom drawer to interrupt a running script and drop into the REPL `>>>`.',
-      'MicroPython raw REPL protocol is used to reliably transfer files over the serial connection.'
+      'The >>> prompt under the editor is the board\'s REPL: Up/Down for history, Ctrl-D to soft reset.',
+      'Files that are not UTF-8 text open read-only as hex.'
     ],
-    shortcuts: 'Use Alt+5 for Python workspace'
+    shortcuts: 'F5 or Ctrl-Enter: Run. Ctrl-S: Save.'
   },
   improv: {
     title: 'Improv Wi-Fi Serial Provisioner',
-    shortDesc: 'Configure Wi-Fi credentials on ESP32, ESPHome, and Home Assistant devices via standard Improv protocol.',
+    shortDesc: 'Give a board your Wi-Fi network over USB serial: Improv protocol, with MicroPython and ESP-AT fallbacks.',
     steps: [
-      'Connect your ESP32 running Improv-compatible firmware.',
-      'Click "Scan for Wi-Fi Networks" to discover nearby access points.',
-      'Select your network SSID, enter your Wi-Fi password, and click "Provision".',
-      'Watch live provisioning states (Authorized -> Connecting -> Provisioned).',
-      'Upon success, the device returns its local IP address and launches your smart home service.'
+      'Plug the board in and press "Connect port". In Improv mode the device card fills in by itself.',
+      'Press "Scan networks", then click your network (or type a hidden one).',
+      'Enter the password and press "Provision".',
+      'Watch the stepper reach Done, then copy or open the device address.',
+      'No board? "Sample device" walks the whole wizard with invented data.'
     ],
     tips: [
-      'Standard protocol used by ESPHome, Tasmota, and Home Assistant smart home devices.',
-      'Ensure your 2.4GHz Wi-Fi network is available (ESP32 does not support 5GHz).'
+      'Most ESP chips join 2.4 GHz networks only.',
+      'The protocol log shows each packet and its checksum status; the password is masked.'
     ],
-    shortcuts: '1-click smart home Wi-Fi setup'
+    shortcuts: 'Enter in the password field provisions'
   },
   telemetry: {
-    title: 'Telemetry Dashboard & Gauges',
-    shortDesc: 'Speedometer dials, analog indicators, and sensor values parsed from serial key-value pairs.',
+    title: 'Telemetry Gauges',
+    shortDesc: 'Instrument cluster for numbers printed over serial: dials, bars, digits, alarm limits and log review.',
     steps: [
-      'Have your firmware output key-value telemetry (e.g. "speed:45, volt:12.4, rpm:3200").',
-      'The dashboard automatically creates and binds visual dials to detected keys.',
-      'Configure high/low warning limits and gauge color schemes.'
+      'Have your firmware print lines such as "speed=45 volts=12.4 rpm=3200", a JSON object, or comma-separated numbers.',
+      'Set the baud rate and connect in the header. Each key gets its own gauge.',
+      'Click a gauge and set its name, unit, range and warn / alarm limits under Channel mapping.',
+      'Use Open log to review a saved capture, or Load sample to explore without hardware.'
     ],
     tips: [
-      'Click any gauge to switch between digital numeric readout and analog needle.',
-      'Useful for robotics, automotive CAN-to-UART bridges, and weather stations.'
+      'Gauges show dashes until a value arrives.',
+      'Save layout keeps your channel mapping in a JSON file.'
     ],
-    shortcuts: 'Analog & digital instrument cluster'
+    shortcuts: 'Layout presets: Cluster, Dials, Bars, Digits'
   },
   wardrive: {
     title: 'GPS Wardriver & NMEA Sentence Tracker',
@@ -285,17 +289,17 @@ export const TOOL_GUIDES = {
     shortcuts: 'Geospatial GPS logging'
   },
   alerts: {
-    title: 'Crash & Watchdog Alert Monitor',
-    shortDesc: 'Detect ESP-IDF Guru Meditation panics, Watchdog resets, and CPU backtraces in real-time.',
+    title: 'Crash & Panic Alerts',
+    shortDesc: 'Serial alarm annunciator: latching tiles for panics, faults, watchdog resets and brownouts, with decoded backtraces.',
     steps: [
-      'Keep this monitor active while debugging experimental firmware.',
-      'If the target crashes, the alert deck captures register state (PC, EXCVADDR, Backtrace).',
-      'Copy the decoded backtrace into `addr2line` or `esp-stack-trace` to identify the faulty code line.',
-      'Toggle audio beeps on or off for hands-free lab notifications.'
+      'Connect the port in the header, or use "Open log" for a saved capture, or "Replay sample crash log".',
+      'A tile flashes on a match. Click the incident to read the captured lines, then open "Decoded".',
+      'Press "Load ELF" to turn backtrace addresses into function names.',
+      'Acknowledge the alarm, then "Export report" to keep it. Add your own triggers under "Signature rules".'
     ],
     tips: [
-      'Guru Meditation "LoadProhibited" or "StoreProhibited" indicates a null pointer dereference.',
-      'Watchdog reset indicates a task starved the FreeRTOS idle task without yielding.'
+      'Press "Lamp test" once so the browser is allowed to play the alarm sound.',
+      'Raise "After" if a register dump is cut off.'
     ],
     shortcuts: 'Automatic firmware crash analysis'
   },
@@ -511,22 +515,23 @@ export const TOOL_GUIDES = {
     shortcuts: 'JTAG chain scan & SVF player'
   },
   'modbus-rtu': {
-    title: 'Industrial Modbus RTU & RS-485 Field Deck',
-    shortDesc: 'Poll Coils, Inputs, and Holding Registers from PLCs, solar inverters, and energy meters over USB-RS485 adapters.',
+    title: 'Modbus RTU & RS-485 Master',
+    shortDesc: 'Poll coils, discrete inputs, holding and input registers over a USB-RS485 adapter, decode them and watch the frames.',
     steps: [
-      'Connect your USB-to-RS485 adapter (A+ and B-) to the target industrial instrument.',
-      'Set the target device Slave ID (1–247) and baud rate (standard is 9600 bps, 8-N-1).',
-      'Click "CONNECT RS-485" or start the virtual solar inverter demo.',
-      'Click "POLL ONCE" or click "START AUTO-POLL" to read holding registers 40001–40008.',
-      'View auto-scaled physical units (Voltage, Current, Active Power, Grid Frequency, Yield kWh).',
-      'Use the Write Register bar to adjust setpoints or configuration parameters.'
+      'Wire A, B and ground to the device and click "Open serial port" (or "Sample device" to explore without hardware).',
+      'Set Slave ID, baud, parity, stop bits and RTU or ASCII framing to match the device.',
+      'Pick the read function (01-04), address and quantity, then click "Connect".',
+      'Click "Start polling" or "Poll once"; choose type and byte order per row and name the registers.',
+      'Use the Traffic tab to check CRC results and exception codes.',
+      'Write with 05, 06, 15 or 16, or double-click a value; the dialog shows the exact frame before sending.',
+      'Save the register map on the Maps tab; use Bus tools to scan slave IDs or detect line settings.'
     ],
     tips: [
-      'RS-485 requires a 120Ω termination resistor between A+ and B- at both bus endpoints.',
-      'If you receive timeout errors, try swapping the A+ and B- differential wires.',
-      'All frames automatically calculate and append a 16-bit CRC checksum.'
+      'If nothing answers, swap A and B, then check slave ID, baud and parity.',
+      'Exception 02 often means the manual numbers registers from 1 or 40001 while the protocol starts at 0.',
+      'RS-485 needs a 120 ohm terminator at both ends of long runs.'
     ],
-    shortcuts: 'Modbus RTU & RS-485 field deck'
+    shortcuts: 'Modbus master and register poller'
   },
   'avr-isp': {
     title: 'AVR & Microchip UPDI / ISP Bootloader & Fuse Programmer',

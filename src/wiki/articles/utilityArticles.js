@@ -9,434 +9,669 @@ export const UTILITY_ARTICLES = [
     id: 'micropython',
     toolId: 'micropython',
     category: 'utilities',
-    title: 'MicroPython REPL & File Manager — WebFS & Raw Mode Studio',
-    summary: 'Master MicroPython Raw REPL control sequences (0x01-0x04), on-board file browsing with checksummed chunked transfers, in-browser editing, one-liner execution, stop/reset controls, mip package installs and the bundled driver installer.',
-    tags: ['MicroPython', 'CircuitPython', 'Raw REPL', 'File Manager', 'LittleFS', 'FAT', 'boot.py', 'main.py', 'mip', 'WebFS'],
-    readTime: '22 min read',
+    title: 'MicroPython Files: browser IDE for MicroPython and CircuitPython',
+    summary: 'Browse, edit, run and back up the files on a MicroPython or CircuitPython board, use its REPL and install mip packages, or explore a sample board.',
+    tags: ['MicroPython', 'CircuitPython', 'REPL', 'Raw REPL', 'File Manager', 'IDE', 'Thonny', 'mip', 'boot.py', 'main.py'],
+    readTime: '8 min read',
     content: `
-# MicroPython REPL & File Manager — WebFS & Raw Mode Studio
+# MicroPython Files
 
-The **MicroPython Workbench** provides full file system and interactive programming control over microcontrollers running MicroPython or CircuitPython (ESP32, RP2040, STM32, nRF52) without installing command-line tools like \`ampy\`, \`rshell\`, or \`mpremote\`.
+A small MicroPython IDE in the browser, in the spirit of a desktop IDE such as Thonny: the board's file tree on the left, a tabbed editor in the middle and a REPL console below. It talks to **MicroPython** or **CircuitPython** boards (ESP32, RP2040, STM32, nRF52 and others) over the raw REPL, so you do not need \`mpremote\`, \`ampy\` or \`rshell\`.
 
----
+![First open: the toolbar, the empty tree, the editor area and the console](/wiki/shots/micropython-empty.png)
 
-### 1. What Is This Tool & Why Do You Need It?
+## What you need
 
-When developing with MicroPython, developers frequently need to:
-- Inspect files on the board's internal flash storage.
-- Upload scripts (\`main.py\`, \`boot.py\`, custom libraries).
-- Edit code directly on the microcontroller's flash.
-- Check free and total flash space.
-- Drop common sensor and display drivers into \`/lib\`.
+- A board already running MicroPython or CircuitPython (this tool does not flash the firmware).
+- A desktop browser with Web Serial (Chrome or Edge), and the board's USB serial driver if your system needs one (CP210x, CH340, FTDI).
+- A connection made with **CONNECT** in the app header, usually at 115200 baud. The tool shares that port with the rest of the app.
+- No hardware? Press **Load sample board**.
 
-The **MicroPython Workbench** communicates directly over WebSerial using MicroPython's built-in **Raw REPL mode**, providing an in-browser graphical file manager, a free/total flash readout, a text editor, and a one-line code runner.
+## Try it with the sample board
 
----
+1. Press **Load sample board**. A made-up filesystem appears, the status lamp reads **SAMPLE** and a notice stays on screen.
 
-### 2. Under the Hood: The Raw REPL Protocol
+![The sample board with main.py open](/wiki/shots/micropython-sample.png)
 
-When connected over serial, MicroPython typically runs a friendly, human-interactive REPL with prompt \`>>> \`. However, friendly REPL mode echoes back every character and inserts auto-indentation, making programmatic file transfers slow and prone to corruption.
+2. Click folders to open them and files to open them in tabs. Every action that needs a board is switched off. **Exit sample** removes the sample files.
 
-For every operation (scan, read, write, delete, one-liner) the workbench enters **Raw REPL Mode**, runs one generated script, and leaves again, using standard ASCII control byte sequences:
+## Browse and open files
 
-\`\`\`text
-Host (PC)                                   Target Microcontroller
-   |                                                    |
-   | --- [0x03 (Ctrl+C)] [0x03 (Ctrl+C)] -------------> | (Interrupt running code)
-   | --- [0x01 (Ctrl+A)] -----------------------------> | (Request Raw REPL Mode)
-   | <--- "raw REPL; CTRL-B to exit\\r\\n>" ------------- | (Acknowledge Raw REPL)
-   |                                                    |
-   | --- Python Code Chunks (Max 256 bytes) ----------> | (Buffer script in RAM)
-   | --- [0x04 (Ctrl+D)] -----------------------------> | (Execute buffered code)
-   | <--- "OK" ---------------------------------------- | (Execution Started)
-   | <--- Script Stdout [0x04] Stderr [0x04] ">" ------- | (Output, then traceback if any)
-   |                                                    |
-   | --- [0x02 (Ctrl+B)] -----------------------------> | (Exit Raw REPL to Normal)
-\`\`\`
+1. Connect the board, then press **Scan files**. This interrupts whatever program is running. The tree, the free-space bar and the status bar (board name, firmware version, free RAM) fill in.
+2. Click a folder to open it and a file to read it. Folders are read when you first open them.
 
-<details>
-<summary>Deep-Dive: File Upload, Download & Directory Listing Mechanics</summary>
+![A nested folder opened and a library file in a tab](/wiki/shots/micropython-browse.png)
 
-Files cross the serial link as Base64 text in small blocks inside one Raw REPL session, so a large file never has to be compiled as a single script:
-1. **Upload / save**:
-   - The file's bytes (uploads are read as raw bytes; editor text is UTF-8 encoded) are opened on the device with \`open(path, 'wb')\`, then written in blocks of **768 bytes** (each sent as \`_f.write(ubinascii.a2b_base64('...'))\`), and the file is closed. A progress bar with a **CANCEL** button appears while it runs; cancelling closes the file, which may leave it partial (the log says so).
-2. **Download / edit**:
-   - The tool first asks the device for the file size with \`os.stat\`, then reads it block by block. Each block comes back with its length and a byte-sum checksum, and the host rejects the transfer on any length or checksum mismatch (the checksum is a simple additive one, not a CRC).
-3. **Directory Traversal**:
-   - The tool lists files and folders using \`os.ilistdir(path)\` (falling back to \`os.listdir\`):
-     - Entries are \`(name, type, inode, size)\`.
-     - \`type & 0x4000\`: Subdirectory.
-   - Free and total flash come from \`os.statvfs('/')\`.
+3. Open more files; each gets a tab. A file that is not UTF-8 text is shown as read-only hex, so it cannot be damaged by saving it as text.
 
-> Uploads and downloads are byte-exact, so binary files (images, \`.mpy\`) transfer intact. Paths are quoted as Python string literals, so names containing quotes or backslashes are safe. The in-browser editor decodes files as UTF-8, so only edit text files there.
-</details>
+![Several files open in tabs](/wiki/shots/micropython-tabs.png)
 
-<details>
-<summary>Deep-Dive: The Bundled Driver Installer (mip tab)</summary>
+## Edit and save
 
-The **PACKAGE MANAGER (mip)** tab has two parts.
+1. Type in the editor. An amber dot on the tab and **not saved to board** in the status bar mark unsaved text.
 
-- **mip install** box: type a micropython-lib package (\`umqtt.simple\`, optionally \`name@version\`), a \`github:org/repo/path[@branch]\` spec, or an \`https://.../package.json\` URL and click **mip install**. The browser (not the board) resolves the package, follows its dependencies and downloads the files, then writes them under \`/lib\` (creating folders as needed) using the same chunked transfer, with a status line showing progress. Only \`https\` URLs on \`micropython.org\` and \`raw.githubusercontent.com\` are allowed (redirects included), and destination paths containing \`..\` are rejected. The board needs no network access.
-- **OFFLINE DRIVERS (bundled)**: a small built-in catalog (SSD1306 OLED, BME280, AHT10/AHT20, MPU6050, uMQTT Simple, VL53L0X) whose source ships inside the app. **INSTALL TO /lib/** creates \`/lib\` (and \`/lib/umqtt\`) if needed and writes the file with no download. The search box filters by name, description or category.
-</details>
+![An edited file, marked unsaved](/wiki/shots/micropython-edit.png)
 
----
+2. Press **Save** or Ctrl-S. The file is written in small blocks with a progress bar. Saving does not restart the board.
+3. For a new script, select a folder, press **New file**, type a name, write the code, then **Save**.
 
-### 3. Step-by-Step Walkthrough
+![A new script that is not on the board yet](/wiki/shots/micropython-new-file.png)
 
-1. Connect your MicroPython or CircuitPython board with the app's serial connection (set the port and baud rate in the Terminal / connection controls; the workbench uses that shared port and has no baud selector of its own). If several boards are connected, pick one in the **TARGET** selector.
-2. Use the control row above the header if needed: **Stop (Ctrl-C)** interrupts a running program, **Soft reset** sends Ctrl-C, Ctrl-C, Ctrl-D, **Hard reset** (after a confirmation) runs \`machine.reset()\` and the serial connection may drop, and **New folder** prompts for a name and creates it in the current directory.
-3. Click **SCAN FILES**:
-   - The workbench interrupts any running loop, enters Raw REPL, reads \`sys.platform\` and flash usage, and lists the current directory. The platform shows as a badge in the header.
-4. **Navigate**: click a folder name or **ENTER**; use **UP** or the \`.. [Parent Directory]\` row to go back.
-5. **Edit File**: click **EDIT** on a text file. A plain text editor with a line-number gutter opens.
-6. **Download File**: click the download icon on a file row to save it to your computer (chunked and checksummed, with a progress bar and **CANCEL**).
-7. **Upload File**: click **UPLOAD** and choose a file; it is written into the current directory (there is no drag-and-drop).
-8. **NEW SCRIPT**: enter a filename and initial content, then **CREATE & FLASH**.
-9. Click **SAVE TO ON-CHIP FLASH** in the editor to write the file. It does not reboot the board; reset it yourself (or use the one-liner below) to run the new code.
-10. The trash icon deletes a file (after a confirmation). It uses \`os.remove\`, so it only removes files, not folders.
-11. **EXECUTE REPL**: type a one-liner and press Enter or **RUN**; the output appears in the session log.
+## Run, stop and reset
 
----
+1. Open a file and press **Run** (F5 or Ctrl-Enter). The text in the tab runs on the board, saved or not. Output streams into the console, followed by the traceback if it raises.
+2. While it runs, lines typed at the prompt go to the script's \`input()\`.
+3. Press **Stop** (Ctrl-C) to interrupt a looping script.
+4. **Soft reset** (Ctrl-D) restarts the interpreter and runs \`boot.py\` and \`main.py\`. **Hard reset** (power icon) calls \`machine.reset()\` after a confirmation; the serial connection may drop.
 
-### 4. Upstream Project & Engineering Attribution
+## Use the REPL
 
-| Project / Component | Author(s) / Organization | Repository & Reference | License |
-| :--- | :--- | :--- | :--- |
-| **MicroPython (Python for Microcontrollers)** | Damien P. George, Paul Sokolovsky, and MicroPython contributors | [micropython.org](https://micropython.org) / [github.com/micropython/micropython](https://github.com/micropython/micropython) | MIT |
-| **MicroPython Raw REPL Protocol Specification** | MicroPython Core Architecture | [docs.micropython.org](https://docs.micropython.org) | MIT |
-| **LittleFS / FAT Filesystem Ports** | ARM Limited (LittleFS) / ChaN (FatFs) / MicroPython | [github.com/littlefs-project/littlefs](https://github.com/littlefs-project/littlefs) | BSD-3-Clause |
+1. When nothing is running, type Python at the \`>>>\` prompt and press Enter. Up and Down recall earlier lines.
+2. With the prompt focused, Ctrl-C interrupts and Ctrl-D soft resets. **Clear** empties the console. The prompt sends one line at a time; put indented blocks in a file and Run it.
+
+## Manage files and folders
+
+1. **Upload** adds one or more files to the selected folder; **Upload folder** (folder-with-arrow icon) keeps the folder structure. You can also drag files onto a folder in the tree. Existing names ask before being overwritten.
+2. **Download** saves the selected file. With a folder (or the root) selected you get a zip of everything in it, which is a quick backup of the board.
+3. **New folder**, **Rename** (pencil) and **Delete** (bin) act on the selection. Deleting a folder deletes its contents after a confirmation.
+4. **Refresh** (circular arrows) re-reads the board.
+5. During a transfer, **Cancel** in the status bar stops after the current block. A cancelled write can leave a partial file.
+
+## Install packages
+
+1. Open the **Packages (mip)** tab.
+
+![The mip box and the bundled offline drivers](/wiki/shots/micropython-packages.png)
+
+2. Enter a micropython-lib name (\`umqtt.simple\`, optionally \`name@version\`), a \`github:org/repo/path[@branch]\` file or an \`https://.../package.json\` URL and press **mip install**. The browser downloads the files and writes them to \`/lib\`; the board needs no network.
+3. Or pick a bundled driver (nothing to download) and press **Install to /lib**. The search box filters the list.
+
+![Searching the bundled drivers](/wiki/shots/micropython-drivers.png)
+
+## In a narrow window
+
+The tree, editor and console stack; scroll to reach the editor and console.
+
+![The tool in a narrow window](/wiki/shots/micropython-narrow.png)
+
+## Controls
+
+| Control | What it does |
+| --- | --- |
+| Status lamp | NO BOARD, PORT OPEN (not read yet), BOARD READY, READING / WRITING / DELETING / INSTALLING / RUNNING, ERROR or SAMPLE |
+| Run / Stop / Soft reset / Hard reset | Run the open tab, send Ctrl-C, Ctrl-D, or \`machine.reset()\` |
+| Save / New file | Write the tab to the board / start a new tab in the selected folder |
+| New folder / Upload / Upload folder / Download | Folder and transfer actions on the selected folder or file |
+| Rename / Delete / Refresh | Act on the selection / re-read the tree |
+| Board (shown with several boards) | Picks which connected board is used |
+
+## How transfers work
+
+Each operation enters the raw REPL (Ctrl-C, Ctrl-A), runs short generated scripts and leaves again (Ctrl-B). Files move as Base64 in 768-byte blocks, so a large file never has to be compiled as one script. Reads check each block's length and a simple additive checksum (not a CRC). Writes stop on any error the board raises. Paths are quoted as Python string literals.
+
+## Limits
+
+- One operation at a time, over one serial port; speed depends on the baud rate and board.
+- The editor has Python and JSON highlighting but no completion, search panel or debugger.
+- The console is a line-based prompt, not a full terminal: no tab completion or cursor keys on the board side.
+- mip downloads only from \`micropython.org\` and \`raw.githubusercontent.com\` over https.
+- No WebREPL, no \`mpremote mount\`, and no \`.mpy\` compiling in the browser.
+- CircuitPython makes its filesystem read-only to code while the CIRCUITPY drive is mounted over USB, so saving fails with an OSError there.
+
+## Troubleshooting
+
+| Symptom | What to try |
+| --- | --- |
+| "did not enter the raw REPL" | Check that the board runs MicroPython or CircuitPython and the baud rate is right. Press Stop, then Scan files again. A reset may help. |
+| Scan stops your program | Expected: the raw REPL interrupts it. Soft reset to start \`main.py\` again. |
+| OSError 30 when saving | Read-only filesystem (see CircuitPython above). |
+| OSError 28 | The flash is full; delete files. |
+| MemoryError while running | The script is too big to compile in RAM; split it into modules. |
+| mip install fails with 404 | Check the package name or URL. |
+| Board disconnected mid-job | Reconnect and Scan files. Open tabs keep their text and are marked unsaved. |
+
+## Attribution
+
+The raw REPL protocol and \`mip\` package index come from [MicroPython](https://github.com/micropython/micropython) (MIT).
 `
   },
   {
     id: 'improv',
     toolId: 'improv',
     category: 'utilities',
-    title: 'Improv Wi-Fi — Standardized Serial IoT Wi-Fi Provisioner',
-    summary: 'Provision Wi-Fi credentials over serial using the Improv protocol (ESPHome, ESP Web Tools firmware) or the MicroPython / ESP-AT fallbacks, without mobile apps or captive portals.',
-    tags: ['Improv Wi-Fi', 'Home Assistant', 'ESPHome', 'IoT', 'Provisioning', 'Wi-Fi Credentials', 'ESP-AT', 'MicroPython'],
-    readTime: '16 min read',
+    title: 'Improv Wi-Fi: give a board your Wi-Fi over serial',
+    summary: 'A step-by-step wizard that provisions Wi-Fi over USB serial with the Improv protocol (or MicroPython / ESP-AT), with device identity, network scan, result URL and a packet log.',
+    tags: ['Improv Wi-Fi', 'Provisioning', 'ESPHome', 'WLED', 'ESP-AT', 'MicroPython', 'Wi-Fi', 'Serial'],
+    readTime: '6 min read',
     content: `
-# Improv Wi-Fi — Serial Provisioner
+# Wi-Fi Setup (Improv serial provisioner)
 
-The **Improv Wi-Fi Workbench** implements the open **Improv Wi-Fi Serial Protocol** developed by the open-source smart home community (Home Assistant, ESPHome, and Nabu Casa). It allows you to provision Wi-Fi credentials (SSID and passphrase) to IoT devices over a standard serial cable without requiring temporary Wi-Fi access points, captive portals, or dedicated mobile applications.
+A board that has just been flashed does not know your Wi-Fi network. This tool hands it the network name and password over the USB serial cable, the way the device setup dialog of a web firmware installer does: detect the board, scan, pick a network, send the password, and get the device's address back.
 
----
+It speaks the open [Improv Wi-Fi serial protocol](https://www.improv-wifi.com/serial/) (used by ESPHome, WLED and many ESP Web Tools builds), with two plain-text fallbacks for boards at a MicroPython prompt or running Espressif's ESP-AT firmware.
 
-### 1. What Is Improv Wi-Fi & Why Do You Need It?
+![The wizard with no port connected](/wiki/shots/improv-start.png)
 
-Traditionally, setting up a new smart home device required:
-1. Powering the device and waiting for it to broadcast a temporary Wi-Fi network (e.g. \`ESPHome-123456\`).
-2. Disconnecting your computer/phone from your home Wi-Fi and connecting to the device's network.
-3. Navigating an unreliable captive portal web page.
-4. Reconnecting your computer to your home network.
+## What you need
 
-**Improv Wi-Fi** replaces this entire friction-filled process. When you plug a device into USB, Skon's USB Tool asks it for its state and identity over the serial port, can ask it to scan for local Wi-Fi networks, and sends the credentials over serial.
+- A browser with Web Serial (Chrome, Edge or Opera on a computer). On Android the app's WebUSB serial fallback is used.
+- The board on a data-capable USB cable, with the driver for its USB-serial chip if your system needs one (CP210x, CH340, FTDI).
+- Firmware that can do one of: Improv serial, a MicroPython REPL, or ESP-AT.
+- The network's name and password. Most ESP chips join 2.4 GHz networks only.
 
----
+No board? Press **Sample device**. An invented board and invented networks walk the whole wizard, a yellow banner stays up, the lamp reads SAMPLE and nothing is sent.
 
-### 2. Under the Hood: The Improv Serial Frame Format
+## How to: set up a board that speaks Improv
 
-Improv packets are framed with a human-readable header followed by binary payload bytes:
+The screenshots use the sample device; with a real board the buttons read **Detect device**, **Scan networks** and **Provision**.
 
-\`\`\`text
-+--------------+---------+-----------+--------+---------------+--------------------+
-| Magic String | Version | Packet    | Data   | Data Payload  | 8-Bit Checksum     |
-| "IMPROV"     | 0x01    | Type Byte | Length | (N bytes)     | (Modulo 256 sum)   |
-| (6 bytes)    | (1 B)   | (1 byte)  | (1 B)  |               | (1 byte)           |
-+--------------+---------+-----------+--------+---------------+--------------------+
+1. Leave **Firmware speaks** on **Improv**, plug the board in and press **Connect port** (or CONNECT in the app header) and choose its port. The tool asks for the board's state and identity at once.
 
-Packet types: 0x01 Current State, 0x02 Error State, 0x03 RPC Command, 0x04 RPC Result.
-RPC commands: 0x01 Wi-Fi Settings (SSID + password), 0x02 Get Current State, 0x03 Get Device Info, 0x04 Scan Networks.
-RPC data is: command byte, length of the rest, then length-prefixed strings.
-\`\`\`
+![Mode selector and Connect port](/wiki/shots/improv-start.png)
 
-#### Checksum Calculation:
-The checksum byte is calculated by summing every byte from the start of \`IMPROV\` through the end of the data payload and taking the modulo 256 (there is no trailing \`\r\n\`):
-\`\`\`javascript
-let sum = 0;
-for (let i = 0; i < packetBytes.length; i++) {
-  sum = (sum + packetBytes[i]) & 0xFF;
-}
-\`\`\`
+2. Check the **Device** card: name, firmware, version and chip. If nothing answers, press the board's reset button and then **Detect again**.
 
-<details>
-<summary>Deep-Dive: Improv State Machine & Error Code Enums</summary>
+![Device identified, step 2 current](/wiki/shots/improv-detect.png)
 
-#### The Improv State Enums:
-| State Code | State Name | Meaning |
-| :---: | :--- | :--- |
-| **\`0x00\`** | **Unknown / Initializing** | The workbench has not received a state from the device yet. |
-| **\`0x01\`** | **Awaiting Authorization** | Target device requires a physical button press before accepting credentials. |
-| **\`0x02\`** | **Authorized** | Device is authorized and ready to accept Wi-Fi credentials. |
-| **\`0x03\`** | **Provisioning** | Device received SSID and password and is actively authenticating with AP. |
-| **\`0x04\`** | **Provisioned** | Device successfully obtained an IP address via DHCP! |
+3. Press **Scan networks**. The table lists what the board can see, strongest first, with signal bars, dBm and whether the network is locked.
 
-#### Master Error Codes:
-- **\`0x00\` (No Error)**: Operation succeeded.
-- **\`0x01\` (Invalid RPC Packet)**: Frame header missing or checksum mismatch.
-- **\`0x02\` (Unknown Command)**: Unsupported packet type.
-- **\`0x03\` (Unable to Connect)**: Incorrect Wi-Fi password or out-of-range SSID.
-- **\`0x04\` (Not Authorized)**: Provisioning attempted without required physical authorization. The workbench has no dedicated text for this code and shows it as a generic error code.
-- **\`0xFF\` (Unknown Error)**.
+![Scan results](/wiki/shots/improv-scan.png)
 
-</details>
+4. Click a network, or type the name of a hidden one. Type the password; the eye button shows it.
 
----
+![Network chosen and password typed](/wiki/shots/improv-credentials.png)
 
-### 3. Step-by-Step Usage Guide
+5. Press **Provision**. The stepper follows the states the board reports. When it has joined, the green card shows the address it returned, with **Copy** and, at the top, **Open device page**.
 
-1. Plug your ESP32, ESP8266, Pico or other IoT device into your computer via USB and connect to its serial port with the app's shared connection (the workbench has no baud selector of its own).
-2. Choose the **Mode**:
-   - **IMPROV RPC (Standard)**: for firmware that implements the Improv serial protocol (for example ESPHome or ESP Web Tools firmware). On connect the workbench sends *Get Current State* and *Get Device Info*; the device line shows the returned firmware name, version, chip and device name.
-   - **MICROPYTHON REPL**: types a \`network.WLAN\` scan or connect one-liner into the normal REPL.
-   - **ESP-AT CMD**: sends \`AT+CWLAP\` to scan and \`AT+CWMODE=1\` + \`AT+CWJAP\` to connect.
-3. Click **SCAN APs** (optional). The device's networks are listed with signal in dBm and a lock icon for secured networks; click one to fill the SSID. If the device never answers, the scan gives up after 15 seconds.
-4. Type the **Network SSID** and **Wi-Fi Password** (the lock icon toggles password visibility).
-5. Click **CONNECT BOARD TO WI-FI**:
-   - In Improv mode the workbench sends the Wi-Fi Settings RPC. The status banner follows the state the device reports (provisioning, then provisioned) and shows the URL the device returns, if any, as an **OPEN** button.
-   - In the MicroPython and ESP-AT modes the workbench watches the text output for an IP address (for example from \`ifconfig\` or \`CIFSR\`) or a failure message.
+![Provisioned, with the device address](/wiki/shots/improv-done.png)
 
-> The MicroPython and AT modes send plain text to whatever is on the port; they are best-effort fallbacks, not a standard protocol.
+A board that was already set up reports its address as soon as it is detected. Press **Change network** to set it up again.
 
----
+## How to: rename the device and check its network
 
-### 4. Upstream Project & Engineering Attribution
+1. On the Device card press **Read names and network**. Newer firmware answers with its device name, hostname and network state; older firmware answers "unknown command" and the card says it does not offer them.
 
-| Standard / Component | Author(s) / Organization | Repository & Reference | License |
+![The Read names and network result on the Device card](/wiki/shots/improv-detect.png)
+
+2. Edit **Name** or **Hostname** and press **Set**. Firmware may only allow this while it reports the Ready state.
+
+![Device card with name, hostname and network state](/wiki/shots/improv-detect.png)
+
+## How to: use the MicroPython or ESP-AT fallback
+
+1. Choose **MicroPython** or **ESP-AT** under **Firmware speaks**, then connect the port. No identity is exchanged in these modes.
+
+![MicroPython mode selected](/wiki/shots/improv-mode.png)
+
+2. Press **Scan networks**, pick a network and enter the password, then press **Provision**.
+
+![Scan table and credential fields](/wiki/shots/improv-credentials.png)
+
+3. The device address shown when done is the IP the board printed.
+
+![Result card](/wiki/shots/improv-done.png)
+
+MicroPython mode interrupts the running program (Ctrl-C), uses the raw REPL so the script is not echoed, and waits about 15 seconds for the join. ESP-AT mode switches command echo off (ATE0) before sending AT+CWJAP, asks for the address with AT+CIFSR, and switches echo back on.
+
+## How to: debug firmware with the protocol log
+
+1. Scroll to **Protocol log**. Every packet is listed with time, direction, type, decoded contents, checksum status and raw bytes.
+
+![Protocol log](/wiki/shots/improv-log.png)
+
+2. A frame with a wrong checksum is marked **BAD** and otherwise ignored. **Bytes** hides the hex column, **Save** downloads the log as text, **Clear** empties it.
+
+![Log toolbar](/wiki/shots/improv-log.png)
+
+## Controls
+
+| Control | What it does |
+| :--- | :--- |
+| Status lamp | NO PORT, PORT OPEN, DETECTING, DEVICE READY, SCANNING, PROVISIONING, PROVISIONED, PRESS DEVICE BUTTON, FAILED or SAMPLE |
+| Stepper | Detect, Scan networks, Enter credentials, Provision, Done |
+| Highlighted button | The one next action for the current step |
+| Detect again, Rescan | Repeat those steps |
+| Sample device | Offered while no port is connected |
+
+## Protocol reference
+
+A packet is the text IMPROV, version 0x01, a type byte, a length byte, the data, and a checksum (sum of all earlier bytes, modulo 256).
+
+| Type | Meaning |
+| :--- | :--- |
+| 0x01 | Current state: 0x00 stopped, 0x02 ready, 0x03 provisioning, 0x04 provisioned (0x01, authorization required, is also shown) |
+| 0x02 | Error: 0x01 invalid packet, 0x02 unknown command, 0x03 unable to connect, 0x05 bad hostname, 0xFF unknown |
+| 0x03 | RPC command: 0x01 Wi-Fi settings, 0x02 request state, 0x03 device info, 0x04 scan, 0x05 hostname, 0x06 device name, 0x07 network state |
+| 0x04 | RPC result: length-prefixed strings |
+
+## Passwords and limits
+
+- The password is not saved, is cleared from the field once the board joins, and shows as dots in the protocol log, along with its length and the checksum. The tool sends it straight to the port, so the app's terminal and hex views do not record it.
+- The tool cannot control what the firmware does with it. A board that prints or echoes the password will show it in the Terminal.
+- WPA-Enterprise and static IP settings are not part of Improv. A browser cannot find the device by mDNS; use the address the board returns or your router's client list.
+- The MicroPython and ESP-AT modes are best-effort text commands, not a standard.
+
+## Troubleshooting
+
+| Symptom | Try |
+| :--- | :--- |
+| No Improv reply | Reset the board, press Detect again. Check the baud rate (usually 115200) and that the firmware includes Improv serial |
+| Authorization required | Press the button on the device |
+| Unable to connect | Check the password, use a 2.4 GHz network, move closer to the access point |
+| Scan shows nothing | Rescan, or type the network name |
+| Port cannot be opened | Close other programs (or other tools here) holding the port |
+
+## Attribution
+
+| Standard | Authors | Reference | License |
 | :--- | :--- | :--- | :--- |
-| **Improv Wi-Fi Open Standard** | Paulus Schoutsen (Home Assistant), Otto Winter (ESPHome), and Nabu Casa Inc. | [improv-wifi.com](https://www.improv-wifi.com) / [github.com/improv-wifi](https://github.com/improv-wifi) | Apache-2.0 |
-| **ESPHome Firmware Integration** | ESPHome Core Development Team | [esphome.io](https://esphome.io) | Dual-licensed GPL / MIT |
-| **Tasmota Open-Source Firmware** | Theo Arends and Tasmota Community | [tasmota.github.io](https://tasmota.github.io) | GPL-3.0 |
+| Improv Wi-Fi | ESPHome and Home Assistant projects, Nabu Casa | [improv-wifi.com](https://www.improv-wifi.com) | Apache-2.0 |
 `
   },
   {
     id: 'telemetry',
     toolId: 'telemetry',
     category: 'utilities',
-    title: 'Telemetry Gauges — Analog Speedometer & Metric Dials',
-    summary: 'Parse JSON, key=value and CSV lines from the serial stream into named channels shown on an artificial horizon, a circular speedometer and live min/max metric cards.',
-    tags: ['Telemetry', 'Gauges', 'Speedometer', 'Artificial Horizon', 'Sensors', 'Metrics', 'JSON', 'CSV'],
-    readTime: '15 min read',
+    title: 'Telemetry Gauges: Serial Instrument Cluster',
+    summary: 'Dials, bars and digit tiles for JSON, key=value and CSV lines from the serial port, with warn and alarm limits, peak hold, an alarm log and log-file review.',
+    tags: ['Telemetry', 'Gauges', 'Dials', 'Redline', 'Artificial Horizon', 'Sensors', 'JSON', 'CSV'],
+    readTime: '6 min read',
     content: `
-# Telemetry Gauges — Analog Dials & Digital Meters
+# Telemetry Gauges (DASH-6)
 
-The **Telemetry Gauges Workbench** (window title *Telemetry & Attitude Dashboard*) turns text lines arriving on the serial port (temperature probes, engine RPM sensors, IMUs, multimeters) into named numeric channels and shows them on three panels: an attitude horizon, a circular speedometer, and a grid of live metric cards.
+Telemetry Gauges is an instrument cluster for any numbers your firmware prints over serial: round dials with needles, redline zones and peak-hold markers, bar and digit tiles, an artificial horizon, an alarm log and a channel mapping editor. It stands in for desktop serial dashboard programs and for a wired gauge cluster on a test bench.
 
----
-
-### 1. Under the Hood: Line Parsing & Needle Math
-
-Every new line from the serial stream is tried against three parsers in order; the first one that matches wins. There is no custom regular expression field and no format selector. Lines starting with boot-ROM noise (\`rst:\`, \`boot:\`, \`=>\`, \`Hit any key\`, \`[SYS]\`, \`[WiFi]\`, \`starting\`) are ignored.
-
-<details>
-<summary>Deep-Dive: Supported Line Formats</summary>
-
-| Order | Format | Example Serial Line | Result |
-| :---: | :--- | :--- | :--- |
-| 1 | **JSON object** (line starts with \`{\` and ends with \`}\`) | \`{"rpm": 4820, "temp": 24.5}\` | One channel per numeric value; nested objects become dotted names (\`imu.pitch\`), and numeric strings count. |
-| 2 | **Key-Value** (\`key=number\` or \`key:number\`) | \`temp=24.5 rpm=3200\` or \`Temp: 24.5 C, Humidity: 62 %\` | One channel per pair (only when the pairs cover at least 40 % of the line, so prose is not mistaken for data). Scientific notation and \`0x\` hex are accepted. |
-| 3 | **Numeric row** (optional \`$TAG,\` prefix; every token must be a number; separated by comma, semicolon, space or tab) | \`$DATA,12.5,-4.2,24.5\` or \`12.5 -4.2 24.5\` | Unnamed columns become channels \`ch_1\`, \`ch_2\`, \`ch_3\`... |
-
-Channel names are the key lower-cased with everything except letters, digits and underscores removed, so \`Temp\` becomes \`temp\`. Send channels named \`pitch\` and \`roll\` to move the horizon. **The dashboard starts empty**: no channels, sample values or gauges exist until the first matching line arrives; a new key then creates its own channel automatically. Each channel has editable **name**, **unit**, **gauge min** and **gauge max** fields on its card.
-</details>
-
-<details>
-<summary>Deep-Dive: Needle Deflection Calculation</summary>
-
-The speedometer is an SVG arc plus a rotating needle (not a canvas). The needle sweeps 270 degrees from -135 to +135:
-
-\`\`\`text
-Normalized (t) = (Current_Value - Observed_Min) / (Observed_Max - Observed_Min)
-(Clamped between 0.0 and 1.0; if min equals max the scale falls back to 0 to 100)
-Needle angle (degrees) = -135 + t * 270
-\`\`\`
-
-By default the scale is **auto-ranging**: the minimum and maximum are the lowest and highest values seen so far for that channel. If you type a **gauge min** and/or **gauge max** on a channel's card, those override the observed range. The needle movement is smoothed with a short CSS transition; there is no exponential filter.
-</details>
+The gauges show only values parsed from a line of text. Until a value arrives a gauge shows dashes and has no needle.
 
 ---
 
-### 2. The Panels
+## What you need
 
-- **Attitude Horizon**: an artificial horizon driven by the \`pitch\` and \`roll\` channels, with the current pitch/roll in degrees in its header.
-- **Circular Speedometer**: pick any channel from the dropdown (or click a metric card) to show it on the dial, with its value, unit, and observed MIN / MAX underneath. Before any data arrives it shows \`NO DATA\` / \`waiting for data\`.
-- **Live Telemetry Feeds**: one card per channel with the latest value, a sparkline of recent samples, the lowest and highest values seen (arrows down and up), and the name / unit / gauge min / gauge max fields. Click a card to put it on the speedometer.
-- **History length** (\`20 / 100 / 500 samples\`): how many points each sparkline keeps.
-- **CSV**: downloads every sample received (up to the tool's rolling log limit) as \`telemetry-<time>.csv\`, one row per line with an ISO timestamp column and one column per channel, using your names and units in the header. Disabled until data has arrived.
-- **RESET STATS**: collapses every channel's min and max to its current value, so the auto-range starts over.
+- A device that prints text lines over a serial port (USB-UART adapter or native USB serial).
+- Chrome or Edge on a desktop for Web Serial. Without hardware you can use the sample stream or open a saved log in any modern browser.
+- The baud rate of your firmware, set in the app header before you press **CONNECT**.
 
-There are no warning or danger zones or peak-hold markers.
+### Line formats
+
+| Format | Example line | Channels |
+| --- | --- | --- |
+| Key and value (\`=\` or \`:\`) | \`temp=24.5 rpm=3200\` | \`temp\`, \`rpm\` |
+| JSON object | \`{"rpm": 4820, "imu": {"pitch": 3}}\` | \`rpm\`, \`imupitch\` |
+| Numbers only (comma, semicolon, space or tab), with an optional \`$TAG,\` prefix | \`$DATA,12.5,-4.2,24.5\` | \`ch_1\`, \`ch_2\`, \`ch_3\` |
+
+Keys are lower-cased and everything except letters, digits and underscores is removed. Scientific notation and \`0x\` hex are accepted. Key and value pairs must make up at least 40 % of the line, so ordinary log sentences are not read as data. Boot noise (lines starting \`rst:\`, \`boot:\`, \`[SYS]\`, \`[WiFi]\` and similar) is ignored.
 
 ---
 
-### 3. Upstream Standards & Engineering Attribution
+## How to read a device live
 
-| Standard / Component | Authoring Entity | Purpose & Reference |
-| :--- | :--- | :--- |
-| **W3C WebSerial Telemetry Standard** | W3C Web Incubator Community Group (WICG) | Standardized browser streaming endpoint for real-time binary telemetry. [W3C Spec](https://wicg.github.io/serial/) |
-| **HTML5 Canvas Polar Trigonometry Engine** | W3C / WHATWG | High-performance immediate-mode vector needle deflection and arc render pipeline. |
+1. Open the tool. The dials show dashes and the lamp reads **NO PORT**.
+
+![The empty cluster before any data](/wiki/shots/telemetry-start.png)
+
+2. Optionally map a key before it arrives: type it in **new key** under Channel mapping and press **Map key**. A dial for it appears, still showing dashes.
+
+![A mapped dial waiting for its first value](/wiki/shots/telemetry-map-key.png)
+
+3. Set the baud rate in the header, press **CONNECT** and pick the port. The lamp reads **WAITING** until the first line with numbers, then **LIVE**. Each new key makes its own gauge: the first four are dials, the next four bars, the rest digit tiles.
+
+If nothing arrives for three seconds the lamp reads **STALE** and the gauges dim; they keep the last values. If the port closes the lamp reads **PORT CLOSED**. While connected, **Hold** freezes the gauges and the channel table (recording continues) and **Resume** catches up. **Clear** empties the cluster.
+
+## How to try it without hardware
+
+1. Press **Load sample**. An invented, fixed stream of engine and attitude lines is parsed like serial data. The lamp reads **SAMPLE** and a banner stays on screen.
+
+![The cluster filled from the sample stream](/wiki/shots/telemetry-sample.png)
+
+2. Switch the layout preset to **Bars**, **Dials** or **Digits** to draw every channel the same way. **Cluster** returns to each channel's own gauge type.
+
+![The sample channels drawn as bars](/wiki/shots/telemetry-bars.png)
+
+3. Press **Exit sample** to return to the serial port. Serial input is ignored while the sample is loaded.
+
+## How to map channels and set limits
+
+1. Click a gauge or a table row. **Channel mapping** shows that key.
+2. Choose **Dial**, **Bar**, **Digits** or **Hidden**, then type a name, unit, gauge minimum and maximum. Empty minimum and maximum mean automatic: a rounded range around the values seen. With no gauge type chosen it is automatic too; press the chosen type again to go back to that.
+3. Fill **Warn above / below** and **Alarm above / below**. They draw amber and red zones, and a value on a limit counts as over it. Leave a box empty to switch that limit off.
+
+![The channel table and the mapping editor](/wiki/shots/telemetry-mapping.png)
+
+4. Open **Alarm log** to see each time a channel entered warning or alarm, or cleared. Live entries show the clock time; sample and file entries show the line number. Turn on **Alarm tone** to hear a chirp when a live channel enters alarm.
+
+![Threshold crossings from the sample stream](/wiki/shots/telemetry-alarms.png)
+
+5. Open **Serial lines** to check what was received and how many values each line gave. A line marked **ignored** did not match a format.
+
+![Received lines with the number of values parsed from each](/wiki/shots/telemetry-lines.png)
+
+## How to review a saved log
+
+1. Press **Open log** and pick a text file (up to 5 MB) with the same line formats. The lamp reads **LOG FILE** and serial input is ignored.
+
+![A greenhouse sensor log opened from a file](/wiki/shots/telemetry-log-open.png)
+
+2. Press **Load layout** to apply names, ranges and limits saved earlier with **Save layout**.
+
+![The same log with its saved layout applied](/wiki/shots/telemetry-log-layout.png)
+
+3. Scroll down for minimum, peak, average and a history line per channel. **CSV** exports the samples, numbered by line because a log carries no reliable time.
+
+![Per-channel statistics for the log](/wiki/shots/telemetry-log-channels.png)
+
+4. Press **Close log** to go back to the serial port.
+
+---
+
+## Controls
+
+| Control | What it does |
+| --- | --- |
+| Layout preset | Cluster, Dials, Bars or Digits |
+| History (20 / 100 / 500) | Samples kept per channel for the sparkline and the average |
+| Reset peaks | Sets minimum, peak and history to the current value |
+| Alarm tone | Chirp on a new live alarm (off by default) |
+| CSV | Downloads the sample log (last 5000 lines with values) |
+| Save layout / Load layout | Channel mapping, preset and history length as a JSON file |
+
+The mapping, preset and history length are also remembered in this browser. Changes made while the sample is loaded are not.
+
+The white triangle on a dial, and the white tick on a bar, mark the highest value since the last reset. Channels named \`pitch\` and \`roll\` (degrees) drive the artificial horizon in the Cluster preset.
+
+![The tool in a narrow window](/wiki/shots/telemetry-narrow.png)
+
+## Limits
+
+- Text lines only. Binary protocols such as MAVLink are not decoded.
+- Only the board selected in the header is read. Selecting another board clears the live readings.
+- Values are read only while this tool is open; earlier serial output is not replayed.
+- **Avg** and the sparkline cover the history length, not the whole session. Peak and minimum cover everything since the last reset.
+- Alarm limits are checked in the browser. Do not rely on them for safety.
+
+## Troubleshooting
+
+- **Lamp stays on WAITING:** check the baud rate, and that each line ends with a newline.
+- **Lines marked ignored:** use one of the three formats above; extra words around a single value can push it under the 40 % rule.
+- **Channels named ch_1, ch_2:** your lines carry no names. Give them names in Channel mapping.
+- **Garbled lines:** the baud rate does not match the firmware.
+- **No tone:** browsers allow sound only after you click something; toggle Alarm tone off and on.
 `
   },
   {
     id: 'alerts',
     toolId: 'alerts',
     category: 'utilities',
-    title: 'Crash & Panic Alerts Deck — Kernel Exceptions & Guru Meditation',
-    summary: 'Serial watcher that matches crash signatures (Guru Meditation, watchdog resets, HardFault, failed asserts), sounds an alarm, pauses the terminal and keeps a log of the dumps.',
-    tags: ['Crash Alerts', 'Panic', 'Guru Meditation', 'Watchdog', 'ESP-IDF', 'HardFault', 'addr2line'],
-    readTime: '18 min read',
+    title: 'Crash & Panic Alerts: Serial Crash Annunciator and Decoder',
+    summary: 'Watch a serial stream or a saved log for panics, faults, watchdog resets and brownouts; get latching alarm tiles, captured context, decoded backtraces and reboot-loop detection.',
+    tags: ['Crash Alerts', 'Panic', 'Guru Meditation', 'Watchdog', 'Brownout', 'Stack Overflow', 'HardFault', 'Backtrace', 'ELF', 'addr2line', 'ESP-IDF'],
+    readTime: '8 min read',
     content: `
-# Crash & Panic Alerts Deck — Exception Analyzer
+# Crash & Panic Alerts
 
-The **Crash & Panic Alerts Deck** (window title *Hardware Crash Trigger & Audio Alert Watcher*) monitors the serial stream for text that matches a list of crash signatures: fatal errors, panics, aborts, and watchdog resets. When one matches, it logs the incident with the received text, plays an alarm, and can pause the terminal so the dump is not scrolled away. It does not decode the dump itself.
+**Crash & Panic Alerts** (model plate *PANIC-WATCH*) watches serial output for crash signatures and behaves like an alarm annunciator: one window (tile) per kind of failure that flashes until you acknowledge it, a list of incidents with the captured lines, and a decoded view of the cause, registers and backtrace. It stands in for Tera Term triggers or a \`grep\` pipeline combined with the backtrace decoder in an IDE monitor.
 
----
+## What you need
 
-### 1. Understanding ESP-IDF Guru Meditation Errors
+- For live watching: a serial connection to the target (USB-UART adapter or the board's own USB port) and Chrome or Edge, which provide Web Serial. Connect with the **CONNECT** button in the app header.
+- For a saved capture: any text log. No hardware or port is needed.
+- For function names: the unstripped \`.elf\` of the exact firmware that crashed.
+- No hardware at all: press **Replay sample crash log**.
 
-When an unhandled CPU exception occurs on an ESP32, the core halts user execution, saves register state, and outputs a **Guru Meditation Error** banner:
+## How to watch a board
 
-\`\`\`text
-Guru Meditation Error: Core 0 panic'ed (LoadProhibited). Exception was unhandled.
-Core 0 register dump:
-PC      : 0x400d1820  PS      : 0x00060030  A0      : 0x800d195c  A1      : 0x3ffb1d90  
-A2      : 0x00000000  A3      : 0x3ffb1dc0  A4      : 0x00000001  A5      : 0x00000000  
-EXCVADDR: 0x00000000  LBEG    : 0x4000c2e0  LEND    : 0x4000c2f6  LCOUNT  : 0x00000000  
-\`\`\`
+1. Open the tool. The lamp reads **No serial port** until a port is open, then **Monitoring**. Every tile reads CLEAR.
 
-<details>
-<summary>Deep-Dive: Master Exception Cause Dictionary & Register Meanings</summary>
+![The annunciator with nothing connected](/wiki/shots/alerts-start.png)
 
-| Exception Cause | Hardware Meaning | Root Cause in C/C++ Code |
-| :--- | :--- | :--- |
-| **\`LoadProhibited\`** | Attempted to read from an invalid memory address (e.g. \`EXCVADDR == 0x00000000\`). | Dereferencing a NULL pointer or reading from freed memory. |
-| **\`StoreProhibited\`** | Attempted to write to a protected or invalid memory region. | Writing through a NULL pointer or writing to Flash ROM. |
-| **\`IntegerDivideByZero\`** | Division by zero executed in ALU. | Unchecked math operation: \`x / 0\`. |
-| **\`IllegalInstruction\`** | CPU attempted to execute unrecognized opcode. | Function pointer pointing to corrupt RAM or mismatched compiler ISA. |
-| **\`InstrFetchProhibited\`** | Program Counter (PC) jumped to non-executable memory zone. | Calling NULL function pointer or stack corruption overwriting return address. |
-| **\`UnhandledDebugException\`**| Software breakpoint triggered without active debugger. | Hardcoded \`assert()\` failure or \`abort()\` call. |
+2. Press **Lamp test** to see and hear an alarm. Doing this once also lets the browser play sound later.
 
-#### Key Register Roles:
-- **PC (Program Counter)**: The exact memory address of the instruction that caused the panic.
-- **EXCVADDR (Exception Virtual Address)**: The invalid memory address that the code attempted to access. If \`EXCVADDR == 0x00000004\`, code attempted to read a struct member at offset 4 from a NULL struct pointer!
-- **A0 (Return Address)**: The address the calling function expects execution to return to.
-- **A1 (Stack Pointer)**: Current top of the execution stack.
-</details>
+![Lamp test: every armed window lights](/wiki/shots/alerts-lamp-test.png)
 
-<details>
-<summary>Deep-Dive: Symbolic Resolution using GNU addr2line</summary>
+3. Connect the port in the header and leave the window open. On a match the tile flashes, the lamp counts the unacknowledged alarms, the chime sounds and the terminal is paused. Matching runs only while this window is open.
 
-Hexadecimal addresses in register dumps (e.g. \`PC: 0x400d1820\`) are difficult to correlate with source code without the compiler's symbol table.
+## How to try it with the sample
 
-The deck does not parse addresses or build this command for you. Copy the dump with **COPY DUMP**, pick out the addresses, and resolve them yourself with GNU Binutils:
+1. Press **Replay sample crash log**. The lamp reads **SAMPLE** and a banner says the data is made up. The sample never sounds, pauses or notifies.
 
-\`\`\`bash
-xtensa-esp32-elf-addr2line -pfiaC -e build/my_project.elf 0x400d1820 0x400d195c
-\`\`\`
-- **Output**:
-  \`\`\`text
-  0x400d1820: process_packet at /home/user/esp/main/network.c:84
-  0x400d195c: app_main at /home/user/esp/main/main.c:112
-  \`\`\`
-Directly pinpointing line 84 of \`network.c\` as the exact crash site!
-</details>
+![Sample log: six failures and a reboot loop](/wiki/shots/alerts-sample.png)
 
----
+2. Press **Exit sample** to return to your own incidents. Live serial monitoring carries on underneath, and the footer says if a live alarm is waiting.
 
-### 2. What the Deck Does
+## How to read an incident
 
-**Default watch patterns** (matched as case-insensitive substrings): \`Guru Meditation Error\`, \`Kernel panic\`, \`wdt reset\`, \`Watchdog Reset\`, \`assert failed\`, \`HardFault\`, \`abort() was called\`, \`CORRUPT HEAP\`.
+1. Click a row. **Context** shows the lines before the match, the matched line (highlighted) and the lines after it. **Copy dump** and **Save dump** take the text with you.
 
-When a pattern appears in newly received serial text:
-1. The incident is added to **Detected Crash Incidents** with a timestamp, the matched signature and the received text (the newest 50 incidents are kept; **Clear Log** empties the list).
-2. If **Audio Chime** is on (default), an alarm sound plays.
-3. If **Auto-Pause Terminal** is on (default), the main terminal is paused.
-4. A line is written to the session log.
-5. If **Notify** is on and the browser tab is hidden, a desktop notification ("Crash alert", naming the matched pattern) is shown, and the tab title flashes \`CRASH ALERT\` until you come back. The first click on **Notify** asks the browser for notification permission; if it is refused or unsupported, a warning appears and Notify stays off. Notify is off by default.
-6. **COPY DUMP** copies the stored text of that incident to the clipboard.
-7. The **+ N lines** box (default 5, 0 to 50) captures that many further lines after the match and appends them to the incident's text, so the end of a long register dump is not cut off.
+![Captured lines of a Guru Meditation](/wiki/shots/alerts-context.png)
 
-Each pattern chip also shows a counter of how many times it has matched.
+2. Open **Decoded** for the cause, what it usually means, the reset reason, registers, backtrace frames and, for Cortex-M, the CFSR fault bits.
 
-The Deck keeps a rolling buffer of the last ~4 KB of received text and matches against it, so a signature split across two serial chunks is still caught, and one panic fires only once even though it stays in the buffer. Only the first matching pattern counts per received chunk. The stored text starts a little before the match and runs to the end of the buffer.
+![Decoded cause and backtrace](/wiki/shots/alerts-decode.png)
 
-**Editing the watch list**: remove a pattern with its x, or type a new one in the **+ text or /regex/i** box and press Enter. Plain entries are matched as case-insensitive text; an entry written as \`/pattern/flags\` (for example \`/guru\s+meditation/i\`) is treated as a regular expression. If the regex is invalid, it is matched as plain text and a small warning is shown. The list is saved in this browser (local storage) and restored when you reopen the window.
+3. Click a tile to list only that kind of failure; click it again to show all.
 
----
+![Filtered to HardFault](/wiki/shots/alerts-filter.png)
 
-### 3. Upstream Project & Engineering Attribution
+## How to acknowledge and clear
 
-| Project / Tool | Authoring Organization / Maintainers | Reference & License |
-| :--- | :--- | :--- |
-| **ESP-IDF Panic & Guru Meditation Architecture** | Espressif Systems (ESP32 SoC Architecture Team) | [docs.espressif.com (ESP-IDF Fatal Errors)](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/fatal-errors.html) (Apache-2.0) |
-| **GNU Binutils (\`addr2line\`)** | Free Software Foundation (FSF GNU Project) | [gnu.org/software/binutils](https://www.gnu.org/software/binutils/) (GPL-3.0) |
+1. Press **ACK** on a row, or **Acknowledge all**. A flashing tile turns steady amber (ACKED): the failure stays on record.
+
+![All alarms acknowledged](/wiki/shots/alerts-acked.png)
+
+2. **Clear acked** removes acknowledged incidents; **Clear** empties everything. **Export report** saves a JSON file with every incident, its lines and its decode.
+
+## How to scan a saved log
+
+1. Press **Open log** and choose a text capture. Incidents are numbered by line, since a saved file carries no reliable arrival time. A file scan does not sound or pause anything. Files over 4 MB are scanned from the last 4 MB.
+
+![Results of scanning a capture](/wiki/shots/alerts-open-log.png)
+
+## How to get function names
+
+1. Press **Load ELF** and pick the \`.elf\` from your build folder. It is read in the browser and not uploaded. Backtrace frames and PC/LR then show \`function+offset\`.
+
+![Backtrace resolved from a loaded ELF](/wiki/shots/alerts-load-elf.png)
+
+2. For file and line numbers, press **Copy command** under **Decoded** and run the \`addr2line\` command against the same ELF.
+
+## How to change what is watched
+
+1. Open **Signature rules**. **Armed** switches a built-in signature off and on; **Sound** and **Pause** set what each one does. The toolbar **Sound** and **Auto-pause** buttons override all of them.
+
+![The signature table](/wiki/shots/alerts-rules.png)
+
+2. Type a phrase (matched without regard to case) or a \`/regular expression/flags\` and press **Add rule**. Custom rules light the **Custom rule** tile. An invalid expression is matched as plain text, with a warning.
+
+![A custom rule added](/wiki/shots/alerts-add-rule.png)
+
+## Controls
+
+| Control | What it does |
+| :--- | :--- |
+| **Sound** | Alarm chime on a match |
+| **Notify** | Desktop notification and flashing tab title when the tab is hidden. Asks for permission the first time |
+| **Auto-pause** | Pauses the main terminal on a match |
+| **Before** / **After** | Lines of context to keep (0 to 50, default 4 and 20) |
+| **Reboot loop** tile | Lights at 3 boot banners within 60 seconds on the live stream. Its number is the boots seen |
+
+Built-in signatures cover kernel panics (Linux, Zephyr), Guru Meditation, Cortex-M faults, watchdog resets, brownout, stack overflow, assert/abort and heap corruption. Rules, toggles and line counts are kept in this browser.
+
+A second signature of the same kind inside one dump (\`assert failed\` then \`abort() was called\`) counts as one incident, unless a reboot came between them.
+
+## Limits
+
+- A browser cannot run \`addr2line\` or read DWARF here: names come from the ELF symbol table only, with no file or line. ELF files must be little-endian and unstripped.
+- Matching needs this window open and the computer awake. A background tab still receives data but the browser may delay sound.
+- The newest 50 incidents are kept, and they are lost on reload. Export them first.
+- A match is text matching: a log line that merely mentions "HardFault" raises the alarm.
+- Signatures are matched within about 512 characters, so a custom expression cannot span a long stretch of output.
+- There are no webhooks or e-mail alerts.
+
+## Troubleshooting
+
+| Symptom | What to try |
+| :--- | :--- |
+| No alarm on a real crash | Check the baud rate in the header; garbled text never matches. Check the signature is **Armed** |
+| No sound | Press **Lamp test** once, and check **Sound** is on for both the toolbar and the signature |
+| No notification | Allow notifications for this site. They only appear while the tab is hidden |
+| Backtrace says "not resolved" | Load the ELF from the same build as the running firmware |
+| "No symbol table" | The ELF was stripped; use the one in the build folder |
+| Register dump is cut off | Raise **After** |
+
+## References
+
+- [ESP-IDF fatal errors](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/fatal-errors.html) (Espressif, Apache-2.0)
+- [GNU Binutils addr2line](https://www.gnu.org/software/binutils/)
 `
   },
   {
     id: 'automation',
     toolId: 'automation',
     category: 'utilities',
-    title: 'Automated Test Runner & Scripts — Bench Testing Engine',
-    summary: 'Build a table of send / expect / delay / control-line steps with escapes, regex expects, loops, retries and failure branches, run them against the connected serial device, and export JSON, JUnit XML or CSV reports.',
+    title: 'Test Runner & Scripts: send / expect test suites',
+    summary: 'Write serial test suites as a script or a form, run or step through them, soak them, read a timed transcript and export reports. Includes a dry run against a sample device.',
     tags: ['Automation', 'Test Runner', 'Scripting', 'Expect', 'Regression Testing', 'Bench Test', 'QA'],
-    readTime: '18 min read',
+    readTime: '7 min read',
     content: `
-# Automated Test Runner & Scripts — Bench Testing Engine
+# Test Runner & Scripts
 
-The **Automated Test Runner** (window title *AUTOMATED SERIAL TEST RUNNER & SCRIPTING*) lets you define a sequence of steps that send bytes to the connected serial device, wait for a response, toggle control lines or change the baud rate, with loops, retries and failure branches. It suits repetitive functional checks, modem or bootloader handshakes, and simple factory QA. It is a step table, not a JavaScript scripting environment.
+The Test Runner sends bytes to a serial device, waits for the reply and marks each step passed or failed, with its time. It plays the role of a bench test runner, or of a pyserial and pexpect script, without installing anything. The model plate on the window reads **RUNBOOK**.
 
----
+## What you need
 
-### 1. Steps, Presets & Execution
+- A browser with Web Serial (desktop Chrome, Edge or Opera), or WebUSB serial on Android.
+- A serial device and its driver (CP210x, CH340, FTDI or native USB CDC).
+- To try it without hardware: nothing. Use **Dry run against sample device**.
 
-Each step has a **Step type** (\`send/expect\`, \`delay\`, \`set DTR\`, \`set RTS\`, \`set baud\`) and, for send/expect steps:
+The port is the one opened with **CONNECT** in the app header. Baud rate and framing come from there.
 
-| Field | Meaning |
+## How to try it without hardware
+
+1. Open the tool. With no port the lamp reads **NO PORT**.
+
+![Test Runner with no port connected](/wiki/shots/automation-start.png)
+
+2. Press **Dry run against sample device**. A sample suite loads, the lamp reads **SAMPLE** and a simulated-data notice stays on screen. No port is read or written in this mode.
+
+![Sample suite loaded](/wiki/shots/automation-sample.png)
+
+3. Press **Dry run**. The running step has an amber lamp and the transcript fills as bytes go out and come back.
+
+![A step running](/wiki/shots/automation-running.png)
+
+4. When it ends the summary shows 7 passed and 1 failed. The failure is deliberate.
+
+![Finished dry run](/wiki/shots/automation-results.png)
+
+Press **Exit sample** to get your own suite back.
+
+## How to write a suite
+
+1. Load a starting point from **Load...** (AT modem, MicroPython or U-Boot presets, or a suite you saved).
+
+![MicroPython preset loaded](/wiki/shots/automation-preset.png)
+
+2. Or type in the **Script** editor, one step per line. The step list updates as you type.
+
+![A three step script](/wiki/shots/automation-write.png)
+
+3. If a line is wrong, its number turns red and the reason is listed below the editor. Running and adding steps stay disabled until it is fixed.
+
+![A script error](/wiki/shots/automation-error.png)
+
+4. To edit with menus instead, click a step and use **Step settings**. The arrows, copy and bin buttons reorder, duplicate and remove steps.
+
+![Step settings form](/wiki/shots/automation-form.png)
+
+5. Name the suite and press the disk button to keep it in this browser. **Export suite** downloads it as JSON; the upload button imports a JSON suite or a plain text script.
+
+![A saved suite](/wiki/shots/automation-saved.png)
+
+## How to run and read the results
+
+1. Connect the port, then press **Run**. Without hardware, the same buttons work in the sample mode. Each step shows **PASS** or **FAIL** and its time, and the coloured bar gives the whole suite at a glance.
+
+![Results of a run](/wiki/shots/automation-results.png)
+
+2. Click a failed step. **Step settings** shows why it failed and what was received.
+
+![Details of a failed step](/wiki/shots/automation-failed-step.png)
+
+3. Click a step with a regular expression to see what it captured.
+
+![A captured value](/wiki/shots/automation-captured.png)
+
+4. Press **Hex** above the transcript to see the exact bytes.
+
+![Transcript in hex](/wiki/shots/automation-hex.png)
+
+5. Press **Stop** to end a run early. The step in progress is marked **STOPPED**.
+
+![A stopped run](/wiki/shots/automation-stopped.png)
+
+6. Export with **Report** (readable text with the transcript), **JSON** (settings, results and transcript), **JUnit XML** (for CI dashboards) or **CSV**.
+
+## How to debug one step at a time
+
+1. Select the step to start from and press **Step**. Only that step runs and the selection moves to the next one. The lamp reads **STEP PAUSED** on a real port. Captured values carry over to later steps.
+
+![Two steps run one at a time](/wiki/shots/automation-step.png)
+
+2. **Reset** clears results, transcript and captured values and selects step 1.
+
+## How to soak test
+
+1. Set **Repeat** (1 to 1000) and press **Run**. **Runs passed** counts clean runs and the **Pass/runs** column shows which step is flaky.
+
+![Three repeated runs](/wiki/shots/automation-repeat.png)
+
+The step results, JUnit and CSV describe the last run. JSON and Report also carry the run count, and JSON carries the per-step tally.
+
+## Script reference
+
+| Line or clause | Meaning |
 | :--- | :--- |
-| **Send** | The text transmitted. Escapes are decoded to real bytes: \`\\r\`, \`\\n\`, \`\\t\`, \`\\0\`, \`\\e\` (ESC), \`\\xNN\` (any byte), \`\\\\\` (a backslash) and \`\\$\` (a literal dollar sign). A backslash followed by anything else is sent as typed. \`\${name}\` is replaced by a captured variable (an unknown name is sent literally). |
-| **Line ending** | \`no EOL\` (default), \`CR\`, \`LF\` or \`CRLF\`, appended after the Send text. |
-| **Expect** | What must appear in the data received after the send. Leave empty to send without waiting. |
-| **Expect mode** | \`text\` (substring), \`regex\` (JavaScript regular expression; capture groups are stored as variables \`\${1}\`, \`\${2}\`... and named groups by name), \`any of (||)\` (several substrings separated by \`||\`), or \`must NOT appear\` (the step fails if the text shows up before the timeout). A **case** checkbox makes matching case-insensitive when cleared. |
-| **Timeout** | How long to wait, in milliseconds. |
+| \`send "AT"\` | Send text. Escapes: \`\\r \\n \\t \\0 \\e \\xNN \\\\\`. \`\\"\` is a quote. \`\${name}\` inserts a captured value. |
+| \`eol cr\`, \`lf\`, \`crlf\` | Add a line ending (default none). |
+| \`expect "OK"\` | Wait for text. Alone on a line it waits without sending. |
+| \`expect /v(\\d+)/i\` | JavaScript regular expression; groups become \`\${1}\`, \`\${2}\` or their names. \`i\` ignores case. |
+| \`expect-any "..."\` | Any of several texts, separated inside the quotes by two vertical bars. |
+| \`expect-not "ERROR"\` | Fail if the text appears before the timeout. |
+| \`nocase\` | Ignore case for a text expect. |
+| \`timeout 1000\` | Milliseconds to wait. |
+| \`delay 500\` | Pause. |
+| \`dtr 1\`, \`rts 0\` | Set a control line. |
+| \`baud 115200\` | Reopen the port at another rate. |
+| \`repeat 5\` / \`until 10\` | Run N times, or retry until it passes, at most N times. |
+| \`retries 2\` | Extra attempts before failing. |
+| \`onfail stop\`, \`continue\`, \`goto 3\` | What happens after a failure (default stop). |
+| \`# text\` | Comment. |
 
-Delay steps take milliseconds; DTR and RTS steps take 1 or 0 (also \`on\`, \`high\`, \`true\`); set-baud steps take a baud rate and reconfigure the active port.
+Comments stay while you edit the script. Changing a step with the form, or saving and reloading the suite, rewrites the script without them.
 
-Under each step, the flow controls are:
-- **repeat**: \`N times\` runs the step that many times (stopping at the first failure unless on-fail is continue), or \`until matched (max)\` repeats until it passes, up to the given number of tries.
-- **retries**: extra attempts of the step before it counts as failed.
-- **on fail**: \`stop\` (end the suite), \`continue\`, or \`goto step\` (jump to a chosen step number). A built-in loop guard stops a suite after 10,000 step executions.
+## Limits
 
-Each row also has move-up, move-down, duplicate and remove buttons, and expands to show the received output and iteration details. **Add Step** appends a step; fields are locked while a suite is running.
+- Suites run only while this tab is open; a background tab may slow timers. There is no headless or scheduled run.
+- Times are measured in the browser, checked about every 50 ms, and include USB latency. Do not use them as precise measurements.
+- Each step only sees data that arrives after it starts. Output that arrived before, for example during a delay, is not matched by the next step.
+- Only the port that was active when the run started is read. Closing it or switching ports stops the run.
+- Each step keeps the last 4000 received characters; the transcript keeps the last 2000 records.
+- Flow is limited to loops, retries and goto. This is not a JavaScript scripting environment.
+- A built-in guard ends a run after 10,000 step executions.
 
-**Presets** (the buttons in the header, labelled **AT**, **MicroPython**, **U-Boot**) replace the step list:
-- **AT**: *AT Command Modem Test* (\`AT\`, \`ATE0\`, \`AT+CSQ\`).
-- **MicroPython**: *MicroPython REPL Handshake* (Ctrl+C twice expecting \`>>>\`, then print \`sys.platform\`).
-- **U-Boot**: *U-Boot Bootloader Interrupt* (three spaces expecting \`=>\`, then \`version\`).
+## Troubleshooting
 
-**RUN TEST SUITE** executes the steps in order: clear the receive buffer, send, then keep collecting everything the device sends after that step's transmit and pass as soon as the expected text shows up in it, or fail when the timeout elapses (text received before the step was sent is not counted). A step shows **PASSED** or **FAILED** with the time taken. The suite pauses 200 ms between steps and plays a success chime or a warning chirp at the end. The button turns into **ABORT SUITE** while running, and an abort marks the current step **ABORTED**. Results are also written to the session log.
+| Symptom | Check |
+| :--- | :--- |
+| **Run** is greyed out | No port connected, a script error, or no steps. |
+| Every step times out, no RX rows | Baud rate, TX/RX wiring, ground, and whether another tool holds the port. |
+| RX rows are unreadable | Wrong baud rate or framing. Look at them in **Hex**. |
+| The device ignores commands | Most need a line ending: add \`eol crlf\` or \`\\r\\n\`. |
+| A reply is visible but the step fails | Compare case and spacing; check the timeout; a reply to an earlier step may have arrived too early to count. |
+| DTR or RTS steps do nothing | The adapter may not wire those lines. |
 
-**Suites** can be named in the **Suite** box and stored in this browser with **Save**, reloaded from **Load saved...**, removed with **Delete saved**, and moved between machines with **Export suite** (a JSON file) and **Import**.
+## Credits
 
----
-
-### 2. Exporting Reports
-
-Three buttons in the action bar download the results of the last run:
-- **JSON**: \`test_report_<timestamp>.json\` with the suite name, an ISO timestamp, and every step (all its settings) with its result, or \`untested\` if it has not run.
-- **JUnit XML**: \`test_report_<timestamp>.xml\`, one \`testcase\` per step (failures, skipped for steps not run or aborted, and the received output), which CI systems can ingest.
-- **CSV**: \`test_report_<timestamp>.csv\` with index, type, send, expect, mode, status, iterations, time_ms, error and output columns (cells starting with \`=\`, \`+\`, \`-\` or \`@\` are prefixed so spreadsheets do not run them as formulas).
-
-None of them include port VID/PID, baud rate, or a full transcript of the serial traffic.
-
----
-
-### 3. Upstream Architecture & Engineering Attribution
-
-| Framework / Architecture | Originator & Best Practices | Reference |
-| :--- | :--- | :--- |
-| **Hardware-in-the-Loop (HIL) Automated Bench Testing** | Embedded Systems Testing Methodologies & CI/CD Bench Testing Standards | [IEEE Embedded Systems Standards](https://standards.ieee.org) |
-| **W3C WebSerial Asynchronous Command Pipeline** | W3C Web Incubator Community Group (WICG) | [W3C WebSerial Spec](https://wicg.github.io/serial/) |
+Built on the [Web Serial API](https://wicg.github.io/serial/). The send and expect model follows the long tradition of Expect and pexpect.
 `
   },
   {

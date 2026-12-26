@@ -39,12 +39,12 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Terminal & Console | Real-time serial log and baud rate hunter |
 | Hardware Controls | Strapping timers, DTR/RTS, U-Boot |
 | MitM Serial Bridge | Dual-port pass-through sniffer |
-| Test Runner & Scripts | Automated JS test routines |
-| Crash & Panic Alerts | Auto-detect kernel panics |
-| Oscilloscope Plotter | Multi-channel live waveforms |
-| Telemetry Gauges | Speedometer-style sensor dials |
-| Modbus RTU & RS-485 | Industrial holding registers and inverter telemetry |
-| MicroPython Files | On-chip filesystem explorer |
+| Test Runner & Scripts | Send/expect test suites over serial, with dry run and reports |
+| Crash & Panic Alerts | Serial crash annunciator with decoded backtraces and reboot-loop detection |
+| Oscilloscope Plotter | Serial oscilloscope with trigger, cursors, measurements, FFT/XY and CSV/PNG export |
+| Telemetry Gauges | Serial instrument cluster: dials, bars, alarm limits and log review |
+| Modbus RTU & RS-485 | Modbus master: poll, decode and write coils and registers over RS-485 |
+| MicroPython Files | MicroPython IDE: device files, editor, run and REPL, mip packages |
 | Improv Wi-Fi | Standard serial Wi-Fi provisioner |
 
 ### Flash & Program
