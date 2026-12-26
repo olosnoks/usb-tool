@@ -1,0 +1,210 @@
+{
+ "format": "skons-hid-recording/1",
+ "device": {
+  "vendorId": 0,
+  "productId": 0,
+  "productName": "Sample gamepad"
+ },
+ "reports": [
+  {
+   "t": 0,
+   "reportId": 1,
+   "hex": "010008ee80804900e6"
+  },
+  {
+   "t": 4,
+   "reportId": 1,
+   "hex": "010008ee86824901e5"
+  },
+  {
+   "t": 8,
+   "reportId": 1,
+   "hex": "010008ed8c844902e4"
+  },
+  {
+   "t": 12.4,
+   "reportId": 1,
+   "hex": "010008ec92864904e3"
+  },
+  {
+   "t": 16,
+   "reportId": 1,
+   "hex": "010008eb98884905e2"
+  },
+  {
+   "t": 20,
+   "reportId": 1,
+   "hex": "010008ea9e8a4906e2"
+  },
+  {
+   "t": 24,
+   "reportId": 1,
+   "hex": "010008e8a48c4907e1"
+  },
+  {
+   "t": 28,
+   "reportId": 1,
+   "hex": "010008e6aa8e4908e0"
+  },
+  {
+   "t": 32,
+   "reportId": 1,
+   "hex": "010008e3af8f4a0adf"
+  },
+  {
+   "t": 36,
+   "reportId": 1,
+   "hex": "010008e0b5914a0bde"
+  },
+  {
+   "t": 40.4,
+   "reportId": 1,
+   "hex": "010008ddba934a0cdd"
+  },
+  {
+   "t": 44,
+   "reportId": 1,
+   "hex": "010008dabf954a0ddc"
+  },
+  {
+   "t": 48,
+   "reportId": 1,
+   "hex": "010008d6c4974a0edb"
+  },
+  {
+   "t": 52,
+   "reportId": 1,
+   "hex": "010008d2c9994b10da"
+  },
+  {
+   "t": 56,
+   "reportId": 1,
+   "hex": "010008cecd9b4b11d9"
+  },
+  {
+   "t": 60,
+   "reportId": 1,
+   "hex": "010008cad29c4b12d9"
+  },
+  {
+   "t": 64,
+   "reportId": 1,
+   "hex": "010008c5d59e4b13d8"
+  },
+  {
+   "t": 68.4,
+   "reportId": 1,
+   "hex": "010008c0d9a04c14d7"
+  },
+  {
+   "t": 72,
+   "reportId": 1,
+   "hex": "010008bbdda24c16d6"
+  },
+  {
+   "t": 76,
+   "reportId": 1,
+   "hex": "010008b6e0a34c17d5"
+  },
+  {
+   "t": 80,
+   "reportId": 1,
+   "hex": "000008b1e3a54d18d4"
+  },
+  {
+   "t": 84,
+   "reportId": 1,
+   "hex": "000008abe5a74d19d3"
+  },
+  {
+   "t": 88,
+   "reportId": 1,
+   "hex": "000008a5e7a84e1ad2"
+  },
+  {
+   "t": 92,
+   "reportId": 1,
+   "hex": "000008a0e9aa4e1cd1"
+  },
+  {
+   "t": 96.4,
+   "reportId": 1,
+   "hex": "0000089aebab4e1dd0"
+  },
+  {
+   "t": 100,
+   "reportId": 1,
+   "hex": "00000894ecad4f1ed0"
+  },
+  {
+   "t": 104,
+   "reportId": 1,
+   "hex": "0000088eedae4f1fcf"
+  },
+  {
+   "t": 108,
+   "reportId": 1,
+   "hex": "00000888eeb05020ce"
+  },
+  {
+   "t": 112,
+   "reportId": 1,
+   "hex": "00000881eeb15022cd"
+  },
+  {
+   "t": 116,
+   "reportId": 1,
+   "hex": "0000087beeb35123cc"
+  },
+  {
+   "t": 120,
+   "reportId": 1,
+   "hex": "00000875edb45124cb"
+  },
+  {
+   "t": 124.4,
+   "reportId": 1,
+   "hex": "0000086fedb55225ca"
+  },
+  {
+   "t": 128,
+   "reportId": 1,
+   "hex": "00000869ecb65226c9"
+  },
+  {
+   "t": 132,
+   "reportId": 1,
+   "hex": "00000863eab85328c8"
+  },
+  {
+   "t": 136,
+   "reportId": 1,
+   "hex": "0000085de8b95429c7"
+  },
+  {
+   "t": 140,
+   "reportId": 1,
+   "hex": "00000858e6ba542ac7"
+  },
+  {
+   "t": 144,
+   "reportId": 1,
+   "hex": "00000852e4bb552bc6"
+  },
+  {
+   "t": 148,
+   "reportId": 1,
+   "hex": "0000084ce1bc552cc5"
+  },
+  {
+   "t": 152.4,
+   "reportId": 1,
+   "hex": "00000847debd562ec4"
+  },
+  {
+   "t": 156,
+   "reportId": 1,
+   "hex": "00000842dbbe572fc3"
+  }
+ ]
+}

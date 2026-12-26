@@ -27,6 +27,11 @@ const GENERIC_DESKTOP = {
   0x80: 'System Control', 0x81: 'System Power Down', 0x82: 'System Sleep', 0x83: 'System Wake Up'
 };
 
+const CONSUMER = {
+  0x00: 'Unassigned', 0x01: 'Consumer Control', 0xb5: 'Next Track', 0xb6: 'Previous Track', 0xb7: 'Stop',
+  0xcd: 'Play/Pause', 0xe2: 'Mute', 0xe9: 'Volume Up', 0xea: 'Volume Down', 0x238: 'AC Pan'
+};
+
 export const LED_USAGES = { 0x01: 'Num Lock', 0x02: 'Caps Lock', 0x03: 'Scroll Lock', 0x04: 'Compose', 0x05: 'Kana' };
 
 export function usagePageName(page) {
@@ -40,7 +45,7 @@ export function usageName(page, usage) {
   if (page === 0x09) return `Button ${usage}`;
   if (page === 0x08) return LED_USAGES[usage] || `LED 0x${usage.toString(16)}`;
   if (page === 0x07) return `Key 0x${usage.toString(16)}`;
-  if (page === 0x0c) return `Consumer 0x${usage.toString(16)}`;
+  if (page === 0x0c) return CONSUMER[usage] || `Consumer 0x${usage.toString(16)}`;
   return `${usagePageName(page)} 0x${usage.toString(16)}`;
 }
 
@@ -50,6 +55,7 @@ export function describeCollections(collections) {
     usagePage: col.usagePage,
     usage: col.usage,
     name: usageName(col.usagePage, col.usage),
+    type: col.type ?? 1,
     inputReports: (col.inputReports || []).map(describeReport),
     outputReports: (col.outputReports || []).map(describeReport),
     featureReports: (col.featureReports || []).map(describeReport)
@@ -64,29 +70,86 @@ function describeReport(report) {
     signed: (item.logicalMinimum ?? 0) < 0,
     logicalMinimum: item.logicalMinimum ?? 0,
     logicalMaximum: item.logicalMaximum ?? 0,
+    physicalMinimum: item.physicalMinimum ?? 0,
+    physicalMaximum: item.physicalMaximum ?? 0,
+    // Some browsers hand over the raw 4-bit code (15 = -1) instead of a signed exponent.
+    unitExponent: item.unitExponent > 7 ? item.unitExponent - 16 : item.unitExponent ?? 0,
+    unit: unitLabel(item),
+    hasNull: !!item.hasNull,
     isAbsolute: item.isAbsolute !== false,
     isArray: !!item.isArray,
     isConstant: !!item.isConstant,
-    usagePage: item.usagePage,
+    usagePage: itemPage(item),
     usages: itemUsages(item)
   }));
   const bits = fields.reduce((a, f) => a + f.totalBits, 0);
   return { reportId: report.reportId ?? 0, byteLength: Math.ceil(bits / 8), fields };
 }
 
+// WebHID items carry 32-bit "extended" usages (page in the high 16 bits) and no
+// usagePage member. A plain 16-bit usage with an explicit item.usagePage also works.
+function splitUsage(value, fallbackPage) {
+  return value > 0xffff ? { page: Math.floor(value / 0x10000), usage: value % 0x10000 } : { page: fallbackPage, usage: value };
+}
+
+function itemPage(item) {
+  const first = item.usages?.length ? item.usages[0] : item.usageMinimum ?? 0;
+  return splitUsage(first, item.usagePage ?? 0).page;
+}
+
 // The list of (page, usage) this item covers, from either an explicit usages
 // array or a usageMinimum..usageMaximum range.
 function itemUsages(item) {
-  const page = item.usagePage;
-  if (Array.isArray(item.usages) && item.usages.length) {
-    return item.usages.map((u) => ({ page, usage: u, name: usageName(page, u) }));
-  }
+  const named = (value) => {
+    const { page, usage } = splitUsage(value, item.usagePage ?? 0);
+    return { page, usage, name: usageName(page, usage) };
+  };
+  if (Array.isArray(item.usages) && item.usages.length) return item.usages.map(named);
   if (item.usageMinimum != null && item.usageMaximum != null) {
     const out = [];
-    for (let u = item.usageMinimum; u <= item.usageMaximum; u++) out.push({ page, usage: u, name: usageName(page, u) });
+    const end = Math.min(item.usageMaximum, item.usageMinimum + 0xffff);
+    for (let u = item.usageMinimum; u <= end; u++) out.push(named(u));
     return out;
   }
   return [];
+}
+
+const UNIT_NAMES = {
+  'si-linear': ['cm', 'g', 's', 'K', 'A', 'cd'],
+  'si-rotation': ['rad', 'g', 's', 'K', 'A', 'cd'],
+  'english-linear': ['in', 'slug', 's', '\u00b0F', 'A', 'cd'],
+  'english-rotation': ['\u00b0', 'slug', 's', '\u00b0F', 'A', 'cd']
+};
+const UNIT_FACTORS = ['Length', 'Mass', 'Time', 'Temperature', 'Current', 'LuminousIntensity'];
+
+/** "cm/s^2" style label from a WebHID item's unit system and factor exponents ('' when unitless). */
+export function unitLabel(item) {
+  const names = UNIT_NAMES[item.unitSystem];
+  if (!names) return '';
+  const top = [];
+  const bottom = [];
+  UNIT_FACTORS.forEach((factor, i) => {
+    const e = item[`unitFactor${factor}Exponent`] ?? 0;
+    const exp = e > 7 ? e - 16 : e;
+    if (!exp) return;
+    (exp > 0 ? top : bottom).push(Math.abs(exp) > 1 ? `${names[i]}^${Math.abs(exp)}` : names[i]);
+  });
+  if (!top.length && !bottom.length) return '';
+  return (top.join('\u00b7') || '1') + (bottom.length ? `/${bottom.join('\u00b7')}` : '');
+}
+
+/**
+ * Logical value -> physical value per HID 1.11 section 6.2.2.7. Returns null when
+ * the field declares no scaling, or the value is out of range (a null state).
+ */
+export function physicalValue(field, value) {
+  const { logicalMinimum: lmin, logicalMaximum: lmax, unitExponent: exp = 0, unit = '' } = field;
+  let { physicalMinimum: pmin = 0, physicalMaximum: pmax = 0 } = field;
+  const unscaled = pmin === 0 && pmax === 0;
+  if ((unscaled && !exp && !unit) || lmax === lmin || value < lmin || value > lmax) return null;
+  if (unscaled) { pmin = lmin; pmax = lmax; }
+  const v = (((value - lmin) * (pmax - pmin)) / (lmax - lmin) + pmin) * 10 ** exp;
+  return { value: Number(v.toPrecision(6)), unit };
 }
 
 /** Read `size` bits starting at `bitOffset` (LSB-first), optionally signed. Works for sizes up to 53 bits. */
@@ -117,14 +180,24 @@ export function decodeReport(describedReport, data) {
     }
     if (field.isConstant) continue; // padding
     if (field.isArray) {
-      // Array item: each value is a usage code that is currently "down".
-      const active = values.filter((v) => v !== 0).map((v) => usageName(field.usagePage, v));
-      out.push({ label: field.usages[0]?.name?.replace(/0x.*/, '') || usagePageName(field.usagePage), type: 'array', active, raw: values });
+      // Array item: each slot holds an index into the usage list, offset by logical minimum.
+      const listed = field.usages.length > 0;
+      const active = values
+        .filter((v) => v >= field.logicalMinimum && (field.logicalMaximum <= field.logicalMinimum || v <= field.logicalMaximum))
+        .map((v) => (listed ? field.usages[v - field.logicalMinimum] : { page: field.usagePage, usage: v }))
+        .filter((u) => u && u.usage !== 0)
+        .map((u) => usageName(u.page, u.usage));
+      out.push({ label: field.usages[0]?.name?.replace(/\s*0x.*/, '').replace('Unassigned', 'Consumer') || usagePageName(field.usagePage), type: 'array', active, raw: values });
     } else {
       // Variable item: one value per usage, in order.
       values.forEach((v, i) => {
         const u = field.usages[i] || field.usages[field.usages.length - 1];
-        out.push({ label: u ? u.name : `${usagePageName(field.usagePage)} #${i}`, type: 'value', value: v, min: field.logicalMinimum, max: field.logicalMaximum });
+        out.push({
+          label: u ? u.name : `${usagePageName(field.usagePage)} #${i}`, type: 'value', value: v,
+          min: field.logicalMinimum, max: field.logicalMaximum,
+          page: u?.page ?? field.usagePage, usage: u?.usage, bits: field.bitSize,
+          relative: field.isAbsolute === false, physical: physicalValue(field, v)
+        });
       });
     }
   }
@@ -236,4 +309,68 @@ export function parseDescriptorHex(text) {
   });
   if (!bytes.length) throw new Error('No hex bytes found. Paste the report descriptor, e.g. 05 01 09 06 A1 01 ...');
   return Uint8Array.from(bytes);
+}
+
+// ---------------------------------------------------------------------------
+// Sample export and a reconstructed item listing
+// ---------------------------------------------------------------------------
+
+const csvCell = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+
+/** Log entries of one report id ({ t, reportId, bytes, fields }) -> CSV, one column per field. */
+export function samplesToCsv(entries) {
+  const labels = entries[0]?.fields.map((f) => f.label) ?? [];
+  const rows = [['time_ms', 'report_id', 'raw_hex', ...labels]];
+  for (const e of entries) {
+    rows.push([e.t.toFixed(3), e.reportId, hexDump(e.bytes), ...e.fields.map((f) => (f.type === 'array' ? f.active.join(' + ') : f.value))]);
+  }
+  return `${rows.map((r) => r.map(csvCell).join(',')).join('\n')}\n`;
+}
+
+const COLLECTION_TYPES = ['Physical', 'Application', 'Logical', 'Report', 'Named Array', 'Usage Switch', 'Usage Modifier'];
+const hex4 = (n) => `0x${n.toString(16).padStart(2, '0')}`;
+
+/**
+ * An item-style listing built from the parsed collections: [{ depth, item, value }].
+ * WebHID never exposes the descriptor bytes, so this is a reconstruction: order and
+ * nesting can differ from what the device sent.
+ */
+export function reconstructItems(collections) {
+  const lines = [];
+  const add = (depth, item, value) => lines.push({ depth, item, value: value ?? '' });
+  for (const col of collections) {
+    add(0, 'Usage Page', usagePageName(col.usagePage));
+    add(0, 'Usage', col.name);
+    add(0, 'Collection', COLLECTION_TYPES[col.type ?? 1] ?? hex4(col.type));
+    for (const [kind, main] of [['inputReports', 'Input'], ['outputReports', 'Output'], ['featureReports', 'Feature']]) {
+      for (const report of col[kind]) {
+        if (report.reportId) add(1, 'Report ID', report.reportId);
+        for (const f of report.fields) {
+          if (!f.isConstant) {
+            add(1, 'Usage Page', usagePageName(f.usagePage));
+            const first = f.usages[0];
+            const last = f.usages[f.usages.length - 1];
+            const contiguous = f.usages.length > 3 && f.usages.every((u, i) => u.usage === first.usage + i);
+            if (contiguous) {
+              add(1, 'Usage Minimum', `${first.name} (${hex4(first.usage)})`);
+              add(1, 'Usage Maximum', `${last.name} (${hex4(last.usage)})`);
+            } else for (const u of f.usages) add(1, 'Usage', `${u.name} (${hex4(u.usage)})`);
+            add(1, 'Logical Minimum', f.logicalMinimum);
+            add(1, 'Logical Maximum', f.logicalMaximum);
+            if (f.physicalMinimum || f.physicalMaximum) {
+              add(1, 'Physical Minimum', f.physicalMinimum);
+              add(1, 'Physical Maximum', f.physicalMaximum);
+            }
+            if (f.unitExponent) add(1, 'Unit Exponent', f.unitExponent);
+            if (f.unit) add(1, 'Unit', f.unit);
+          }
+          add(1, 'Report Size', f.bitSize);
+          add(1, 'Report Count', f.count);
+          add(1, main, [f.isConstant ? 'Const' : 'Data', f.isArray ? 'Array' : 'Var', f.isAbsolute ? 'Abs' : 'Rel', ...(f.hasNull ? ['Null'] : [])].join(', '));
+        }
+      }
+    }
+    add(0, 'End Collection');
+  }
+  return lines;
 }
