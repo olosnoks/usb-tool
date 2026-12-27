@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   RefreshCw, Plus, Trash2, Filter, FilterX, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, PanelRight,
   LineChart, ArrowUp, ArrowDown, Eye, FileDown, KeyRound, Undo2, Redo2, Copy, ClipboardPaste, Ban, CopyPlus,
   Link2, EyeOff, Columns3, Database,
 } from 'lucide-react';
-import { btn, input, label, cellPreview, valueText, Plot, downloadText } from './common.jsx';
+import { btn, btnPrimary, input, label, cellPreview, valueText, Plot, downloadText } from './common.jsx';
 import { ViewEditor } from './SchemaEditors.jsx';
 import EditCellPanel from './EditCellPanel.jsx';
 import {
@@ -12,6 +13,7 @@ import {
   tokenize, sqlLiteral, toCsv, parseCsv, qid, qname, foreignKeysOf, snapshotRows, restoreRows, rowsToInsertSql,
   DISPLAY_FORMATS, formatValue,
 } from '../../../utils/sqliteStudio.js';
+import { confirmAction } from '../../../utils/sessionLog.js';
 
 const PAGE_SIZES = [50, 100, 250, 500, 1000];
 const SEP = '\u0000';
@@ -35,7 +37,7 @@ function FilterInput({ value, onChange, placeholder }) {
     return () => clearTimeout(t);
   }, [v]); // eslint-disable-line react-hooks/exhaustive-deps
   return <input value={v} onChange={(e) => setV(e.target.value)} placeholder={placeholder} onKeyDown={(e) => { if (e.key === 'Enter') onChange(v); e.stopPropagation(); }}
-    className="w-full min-w-[5rem] bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5 text-[11px] font-mono text-gray-200 placeholder:text-slate-700 focus:outline-none focus:border-cyan-800" />;
+    className="w-full min-w-[5rem] bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5 text-xs font-mono text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-teal-800" />;
 }
 
 function ContextMenu({ menu, onClose }) {
@@ -46,16 +48,17 @@ function ContextMenu({ menu, onClose }) {
     return () => { window.removeEventListener('mousedown', h); window.removeEventListener('keydown', k); window.removeEventListener('scroll', h, true); };
   }, [onClose]);
   const x = Math.min(menu.x, window.innerWidth - 260); const y = Math.min(menu.y, window.innerHeight - menu.items.length * 28 - 16);
-  return (
+  // Portalled: the tool shell is a containing block, which would offset a fixed menu.
+  return createPortal((
     <div className="fixed z-[150] min-w-[15rem] max-h-[80vh] overflow-auto bg-slate-900 border border-slate-700 rounded shadow-xl py-1 text-xs" style={{ left: x, top: y }} onMouseDown={(e) => e.stopPropagation()}>
-      {menu.items.map((it, i) => (it.sep ? <div key={i} className="my-1 border-t border-slate-800" /> : it.heading ? <div key={i} className="px-3 py-1 text-[10px] uppercase tracking-wide text-slate-500">{it.heading}</div> : (
-        <button key={i} disabled={it.disabled} onClick={() => { onClose(); it.onClick(); }} className="w-full text-left px-3 py-1.5 text-gray-200 hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-2">
-          {it.icon ? <it.icon size={12} className="text-slate-400" /> : <span className="w-3" />}<span className={it.checked ? 'text-cyan-300' : ''}>{it.label}</span>
-          {it.hint && <span className="ml-auto pl-4 text-[10px] text-slate-500">{it.hint}</span>}
+      {menu.items.map((it, i) => (it.sep ? <div key={i} className="my-1 border-t border-slate-800" /> : it.heading ? <div key={i} className="px-3 py-1 text-xs uppercase tracking-wide text-slate-400">{it.heading}</div> : (
+        <button key={i} disabled={it.disabled} onClick={() => { onClose(); it.onClick(); }} className="w-full text-left px-3 py-1.5 text-slate-100 hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-2">
+          {it.icon ? <it.icon size={12} className="text-slate-400" /> : <span className="w-3" />}<span className={it.checked ? 'text-teal-300' : ''}>{it.label}</span>
+          {it.hint && <span className="ml-auto pl-4 text-xs text-slate-400">{it.hint}</span>}
         </button>
       )))}
     </div>
-  );
+  ), document.body);
 }
 
 export default function BrowseTab({ session, target }) {
@@ -231,13 +234,17 @@ export default function BrowseTab({ session, target }) {
   const deleteRecords = () => {
     const rs = selectedRowIdx();
     if (!rs.length) return;
+    if (!confirmAction(`Delete ${rs.length} record(s) from ${tname}?\nIt stays undoable (and Revert Changes brings it back) until you write changes.`, 'db-browser')) return;
     setError('');
     try {
       const t = ref;
       const keyCols = meta.key.keyCols;
       const keys = rs.map(keyOf);
       const snap = snapshotRows(db, t, keyCols, keys);
-      session.mutate((d) => ({ sql: `${deleteRows(d, t, keyCols, keys)} -- ${keys.length} row(s)` }));
+      session.mutate((d) => {
+        deleteRows(d, t, keyCols, keys);
+        return { sqls: keys.map((k) => `DELETE FROM ${qname(t)} WHERE ${keyCols.map((c, i) => `${c} = ${sqlLiteral(k[i])}`).join(' AND ')}`) };
+      });
       session.pushUndo({ label: `delete ${keys.length} record(s) from ${tname}`, undo: (d) => restoreRows(d, t, snap), redo: (d) => deleteRows(d, t, keyCols, keys) });
       setSelRows(new Set()); setAnchor(null); setFocus(null);
     } catch (e) { setError(e.message); }
@@ -432,10 +439,10 @@ export default function BrowseTab({ session, target }) {
   const cell = focus && data?.rows[focus.r] ? { value: data.rows[focus.r][focus.c], column: data.columns[focus.c], type: colInfo(focus.c)?.type } : null;
   const schemas = [...new Set(objects.map((o) => o.schema))];
 
-  if (!objects.length) return <div className="text-xs text-slate-500 p-4">This database has no tables yet. Create one in Database Structure or Execute SQL.</div>;
+  if (!objects.length) return <div className="text-xs text-slate-300 p-4">This database has no tables yet. Create one in the Structure tab or with Execute SQL.</div>;
 
   return (
-    <div>
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-1.5 mb-2 flex-wrap">
         <span className={label}>Table</span>
         <select value={tkey} onChange={(e) => switchTable(e.target.value)} className={input + ' max-w-[18rem]'}>
@@ -447,29 +454,29 @@ export default function BrowseTab({ session, target }) {
         </select>
         <button className={btn} title="Refresh" onClick={() => { setTick((t) => t + 1); session.refresh(); }}><RefreshCw size={12} /></button>
         <button className={btn} title="Clear filters and sorting" disabled={!hasFilter} onClick={() => { setFilters({}); setGlobalFilter(''); setSort([]); setPage(0); }}><FilterX size={12} /></button>
-        <button className={btn + (showFilters ? ' !border-cyan-800' : '')} title="Show/hide the column filter row" onClick={() => setShowFilters((s) => !s)}><Filter size={12} /></button>
+        <button className={btn + (showFilters ? ' !border-teal-800' : '')} title="Show/hide the column filter row" onClick={() => setShowFilters((s) => !s)}><Filter size={12} /></button>
         <div className="w-40"><FilterInput value={globalFilter} onChange={(v) => { setGlobalFilter(v); setPage(0); }} placeholder="Filter in any column" /></div>
         <span className="mx-0.5 h-4 border-l border-slate-700" />
         <button className={btn} disabled={!session.canUndo} onClick={doUndo} title={session.canUndo ? `Undo ${session.undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}><Undo2 size={12} /></button>
         <button className={btn} disabled={!session.canRedo} onClick={doRedo} title={session.canRedo ? `Redo ${session.redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}><Redo2 size={12} /></button>
-        <button className={btn} disabled={!editable} onClick={addRecord} title={editable ? 'Insert a new record' : 'Read-only'}><Plus size={12} /> New Record</button>
+        <button className={session.dirty ? btn : btnPrimary} disabled={!editable} onClick={addRecord} title={editable ? 'Insert a new record' : 'Read-only'}><Plus size={12} /> New Record</button>
         <button className={btn} disabled={!editable || (!selRows.size && !range)} onClick={deleteRecords}><Trash2 size={12} /> Delete Record{selectedRowIdx().length > 1 ? `s (${selectedRowIdx().length})` : ''}</button>
         <span className="mx-0.5 h-4 border-l border-slate-700" />
         <button className={btn} onClick={exportFiltered} title="Export all rows matching the current filter/sort as CSV"><FileDown size={12} /> CSV</button>
         <button className={btn} disabled={!hasFilter} onClick={() => setViewDialog(filterViewSql())} title="Save the current filter/sort as a view"><Eye size={12} /> Save as view</button>
-        <button className={btn + (showPlot ? ' !border-cyan-800' : '')} onClick={() => setShowPlot((s) => !s)}><LineChart size={12} /> Plot</button>
-        <button className={btn + (showEditor ? ' !border-cyan-800' : '')} onClick={() => setShowEditor((s) => !s)}><PanelRight size={12} /> Edit Cell</button>
+        <button className={btn + (showPlot ? ' !border-teal-800' : '')} onClick={() => setShowPlot((s) => !s)}><LineChart size={12} /> Plot</button>
+        <button className={btn + (showEditor ? ' !border-teal-800' : '')} onClick={() => setShowEditor((s) => !s)}><PanelRight size={12} /> Edit Cell</button>
       </div>
       {(error || data?.err || meta?.err) && <div className="mb-2 p-2 border border-red-900 rounded bg-red-950/30 text-xs text-red-300 font-mono flex"><span className="flex-1">{error || data?.err || meta?.err}</span>{error && <button onClick={() => setError('')}>×</button>}</div>}
-      {hiddenCols.length > 0 && <div className="mb-1 text-[10px] text-slate-500">{hiddenCols.length} hidden column(s): {hiddenCols.join(', ')} · <button className="text-cyan-400" onClick={() => setHidden((h) => ({ ...h, [tkey]: [] }))}>show all</button></div>}
+      {hiddenCols.length > 0 && <div className="mb-1 text-xs text-slate-400">{hiddenCols.length} hidden column(s): {hiddenCols.join(', ')} · <button className="text-teal-400" onClick={() => setHidden((h) => ({ ...h, [tkey]: [] }))}>show all</button></div>}
 
-      <div className={`grid gap-2 ${showEditor ? 'grid-cols-[minmax(0,1fr)_18rem]' : 'grid-cols-1'}`}>
-        <div className="min-w-0">
-          <div ref={gridRef} tabIndex={0} onKeyDown={onGridKey} className="overflow-auto border border-slate-800 rounded max-h-[58vh] focus:outline-none focus:border-slate-700">
+      <div className={`grid gap-2 @md:min-h-0 @md:flex-1 ${showEditor ? '@3xl:grid-cols-[minmax(0,1fr)_15rem] @3xl:grid-rows-[minmax(0,1fr)]' : 'grid-cols-1 @3xl:grid-rows-[minmax(0,1fr)]'}`}>
+        <div className="flex min-h-0 min-w-0 flex-col">
+          <div ref={gridRef} tabIndex={0} onKeyDown={onGridKey} className="max-h-[60vh] min-h-[10rem] overflow-auto border border-slate-800 rounded focus:outline-none focus:border-slate-700 @md:max-h-none @md:flex-1">
             <table className="text-xs font-mono border-collapse min-w-full select-none">
               <thead className="sticky top-0 bg-slate-900 z-10">
                 <tr>
-                  <th className="px-2 py-1 text-right text-slate-600 border-b border-r border-slate-800 w-12 font-normal">{meta?.key.keyCols[0] === '_rowid_' ? 'rowid' : '#'}</th>
+                  <th className="px-2 py-1 text-right text-slate-400 border-b border-r border-slate-800 w-12 font-normal">{meta?.key.keyCols[0] === '_rowid_' ? 'rowid' : '#'}</th>
                   {vis.map((ci) => {
                     const c = data.columns[ci];
                     const s = sort.findIndex((x) => x.column === c);
@@ -480,15 +487,15 @@ export default function BrowseTab({ session, target }) {
                         title={`${info?.type || 'untyped'}${info?.pk ? ' · primary key' : ''}${info?.notnull ? ' · NOT NULL' : ''}${fk ? ` · references ${fk.table}(${fk.to})` : ''}${fmt[c] ? ` · shown as ${DISPLAY_FORMATS.find((f) => f.id === fmt[c])?.label}` : ''} — click to sort, Shift+click to add, right-click for options`}
                         className="px-2 py-1 text-left text-slate-200 border-b border-r border-slate-800 whitespace-nowrap cursor-pointer hover:bg-slate-800 font-semibold">
                         {info?.pk ? <KeyRound size={10} className="inline mr-1 text-amber-400" /> : null}{fk ? <Link2 size={10} className="inline mr-1 text-sky-400" /> : null}{c}
-                        {fmt[c] ? <span className="ml-1 text-[9px] text-violet-400">fmt</span> : null}
-                        {s >= 0 && <span className="ml-1 text-cyan-400">{sort[s].dir === 'asc' ? <ArrowUp size={10} className="inline" /> : <ArrowDown size={10} className="inline" />}{sort.length > 1 ? <sup>{s + 1}</sup> : null}</span>}
+                        {fmt[c] ? <span className="ml-1 text-xs text-violet-400">fmt</span> : null}
+                        {s >= 0 && <span className="ml-1 text-teal-400">{sort[s].dir === 'asc' ? <ArrowUp size={10} className="inline" /> : <ArrowDown size={10} className="inline" />}{sort.length > 1 ? <sup>{s + 1}</sup> : null}</span>}
                       </th>
                     );
                   })}
                 </tr>
                 {showFilters && (
                   <tr>
-                    <th className="px-1 py-0.5 border-b border-r border-slate-800 bg-slate-900"><Filter size={10} className="inline text-slate-600" /></th>
+                    <th className="px-1 py-0.5 border-b border-r border-slate-800 bg-slate-900"><Filter size={10} className="inline text-slate-400" /></th>
                     {vis.map((ci) => {
                       const c = data.columns[ci];
                       return <th key={c} className="px-1 py-0.5 border-b border-r border-slate-800 bg-slate-900 font-normal"><FilterInput value={filters[c]} onChange={(v) => { setFilters((f) => ({ ...f, [c]: v })); setPage(0); }} placeholder="Filter" /></th>;
@@ -498,8 +505,8 @@ export default function BrowseTab({ session, target }) {
               </thead>
               <tbody>
                 {data?.rows.map((row, ri) => (
-                  <tr key={ri} className={selRows.has(ri) ? 'bg-cyan-950/50' : 'odd:bg-slate-900/30 hover:bg-slate-800/30'}>
-                    <td onClick={(e) => toggleRow(ri, e)} onContextMenu={(e) => { if (!selRows.has(ri)) toggleRow(ri, e); cellMenu(e, ri, vis[0]); }} className="px-2 py-0.5 text-right text-slate-500 border-b border-r border-slate-900 cursor-pointer hover:text-cyan-300">
+                  <tr key={ri} className={selRows.has(ri) ? 'bg-teal-950/50' : 'odd:bg-slate-900/30 hover:bg-slate-800/30'}>
+                    <td onClick={(e) => toggleRow(ri, e)} onContextMenu={(e) => { if (!selRows.has(ri)) toggleRow(ri, e); cellMenu(e, ri, vis[0]); }} className="px-2 py-0.5 text-right text-slate-400 border-b border-r border-slate-900 cursor-pointer hover:text-teal-300">
                       {data.rowids ? data.rowids[ri] : page * pageSize + ri + 1}
                     </td>
                     {vis.map((ci) => {
@@ -508,7 +515,7 @@ export default function BrowseTab({ session, target }) {
                       const sel = inRange(ri, ci);
                       if (editing && editing.r === ri && editing.c === ci) {
                         return (
-                          <td key={ci} className="p-0 border-b border-r border-cyan-700">
+                          <td key={ci} className="p-0 border-b border-r border-teal-700">
                             <input autoFocus value={editing.text} onChange={(e) => setEditing({ ...editing, text: e.target.value })}
                               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); finishEdit(true); } else if (e.key === 'Escape') { e.preventDefault(); finishEdit(false); } e.stopPropagation(); }}
                               onBlur={() => finishEdit(true)} className="w-full min-w-[8rem] bg-slate-950 px-2 py-0.5 text-xs font-mono text-white outline-none select-text" />
@@ -522,12 +529,12 @@ export default function BrowseTab({ session, target }) {
                         <td key={ci} onMouseDown={(e) => { if (e.button === 0) clickCell(e, ri, ci); }} onMouseEnter={(e) => { if (e.buttons === 1 && anchor && !editing) setFocus({ r: ri, c: ci }); }}
                           onDoubleClick={() => startEdit(ri, ci)} onContextMenu={(e) => cellMenu(e, ri, ci)}
                           title={typeof v === 'string' && v.length > 40 ? v.slice(0, 1000) : fk ? 'Ctrl+click to jump to the referenced row' : undefined}
-                          className={`px-2 py-0.5 border-b border-r border-slate-900 max-w-[22rem] truncate cursor-default ${p.cls} ${fk ? 'underline decoration-sky-700 decoration-dotted underline-offset-2' : ''} ${generated(ci) ? 'opacity-70' : ''} ${sel ? 'bg-cyan-950/50' : ''} ${isFocus ? 'outline outline-1 -outline-offset-1 outline-cyan-500' : ''}`}>{p.text}</td>
+                          className={`px-2 py-0.5 border-b border-r border-slate-900 max-w-[22rem] truncate cursor-default ${p.cls} ${fk ? 'underline decoration-sky-700 decoration-dotted underline-offset-2' : ''} ${generated(ci) ? 'opacity-70' : ''} ${sel ? 'bg-teal-950/50' : ''} ${isFocus ? 'outline outline-1 -outline-offset-1 outline-teal-500' : ''}`}>{p.text}</td>
                       );
                     })}
                   </tr>
                 ))}
-                {data && data.rows.length === 0 && <tr><td colSpan={vis.length + 1} className="px-2 py-4 text-center text-slate-600">No rows{hasFilter ? ' match the filter' : ''}.</td></tr>}
+                {data && data.rows.length === 0 && <tr><td colSpan={vis.length + 1} className="px-2 py-4 text-center text-slate-400">No rows{hasFilter ? ' match the filter' : ''}.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -535,14 +542,14 @@ export default function BrowseTab({ session, target }) {
           <div className="flex items-center gap-1.5 mt-2 text-xs flex-wrap">
             <button className={btn} disabled={page === 0} onClick={() => setPage(0)}><ChevronsLeft size={12} /></button>
             <button className={btn} disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeft size={12} /></button>
-            <span className="text-gray-400">{total ? `${(page * pageSize + 1).toLocaleString()} – ${Math.min(total, (page + 1) * pageSize).toLocaleString()} of ${total.toLocaleString()}` : '0 rows'}</span>
+            <span className="text-slate-300">{total ? `${(page * pageSize + 1).toLocaleString()} – ${Math.min(total, (page + 1) * pageSize).toLocaleString()} of ${total.toLocaleString()}` : '0 rows'}</span>
             <button className={btn} disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}><ChevronRight size={12} /></button>
             <button className={btn} disabled={page + 1 >= pages} onClick={() => setPage(pages - 1)}><ChevronsRight size={12} /></button>
             <select value={pageSize} onChange={(e) => { setPageSize(+e.target.value); setPage(0); }} className={input}>{PAGE_SIZES.map((n) => <option key={n} value={n}>{n} / page</option>)}</select>
-            <span className="ml-2 text-slate-500">Go to</span>
+            <span className="ml-2 text-slate-400">Go to</span>
             <input value={gotoRow} onChange={(e) => setGotoRow(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && goto()} className={input + ' w-20'} placeholder="row #" />
-            {typeof ref === 'object' && ref && <span className="inline-flex items-center gap-1 text-[10px] text-sky-400"><Database size={10} /> attached: {ref.schema}</span>}
-            <span className="ml-auto text-[10px] text-slate-500">
+            {typeof ref === 'object' && ref && <span className="inline-flex items-center gap-1 text-xs text-sky-400"><Database size={10} /> attached: {ref.schema}</span>}
+            <span className="ml-auto text-xs text-slate-400">
               {editable ? 'Double-click / Enter to edit · Shift+click or drag to select a range · right-click for more' : session.readOnly ? 'Database opened read-only' : 'Read-only (view or table without a usable key)'}
             </span>
           </div>

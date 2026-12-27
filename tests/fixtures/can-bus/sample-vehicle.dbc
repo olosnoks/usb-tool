@@ -1,0 +1,30 @@
+VERSION "sample"
+
+BO_ 192 ENGINE: 8 ECM
+ SG_ EngineSpeed : 0|16@1+ (0.25,0) [0|8000] "rpm" DASH
+ SG_ Throttle : 16|8@1+ (0.5,0) [0|100] "%" DASH
+ SG_ EngineLoad : 24|8@1+ (0.5,0) [0|100] "%" DASH
+ SG_ CoolantTemp : 32|8@1+ (1,-40) [-40|215] "degC" DASH
+
+BO_ 208 MOTION: 8 ABS
+ SG_ VehicleSpeed : 0|16@1+ (0.01,0) [0|300] "km/h" DASH
+ SG_ WheelFL : 16|16@1+ (0.01,0) [0|300] "km/h" DASH
+ SG_ WheelFR : 32|16@1+ (0.01,0) [0|300] "km/h" DASH
+
+BO_ 416 STEERING: 4 EPS
+ SG_ SteeringAngle : 0|16@1- (0.1,0) [-720|720] "deg" DASH
+ SG_ Counter : 24|4@1+ (1,0) [0|15] "" DASH
+
+BO_ 688 BODY: 3 BCM
+ SG_ Gear : 0|4@1+ (1,0) [0|8] "" DASH
+ SG_ DriverDoorOpen : 8|1@1+ (1,0) [0|1] "" DASH
+ SG_ Headlights : 9|1@1+ (1,0) [0|1] "" DASH
+ SG_ LeftIndicator : 10|1@1+ (1,0) [0|1] "" DASH
+
+BO_ 992 CLUSTER: 6 IPC
+ SG_ FuelLevel : 0|8@1+ (0.5,0) [0|100] "%" DASH
+ SG_ Battery : 8|8@1+ (0.1,0) [0|25] "V" DASH
+ SG_ Odometer : 16|32@1+ (0.1,0) [0|1000000] "km" DASH
+
+VAL_ 688 Gear 0 "Park" 1 "Reverse" 2 "Neutral" 3 "Drive" ;
+VAL_ 688 DriverDoorOpen 0 "closed" 1 "open" ;

@@ -211,16 +211,115 @@ export function applyChannelScale(v, cfg) {
 // Spectrum
 // ---------------------------------------------------------------------------------------
 
-/** Median inter-sample rate in Hz from point timestamps, or null if not measurable. */
+/**
+ * Sample rate in Hz from point timestamps, or null if not measurable. Serial data arrives in
+ * bursts (several lines share one chunk timestamp), so this averages over the elapsed time
+ * and leaves out pauses (gaps over five times the typical step) instead of taking one step.
+ */
 export function estimateSampleRate(points) {
-  const dts = [];
-  for (let i = 1; i < points.length; i++) {
-    const dt = points[i].t - points[i - 1].t;
-    if (dt > 0) dts.push(dt);
+  const steps = [];
+  for (let i = 1; i < points.length; i++) steps.push(points[i].t - points[i - 1].t);
+  const moving = steps.filter((dt) => dt > 0).sort((a, b) => a - b);
+  if (moving.length < 3) return null;
+  const limit = moving[Math.floor(moving.length / 2)] * 5;
+  let count = 0; let time = 0;
+  for (const dt of steps) if (dt >= 0 && dt <= limit) { count += 1; time += dt; }
+  return time > 0 ? (1000 * count) / time : null;
+}
+
+// ---------------------------------------------------------------------------------------
+// Filter, measurements, vertical axis, autoset
+// ---------------------------------------------------------------------------------------
+
+const isNum = (v) => v !== undefined && Number.isFinite(v);
+
+/** Trailing moving average over the last `n` numeric samples; gaps stay gaps. */
+export function movingAverage(values, n) {
+  if (!(n > 1)) return values;
+  const ring = [];
+  let sum = 0;
+  return values.map((v) => {
+    if (!isNum(v)) return undefined;
+    ring.push(v);
+    sum += v;
+    if (ring.length > n) sum -= ring.shift();
+    return sum / ring.length;
+  });
+}
+
+/**
+ * Oscilloscope-style measurements. Frequency counts rising swings through a hysteresis band
+ * (below mid - 25 % of peak-to-peak, then above mid + 25 %), so modest noise is not counted.
+ * It needs two such swings and a sample rate; without them `freq` and `period` are null.
+ */
+export function measure(values, sampleRate) {
+  const st = channelStats(values);
+  if (!st) return null;
+  const vpp = st.max - st.min;
+  const mid = (st.max + st.min) / 2;
+  const high = mid + vpp * 0.25;
+  let armed = false; let prev; let prevI = 0; let first = null; let last = null; let crossings = 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (!isNum(v)) continue;
+    if (v <= mid - vpp * 0.25) armed = true;
+    else if (armed && v >= high) {
+      const at = prev !== undefined && v !== prev ? prevI + ((high - prev) / (v - prev)) * (i - prevI) : i;
+      if (first === null) first = at;
+      last = at;
+      crossings += 1;
+      armed = false;
+    }
+    prev = v;
+    prevI = i;
   }
-  if (dts.length < 3) return null;
-  dts.sort((a, b) => a - b);
-  return 1000 / dts[Math.floor(dts.length / 2)];
+  const periodSamples = vpp > 0 && crossings >= 2 ? (last - first) / (crossings - 1) : null;
+  const period = periodSamples && sampleRate > 0 ? periodSamples / sampleRate : null;
+  return { ...st, vpp, mid, periodSamples, period, freq: period ? 1 / period : null };
+}
+
+/** Round up to 1, 2 or 5 times a power of ten. */
+export function niceStep(x) {
+  if (!(x > 0) || !Number.isFinite(x)) return 1;
+  const base = 10 ** Math.floor(Math.log10(x));
+  const f = x / base;
+  return (f <= 1.000001 ? 1 : f <= 2.000001 ? 2 : f <= 5.000001 ? 5 : 10) * base;
+}
+
+/** Shared vertical axis for `divs` divisions: { perDiv, center }. */
+export function verticalAxis(arrays, { auto = true, min = 0, max = 100, divs = 8 } = {}) {
+  if (!auto) return { perDiv: (max - min) / divs || 1, center: (max + min) / 2 };
+  let lo = Infinity; let hi = -Infinity;
+  for (const arr of arrays) for (const v of arr) { if (!isNum(v)) continue; if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (lo === Infinity) return { perDiv: 1, center: 0 };
+  const perDiv = niceStep((hi - lo || Math.abs(hi) || 1) / (divs - 1));
+  return { perDiv, center: Math.round((hi + lo) / 2 / perDiv) * perDiv };
+}
+
+export const WINDOW_SIZES = [50, 100, 150, 300, 500, 1000, 5000];
+
+/**
+ * Autoset: pick the first periodic channel as trigger source, its mid level (raw units) and
+ * the smallest window holding three periods. Null when no channel repeats.
+ */
+export function autosetPlan(points, channelCount) {
+  for (let ch = 0; ch < channelCount; ch++) {
+    const m = measure(points.map((p) => p.values[ch]), 0);
+    if (!m?.periodSamples) continue;
+    const windowSize = WINDOW_SIZES.find((n) => n >= m.periodSamples * 3) || WINDOW_SIZES[WINDOW_SIZES.length - 1];
+    return { channel: ch, level: Number(m.mid.toPrecision(4)), windowSize };
+  }
+  return null;
+}
+
+/** Run the edge trigger over a finished recording: the last complete capture (first if single). */
+export function captureFrom(points, cfg) {
+  const t = createTrigger();
+  t.configure({ ...cfg, enabled: true });
+  t.arm();
+  const seen = [];
+  for (const p of points) { seen.push(p); t.feed(seen); }
+  return t.capture;
 }
 
 /**
@@ -279,6 +378,61 @@ export function buildPlotCsv(points, labels) {
   return [header, ...rows].join('\n');
 }
 
+function csvRow(line) {
+  const cells = [];
+  let cell = ''; let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quoted) {
+      if (c !== '"') cell += c;
+      else if (line[i + 1] === '"') { cell += '"'; i += 1; }
+      else quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { cells.push(cell); cell = ''; }
+    else cell += c;
+  }
+  cells.push(cell);
+  return cells.map((x) => x.trim());
+}
+
+/**
+ * Read a CSV back: the plotter's own export, or any numeric CSV with or without a header row.
+ * Returns { points, names }. Without a time column every t is 0 (sample rate unknown).
+ * Throws with the line and column of the first bad cell.
+ */
+export function parsePlotCsv(text) {
+  const lines = String(text).replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+  const rows = lines.map((l, i) => ({ n: i + 1, l })).filter((r) => r.l.trim());
+  if (!rows.length) throw new Error('The file is empty');
+  const first = csvRow(rows[0].l);
+  const hasHeader = first.some((c) => c !== '' && !Number.isFinite(Number(c)));
+  const header = hasHeader ? first : first.map((_, i) => `CH ${i}`);
+  const msCol = header.indexOf('epoch_ms');
+  const isoCol = header.indexOf('timestamp');
+  const cols = header.map((_, i) => i).filter((i) => i !== msCol && i !== isoCol);
+  if (!cols.length) throw new Error('Line 1: no channel columns');
+  const points = [];
+  for (const { n, l } of rows.slice(hasHeader ? 1 : 0)) {
+    const cells = csvRow(l);
+    const values = cols.map((i) => {
+      const c = cells[i];
+      if (c === undefined || c === '') return undefined;
+      const v = Number(c);
+      if (!Number.isFinite(v)) throw new Error(`Line ${n}, column ${i + 1}: "${c.slice(0, 20)}" is not a number`);
+      return v;
+    });
+    let t = 0;
+    if (msCol >= 0) t = Number(cells[msCol]) || 0;
+    else if (isoCol >= 0) t = Date.parse(cells[isoCol]) || 0;
+    if (values.some((v) => v !== undefined)) points.push({ t, values });
+  }
+  if (!points.length) throw new Error('No numeric rows found');
+  return {
+    points: points.slice(-MAX_POINTS),
+    names: cols.map((i) => (/^CH \d+$/.test(header[i]) ? undefined : header[i]))
+  };
+}
+
 export const CONFIG_VERSION = 1;
 
 export function serializePlotConfig(cfg) {
@@ -296,7 +450,13 @@ export function parsePlotConfig(text) {
   if (o.channelCfg && typeof o.channelCfg === 'object') {
     for (const [k, v] of Object.entries(o.channelCfg)) {
       if (!/^\d+$/.test(k) || !v || typeof v !== 'object') continue;
-      chCfg[k] = { scale: num(v.scale, 1), offset: num(v.offset, 0), unit: typeof v.unit === 'string' ? v.unit.slice(0, 12) : '' };
+      const c = { scale: num(v.scale, 1), offset: num(v.offset, 0), unit: typeof v.unit === 'string' ? v.unit.slice(0, 12) : '' };
+      if (typeof v.name === 'string' && v.name) c.name = v.name.slice(0, 24);
+      if (num(v.color, -1) >= 0) c.color = Math.floor(num(v.color, 0));
+      if (num(v.vdiv, 0) > 0) c.vdiv = num(v.vdiv, 0);
+      if (num(v.pos, 0) !== 0) c.pos = Math.min(8, Math.max(-8, num(v.pos, 0)));
+      if (num(v.avg, 0) > 1) c.avg = Math.min(64, Math.floor(num(v.avg, 0)));
+      chCfg[k] = c;
     }
   }
   const trig = o.trigger && typeof o.trigger === 'object' ? o.trigger : {};

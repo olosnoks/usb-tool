@@ -504,12 +504,18 @@ export function parse80211Frame(inputBuffer) {
   let bssColorDisabled = false;
   const roaming = { k: false, v: false, r: false };
   const tagSequence = [];
+  // Raw tagged elements of beacons / probe responses, for the detail pane
+  const elements = [];
+  let beaconInterval = null;
+  let capInfoValue = null;
 
   // Security extraction and tagged parameters for Beacons and Probe Responses
   if ((subtype === 8 || subtype === 5) && buffer.length >= macOffset + 36) {
     // Capability Information at macOffset + 34 (2 bytes uint16 LE)
     const capInfo = buffer[macOffset + 34] | (buffer[macOffset + 35] << 8);
     const hasPrivacy = (capInfo & 0x0010) !== 0; // Bit 4: Privacy
+    capInfoValue = capInfo;
+    beaconInterval = buffer[macOffset + 32] | (buffer[macOffset + 33] << 8);
 
     if (!hasPrivacy) {
       security = 'Open';
@@ -532,6 +538,12 @@ export function parse80211Frame(inputBuffer) {
 
       if (tagDataEnd > buffer.length) break;
       tagSequence.push(tagNum);
+      if (elements.length < 64) {
+        elements.push({
+          id: tagNum,
+          data: Array.from(buffer.slice(tagDataStart, tagDataEnd), (b) => b.toString(16).padStart(2, '0')).join('')
+        });
+      }
 
       // Tag 0: SSID
       if (tagNum === 0 && !foundSsid) {
@@ -555,6 +567,11 @@ export function parse80211Frame(inputBuffer) {
 
       // Tag 3: DS Parameter Set (Channel)
       if (tagNum === 3 && tagLen >= 1) {
+        channel = buffer[tagDataStart];
+      }
+
+      // Tag 61: HT Operation primary channel (5 GHz beacons often omit the DS set)
+      if (tagNum === 61 && tagLen >= 1 && buffer[tagDataStart] > 0) {
         channel = buffer[tagDataStart];
       }
 
@@ -739,6 +756,9 @@ export function parse80211Frame(inputBuffer) {
     reasonDescription,
     tagSequence,
     signature,
+    elements,
+    beaconInterval,
+    capInfo: capInfoValue,
     timestamp: timeStr,
     lastSeen: timeStr,
     vendor: lookupVendor(stationMac || sourceMac),

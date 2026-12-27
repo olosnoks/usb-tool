@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { improvFrame, improvRpc, improvWifiSettings, improvStrings, ImprovParser, IMPROV_TYPE, IMPROV_CMD,
-  parseCwlapLine, parseMicropythonScan } from '../src/utils/improvSerial';
+  parseCwlapLine, parseMicropythonScan,
+  atJoinCommand, credentialProblem, decodeNetworkState, describeFrame, pyJoinScript, toHex } from '../src/utils/improvSerial';
 
 const enc = new TextEncoder();
 const result = (cmd, strings) => { const s = improvStrings(strings); return improvFrame(IMPROV_TYPE.RESULT, [cmd, s.length, ...s]); };
@@ -42,5 +43,47 @@ describe('Improv serial', () => {
     expect(parseCwlapLine('OK')).toBe(null);
     const mp = parseMicropythonScan("SCAN_RES: [(b'Home', b'\\x12\\x34V\\x78\\x9a\\xbc', 6, -48, 3, False), (b'Guest', b'\\x00\\x11\"3DU', 11, -77, 0, False)]");
     expect(mp).toEqual([{ ssid: 'Home', rssi: -48, secure: true }, { ssid: 'Guest', rssi: -77, secure: false }]);
+  });
+});
+
+describe('Improv protocol log and fallbacks', () => {
+  const secret = 'hunter2-secret';
+  const secretHex = toHex(enc.encode(secret));
+
+  it('never puts the password, its length or the checksum in the log', () => {
+    const frame = improvWifiSettings('Lab', secret);
+    for (const ok of [true, false]) {
+      const out = JSON.stringify(describeFrame(frame, ok));
+      expect(out).not.toContain(secret);
+      expect(out).not.toContain(secretHex);
+      expect(describeFrame(frame, ok).hex).toMatch(/••••••••$/);
+    }
+    expect(describeFrame(frame).detail).toContain('SSID "Lab"');
+    // Same text whatever the password length.
+    expect(describeFrame(improvWifiSettings('Lab', 'x')).hex).toBe(describeFrame(frame).hex);
+  });
+
+  it('hands every frame to the log with its checksum status', () => {
+    const seen = [];
+    const bad = improvFrame(IMPROV_TYPE.STATE, [0x04]); bad[bad.length - 1] ^= 0xff;
+    new ImprovParser((f, ok) => seen.push([f.length, ok])).push(Uint8Array.from([...bad, ...improvFrame(IMPROV_TYPE.STATE, [2])]));
+    expect(seen).toEqual([[11, false], [11, true]]);
+  });
+
+  it('decodes network state', () => {
+    expect(decodeNetworkState(['7', 'http://a'])).toEqual({ flags: 7, online: true, interfaces: ['Wi-Fi', 'Ethernet'], urls: ['http://a'] });
+  });
+
+  it('escapes credentials for ESP-AT and MicroPython', () => {
+    expect(atJoinCommand('a"b', 'c,d\\e')).toBe('AT+CWJAP="a\\"b","c\\,d\\\\e"\r\n');
+    expect(pyJoinScript("it's", "p'w")).toContain("w.connect('it\\'s', 'p\\'w')");
+  });
+
+  it('refuses credentials that cannot be sent', () => {
+    expect(credentialProblem('', '')).toMatch(/Choose/);
+    expect(credentialProblem('a', 'b\nc')).toMatch(/Line breaks/);
+    expect(credentialProblem('x'.repeat(33), '')).toMatch(/32/);
+    expect(credentialProblem('net', 'x'.repeat(65))).toMatch(/64/);
+    expect(credentialProblem('net', '')).toBe('');
   });
 });

@@ -189,12 +189,12 @@ export default function TopologyView({
   // If no nodes discovered yet
   if (totalNodes === 0) {
     return (
-      <div className="p-12 text-center text-slate-500 text-xs space-y-3">
+      <div className="p-12 text-center text-slate-400 text-xs space-y-3">
         <div className="inline-flex p-3 rounded-full bg-slate-900 border border-slate-800 text-slate-400">
           <Network className="w-8 h-8 opacity-60" />
         </div>
         <div className="text-slate-400 font-semibold">No active nodes in topology</div>
-        <div className="text-slate-600 max-w-sm mx-auto">
+        <div className="text-slate-400 max-w-sm mx-auto">
           Start monitoring or check "Simulate RF" to begin discovering Access Points and client stations.
         </div>
       </div>
@@ -210,13 +210,13 @@ export default function TopologyView({
             <Network className="w-4 h-4 text-cyan-400" />
             <span>Interactive Network Topology</span>
           </span>
-          <span className="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 border border-slate-700 font-mono">
+          <span className="px-2 py-0.5 rounded text-xs bg-slate-800 text-slate-300 border border-slate-700 font-mono">
             {totalNodes} / 50 Nodes ({apList.length} APs, {clientList.length} STAs)
           </span>
         </div>
 
         {/* Legend */}
-        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
           <div className="flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50"></span>
             <span>WPA3 (Secure)</span>
@@ -415,7 +415,7 @@ export default function TopologyView({
       </div>
 
       {/* Footer Info Strip */}
-      <div className="px-4 py-2 bg-slate-900/60 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
+      <div className="px-4 py-2 bg-slate-900/60 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
         <div>
           Click any AP or Client station to inspect detailed hardware metrics in the side-panel.
         </div>

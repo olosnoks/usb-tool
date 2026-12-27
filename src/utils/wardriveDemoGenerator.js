@@ -873,7 +873,9 @@ export function generateDemoAps(options = {}) {
       distanceToNextApKm = stepDistKm;
 
       if (pointCounter > 1) {
-        currentTime = new Date(currentTime.getTime() + timeStepSeconds * 1000);
+        // From the start each time: adding per step would drop a fraction of a
+        // millisecond on every row and drift by minutes on very large sets.
+        currentTime = new Date(driveStartTime.getTime() + (pointCounter - 1) * timeStepSeconds * 1000);
       }
 
       // Generate authentic AP identity based on chosen profile (Xfinity, AT&T, ISP mix, or prefix)
@@ -1126,7 +1128,8 @@ export function exportPythonScriptSource({
   flipH = false,
   flipV = false,
   ssidMode = 'prefix',
-  includePreheader = true
+  includePreheader = true,
+  seed = 42
 } = {}) {
   const scale = Number(letterScale) || 1.0;
   const scaledW = Number((letterW * scale).toFixed(6));
@@ -1440,7 +1443,7 @@ def generate_aps(text):
 
     current_time = START_TIME
     point_counter = 1
-    random.seed(42)
+    random.seed(${Number.isFinite(Number(seed)) ? Math.trunc(Number(seed)) : 42})
     seen = set()
     ssid_prefix = text.replace(" ", "_").upper()
 
@@ -1536,8 +1539,9 @@ if __name__ == "__main__":
     aps = generate_aps(user_text)
     
     filename_base = "".join(c if c.isalnum() else "_" for c in user_text).lower()
-    wigle_filename = f"{filename_base}_wigle.csv"
-    test_filename = f"{filename_base}_test.csv"
+    # SYNTHETIC_ prefix: these files must never pass for real survey logs by name.
+    wigle_filename = f"SYNTHETIC_{filename_base}_wigle.csv"
+    test_filename = f"SYNTHETIC_{filename_base}_kepler.csv"
     print("NOTE: output is SYNTHETIC demo data. Do not upload it to WiGLE.net.")
     
     write_wigle(aps, wigle_filename)

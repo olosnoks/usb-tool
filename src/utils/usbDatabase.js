@@ -105,20 +105,6 @@ export const USB_CHIP_DATABASE = {
   },
 
   // Espressif Native USB
-  '303a:1001': {
-    manufacturer: 'Espressif Systems',
-    chip: 'ESP32-S3 / C3 / C6 USB Serial/JTAG Controller',
-    voltage: '3.3V Logic',
-    autoReset: 'Native Direct USB (No USB-UART bridge chip required)',
-    notes: 'Integrated inside ESP32-S3 and C3 chips. Provides CDC serial and JTAG interface.'
-  },
-  '303a:0002': {
-    manufacturer: 'Espressif Systems',
-    chip: 'ESP32-S2 USB CDC Serial',
-    voltage: '3.3V Logic',
-    autoReset: 'Native USB Peripheral',
-    notes: 'Native OTG USB controller on ESP32-S2.'
-  },
 
   // Raspberry Pi
   '2e8a:000a': {
@@ -128,9 +114,9 @@ export const USB_CHIP_DATABASE = {
     autoReset: '1200 bps touch pulse enters USB BOOTSEL mode',
     notes: 'RP2040 MicroPython / CircuitPython default serial communication port.'
   },
-  '2e8a:0005': {
-    manufacturer: 'Raspberry Pi Foundation',
-    chip: 'Picoprobe / Debug Probe CMSIS-DAP + VCP',
+  '2e8a:000c': {
+    manufacturer: 'Raspberry Pi',
+    chip: 'Raspberry Pi Debug Probe (CMSIS-DAP + UART)',
     voltage: '3.3V Logic',
     autoReset: 'SWD + UART Dual Interface',
     notes: 'Official Raspberry Pi hardware debug probe.'

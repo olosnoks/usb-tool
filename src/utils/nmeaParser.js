@@ -36,6 +36,12 @@ export function nmeaToDecimal(rawCoord, direction) {
   return Number(dec.toFixed(6));
 }
 
+// A missing field stays unknown: nothing is filled in.
+const numOrNull = (v) => {
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : null;
+};
+
 /**
  * Parses NMEA sentence
  * Supports $GPGGA, $GNGGA, $GPRMC, $GNRMC
@@ -60,8 +66,8 @@ export function parseNmeaSentence(line) {
     const lonDir = parts[5];
     const fixQuality = parseInt(parts[6], 10) || 0;
     const satellites = parseInt(parts[7], 10) || 0;
-    const hdop = parseFloat(parts[8]) || 1.0;
-    const altitude = parseFloat(parts[9]) || 0;
+    const hdop = numOrNull(parts[8]);
+    const altitude = numOrNull(parts[9]);
 
     const lat = nmeaToDecimal(rawLat, latDir);
     const lon = nmeaToDecimal(rawLon, lonDir);
@@ -97,14 +103,15 @@ export function parseNmeaSentence(line) {
     const latDir = parts[4];
     const rawLon = parts[5];
     const lonDir = parts[6];
-    const speedKnots = parseFloat(parts[7]) || 0;
-    const course = parseFloat(parts[8]) || 0; // heading in degrees
+    const speedKnots = numOrNull(parts[7]);
+    const course = numOrNull(parts[8]); // heading in degrees
     const dateStr = parts[9];
 
     const lat = nmeaToDecimal(rawLat, latDir);
     const lon = nmeaToDecimal(rawLon, lonDir);
-    const speedKmh = Number((speedKnots * 1.852).toFixed(1));
-    const speedMph = Number((speedKnots * 1.15078).toFixed(1));
+    const speedKmh = speedKnots === null ? null : Number((speedKnots * 1.852).toFixed(1));
+    const speedMph = speedKnots === null ? null : Number((speedKnots * 1.15078).toFixed(1));
+    const time = /^\d{6}/.test(rawTime || '') ? `${rawTime.slice(0, 2)}:${rawTime.slice(2, 4)}:${rawTime.slice(4, 6)} UTC` : '';
 
     return {
       type: 'RMC',
@@ -116,7 +123,8 @@ export function parseNmeaSentence(line) {
       speedMph,
       heading: course,
       status: status === 'A' ? 'Active' : 'Void',
-      date: dateStr
+      date: dateStr,
+      time
     };
   }
 

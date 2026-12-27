@@ -253,6 +253,46 @@ export async function sendPaced(bytes, { unit = 'char', delayMs = 0, sendRaw, si
   return { sent, total, cancelled: false };
 }
 
+// ---------------------------------------------------------------------------
+// Hex dump view
+// ---------------------------------------------------------------------------
+
+const utf8 = new TextEncoder();
+
+/** The bytes behind a log entry: what was on the wire, else its text as UTF-8. */
+export function entryBytes(entry) {
+  return entry?.rawBytes ? Array.from(entry.rawBytes) : Array.from(utf8.encode(String(entry?.text ?? '')));
+}
+
+/**
+ * Split RX/TX entries into hex-dump rows of at most `width` bytes. Offsets count
+ * per direction from the start of the view. SYS entries carry no wire bytes and
+ * are skipped. A row never mixes two entries, so its time and direction are real.
+ */
+export function hexDumpRows(entries, width = 16) {
+  const next = { rx: 0, tx: 0 };
+  const rows = [];
+  for (const entry of entries) {
+    if (entry.type !== 'rx' && entry.type !== 'tx') continue;
+    const bytes = entryBytes(entry);
+    for (let i = 0; i < bytes.length; i += width) {
+      const part = bytes.slice(i, i + width);
+      rows.push({
+        id: `${entry.id}:${i}`,
+        entryId: entry.id,
+        type: entry.type,
+        timestamp: entry.timestamp,
+        offset: next[entry.type] + i,
+        bytes: part,
+        hex: part.map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' '),
+        ascii: part.map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.')).join(''),
+      });
+    }
+    next[entry.type] += bytes.length;
+  }
+  return rows;
+}
+
 /** Ctrl-key buttons shown under the console. */
 export const CTRL_KEYS = [
   { label: 'Ctrl-C', bytes: [0x03] },

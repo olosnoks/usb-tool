@@ -221,6 +221,8 @@ export class MayhemPortaPackDriver {
     this.audioOn = false;
     this.channelOffsetHz = 0;     // listen this far from the LO centre
     this.squelchDb = -200;
+    this.bandwidthHz = null;        // NFM / AM channel filter width; null = mode default
+    this.onLostCallback = null;     // (reason) after the device disappears
     this.onAudioCallback = null;
     this.dsp = null;
 
@@ -240,6 +242,29 @@ export class MayhemPortaPackDriver {
   }
 
   setAudioMode(mode) { this.audioMode = mode; this._dspConfig({ mode }); }
+  setBandwidth(hz) { this.bandwidthHz = hz || null; this._dspConfig({ bandwidthHz: this.bandwidthHz }); }
+
+  /** With no radio attached, remember the dial so the next connect starts there. */
+  setStandbyFrequency(hz) {
+    if (this.connectionType) return;
+    this.frequency = Math.max(HACKRF_FREQ_MIN, Math.min(HACKRF_FREQ_MAX, Math.round(hz)));
+    this.notifyState();
+  }
+
+  /** The radio was unplugged: drop to offline and say why. Never throws. */
+  _lost(reason) {
+    if (!this.isConnected) return;
+    this.log(`Device lost: ${reason}.`, 'error');
+    this.disconnect().catch(() => {});
+    if (this.onLostCallback) this.onLostCallback(reason);
+  }
+
+  _watchUsb() {
+    const usb = typeof navigator !== 'undefined' ? navigator.usb : null;
+    if (!usb?.addEventListener || this._usbWatch) return;
+    this._usbWatch = (e) => { if (e.device && e.device === this.usbDevice) this._lost('the HackRF was unplugged'); };
+    usb.addEventListener('disconnect', this._usbWatch);
+  }
   disableAudio() { this.audioOn = false; this._dspConfig({ audioOn: false }); }
 
   /** Listen `hz` away from the LO centre (click-to-tune on the waterfall). */
@@ -262,7 +287,7 @@ export class MayhemPortaPackDriver {
     if (this.dsp) return this.dsp;
     const dsp = createHackRfDsp({
       sampleRate: this.sampleRate, bins: this.spectrumBins, mode: this.audioMode,
-      offsetHz: this.channelOffsetHz, audioOn: this.audioOn, squelchDb: this.squelchDb
+      offsetHz: this.channelOffsetHz, audioOn: this.audioOn, squelchDb: this.squelchDb, bandwidthHz: this.bandwidthHz
     });
     dsp.onSpectrum = (f) => {
       this.latestSpectrum = f.spec;
@@ -515,6 +540,7 @@ export class MayhemPortaPackDriver {
 
       this.isConnected = true;
       this.connectionType = 'webusb';
+      this._watchUsb();
       this.firmwareVersion = null; this.boardId = null; this.boardIdNum = null; this.boardRev = null;
 
       const pName = this.usbDevice.productName || 'HackRF One';
@@ -876,6 +902,8 @@ export class MayhemPortaPackDriver {
       }
     } finally {
       try { reader.releaseLock(); } catch (_) {}
+      // Still "connected" here means the stream ended on its own: unplugged.
+      if (this.isConnected && this.connectionType === 'serial' && this.reader === reader) this._lost('the serial port closed');
     }
   }
 
@@ -1173,6 +1201,7 @@ export class MayhemPortaPackDriver {
   }
 
   async disconnect() {
+    if (this._usbWatch) { navigator.usb?.removeEventListener?.('disconnect', this._usbWatch); this._usbWatch = null; }
     this.isConnected = false;
     this.connectionType = null;
     this._sweeping = false;

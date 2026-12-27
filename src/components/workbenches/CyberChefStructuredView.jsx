@@ -55,19 +55,19 @@ function JsonTreeNode({ keyName, value, depth = 0, isLast = true, searchQuery = 
   if (!isObject) {
     return (
       <div
-        className={`flex items-center gap-1 font-mono text-[11px] py-0.5 px-1.5 rounded transition ${
-          matchesSearch ? 'bg-amber-400/20 text-amber-200' : 'hover:bg-[#1a1d26]'
+        className={`flex items-center gap-1 font-mono text-xs py-0.5 px-1.5 rounded transition ${
+          matchesSearch ? 'bg-amber-400/20 text-amber-200' : 'hover:bg-slate-800'
         }`}
         style={{ paddingLeft: `${depth * 16 + 4}px` }}
       >
         {keyName && (
           <>
             <span className="text-slate-400">"{keyName}"</span>
-            <span className="text-slate-600 mr-1">:</span>
+            <span className="text-slate-400 mr-1">:</span>
           </>
         )}
         {valueDisplay}
-        {!isLast && <span className="text-slate-600">,</span>}
+        {!isLast && <span className="text-slate-400">,</span>}
       </div>
     );
   }
@@ -76,17 +76,17 @@ function JsonTreeNode({ keyName, value, depth = 0, isLast = true, searchQuery = 
   const isEmpty = entries.length === 0;
 
   return (
-    <div className="font-mono text-[11px] select-text">
+    <div className="font-mono text-xs select-text">
       <div
         onClick={() => setCollapsed(!collapsed)}
         className={`flex items-center gap-1 py-0.5 px-1.5 rounded cursor-pointer transition ${
-          matchesSearch ? 'bg-amber-400/20 text-amber-200' : 'hover:bg-[#1a1d26]'
+          matchesSearch ? 'bg-amber-400/20 text-amber-200' : 'hover:bg-slate-800'
         }`}
         style={{ paddingLeft: `${depth * 16 + 4}px` }}
       >
         {!isEmpty ? (
           collapsed ? (
-            <ChevronRight className="w-3 h-3 text-slate-500 shrink-0" />
+            <ChevronRight className="w-3 h-3 text-slate-400 shrink-0" />
           ) : (
             <ChevronDown className="w-3 h-3 text-cyan-400 shrink-0" />
           )
@@ -97,14 +97,14 @@ function JsonTreeNode({ keyName, value, depth = 0, isLast = true, searchQuery = 
         {keyName && (
           <>
             <span className="text-slate-300 font-bold">"{keyName}"</span>
-            <span className="text-slate-600">:</span>
+            <span className="text-slate-400">:</span>
           </>
         )}
 
         <span className="text-slate-400">
           {isArray ? '[' : '{'}
           {collapsed && (
-            <span className="text-slate-500 text-[10px] mx-1">
+            <span className="text-slate-400 text-xs mx-1">
               {entries.length} item{entries.length !== 1 ? 's' : ''}...
             </span>
           )}
@@ -113,7 +113,7 @@ function JsonTreeNode({ keyName, value, depth = 0, isLast = true, searchQuery = 
 
         <button
           onClick={copyVal}
-          className="ml-auto opacity-0 group-hover:opacity-100 hover:text-cyan-300 p-0.5 text-slate-500"
+          className="ml-auto opacity-0 group-hover:opacity-100 hover:text-cyan-300 p-0.5 text-slate-400"
           title="Copy node value"
           type="button"
         >
@@ -135,7 +135,7 @@ function JsonTreeNode({ keyName, value, depth = 0, isLast = true, searchQuery = 
           ))}
           <div style={{ paddingLeft: `${depth * 16 + 4}px` }} className="text-slate-400 py-0.5 px-1.5">
             {isArray ? ']' : '}'}
-            {!isLast && <span className="text-slate-600">,</span>}
+            {!isLast && <span className="text-slate-400">,</span>}
           </div>
         </div>
       )}
@@ -181,7 +181,7 @@ function JwtView({ data }) {
 
   if (!jwtParts) {
     return (
-      <div className="py-12 text-center text-slate-500 text-xs font-mono">
+      <div className="py-12 text-center text-slate-400 text-xs font-mono">
         Unable to decode payload as JSON Web Token (JWT).
       </div>
     );
@@ -207,52 +207,52 @@ function JwtView({ data }) {
               {isExpired ? 'Token EXPIRED at:' : 'Token VALID until:'} {expDate.toUTCString()}
             </span>
           </div>
-          <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-black/30">
+          <span className="text-xs uppercase font-bold px-2 py-0.5 rounded bg-black/30">
             {isExpired ? 'Expired' : 'Active'}
           </span>
         </div>
       )}
 
       {/* Header Card (Red/Rose) */}
-      <div className="bg-[#12141a] border border-rose-500/40 rounded-xl p-3 space-y-2">
-        <div className="flex items-center justify-between border-b border-[#232733] pb-1.5">
-          <span className="font-bold text-rose-400 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+      <div className="bg-slate-950 border border-rose-500/40 rounded-xl p-3 space-y-2">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+          <span className="font-bold text-rose-400 uppercase tracking-wider text-xs flex items-center gap-1.5">
             <Key className="w-3.5 h-3.5" />
             <span>HEADER: ALGORITHM & TOKEN TYPE</span>
           </span>
-          <span className="text-[10px] text-slate-500">RFC 7519</span>
+          <span className="text-xs text-slate-400">RFC 7519</span>
         </div>
-        <pre className="text-rose-300 text-xs bg-[#0b0d12] p-2.5 rounded-lg border border-[#1e222d] overflow-x-auto">
+        <pre className="text-rose-300 text-xs bg-slate-950 p-2.5 rounded-lg border border-slate-800 overflow-x-auto">
           {JSON.stringify(jwtParts.header, null, 2)}
         </pre>
       </div>
 
       {/* Payload Card (Purple/Violet) */}
-      <div className="bg-[#12141a] border border-purple-500/40 rounded-xl p-3 space-y-2">
-        <div className="flex items-center justify-between border-b border-[#232733] pb-1.5">
-          <span className="font-bold text-purple-400 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+      <div className="bg-slate-950 border border-purple-500/40 rounded-xl p-3 space-y-2">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+          <span className="font-bold text-purple-400 uppercase tracking-wider text-xs flex items-center gap-1.5">
             <Shield className="w-3.5 h-3.5" />
             <span>PAYLOAD: CLAIMS & USER DATA</span>
           </span>
-          <span className="text-[10px] text-slate-500">
+          <span className="text-xs text-slate-400">
             {Object.keys(jwtParts.payload || {}).length} claims
           </span>
         </div>
-        <pre className="text-purple-300 text-xs bg-[#0b0d12] p-2.5 rounded-lg border border-[#1e222d] overflow-x-auto">
+        <pre className="text-purple-300 text-xs bg-slate-950 p-2.5 rounded-lg border border-slate-800 overflow-x-auto">
           {JSON.stringify(jwtParts.payload, null, 2)}
         </pre>
       </div>
 
       {/* Signature Card (Cyan) */}
-      <div className="bg-[#12141a] border border-cyan-500/40 rounded-xl p-3 space-y-2">
-        <div className="flex items-center justify-between border-b border-[#232733] pb-1.5">
-          <span className="font-bold text-cyan-400 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+      <div className="bg-slate-950 border border-cyan-500/40 rounded-xl p-3 space-y-2">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+          <span className="font-bold text-cyan-400 uppercase tracking-wider text-xs flex items-center gap-1.5">
             <Layers className="w-3.5 h-3.5" />
             <span>SIGNATURE</span>
           </span>
-          <span className="text-[10px] text-slate-500">Base64URL</span>
+          <span className="text-xs text-slate-400">Base64URL</span>
         </div>
-        <pre className="text-cyan-300 text-xs bg-[#0b0d12] p-2.5 rounded-lg border border-[#1e222d] break-all whitespace-pre-wrap">
+        <pre className="text-cyan-300 text-xs bg-slate-950 p-2.5 rounded-lg border border-slate-800 break-all whitespace-pre-wrap">
           {jwtParts.signature || 'No signature present'}
         </pre>
       </div>
@@ -301,37 +301,37 @@ function TableView({ data }) {
 
   if (tableData.headers.length === 0) {
     return (
-      <div className="py-12 text-center text-slate-500 text-xs font-mono">
+      <div className="py-12 text-center text-slate-400 text-xs font-mono">
         No tabular data detected in output.
       </div>
     );
   }
 
   return (
-    <div className="bg-[#12141a] border border-[#282d3a] rounded-xl p-3 space-y-3 font-mono text-xs">
+    <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-3 font-mono text-xs">
       {/* Table Filter Input */}
       <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
         <div className="relative flex-1 max-w-xs">
-          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={filterQuery}
             onChange={(e) => setFilterQuery(e.target.value)}
             placeholder="Filter table rows..."
-            className="w-full bg-[#171920] border border-[#282d3a] rounded-lg pl-8 pr-3 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400"
           />
         </div>
 
-        <span className="text-[11px] text-slate-400">
+        <span className="text-xs text-slate-400">
           Showing {filteredRows.length} of {tableData.rows.length} rows
         </span>
       </div>
 
       {/* HTML Table Container */}
-      <div className="overflow-x-auto scrollbar-thin rounded-lg border border-[#1f232d] max-h-96">
-        <table className="w-full border-collapse text-[11px]">
+      <div className="overflow-x-auto scrollbar-thin rounded-lg border border-slate-800 max-h-96">
+        <table className="w-full border-collapse text-xs">
           <thead>
-            <tr className="bg-[#161822] text-slate-400 border-b border-[#262b3a] text-left">
+            <tr className="bg-slate-950 text-slate-400 border-b border-slate-800 text-left">
               {tableData.headers.map((h, i) => (
                 <th key={i} className="px-3 py-2 font-bold uppercase tracking-wider">
                   {h}
@@ -342,7 +342,7 @@ function TableView({ data }) {
           <tbody>
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={tableData.headers.length} className="text-center py-6 text-slate-500">
+                <td colSpan={tableData.headers.length} className="text-center py-6 text-slate-400">
                   No matching rows found.
                 </td>
               </tr>
@@ -350,7 +350,7 @@ function TableView({ data }) {
               filteredRows.map((row, rIdx) => (
                 <tr
                   key={rIdx}
-                  className="border-b border-[#141620] hover:bg-[#181b26] transition-colors"
+                  className="border-b border-slate-800 hover:bg-slate-800 transition-colors"
                 >
                   {row.map((cell, cIdx) => (
                     <td key={cIdx} className="px-3 py-1.5 text-slate-200 truncate max-w-xs">
@@ -393,26 +393,26 @@ export default function CyberChefStructuredView({ mode = 'tree', data }) {
   // JSON Tree View default
   if (!parsedJson) {
     return (
-      <div className="py-12 text-center text-slate-500 text-xs font-mono bg-[#12141a] rounded-xl border border-[#282d3a] p-6 space-y-2">
-        <Info className="w-6 h-6 mx-auto text-slate-600" />
+      <div className="py-12 text-center text-slate-400 text-xs font-mono bg-slate-950 rounded-xl border border-slate-800 p-6 space-y-2">
+        <Info className="w-6 h-6 mx-auto text-slate-400" />
         <p>Output is not valid JSON.</p>
-        <p className="text-[11px] text-slate-600">Apply an operation like "JSON Beautify" or output structured data to view in Tree mode.</p>
+        <p className="text-xs text-slate-400">Apply an operation like "JSON Beautify" or output structured data to view in Tree mode.</p>
       </div>
     );
   }
 
   return (
-    <div className="bg-[#12141a] border border-[#282d3a] rounded-xl p-3 space-y-3">
+    <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-3">
       {/* Search Bar for Tree */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="relative flex-1 max-w-xs">
-          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search JSON keys & values..."
-            className="w-full bg-[#171920] border border-[#282d3a] rounded-lg pl-8 pr-3 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400 font-mono"
+            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400 font-mono"
           />
         </div>
 
@@ -420,7 +420,7 @@ export default function CyberChefStructuredView({ mode = 'tree', data }) {
           onClick={() => {
             navigator.clipboard.writeText(JSON.stringify(parsedJson, null, 2));
           }}
-          className="px-2.5 py-1 bg-[#1a1d26] hover:bg-[#232733] text-slate-300 border border-[#282d3a] rounded-lg text-xs font-mono transition flex items-center gap-1.5"
+          className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-lg text-xs font-mono transition flex items-center gap-1.5"
           type="button"
         >
           <Copy className="w-3 h-3 text-slate-400" />
@@ -429,7 +429,7 @@ export default function CyberChefStructuredView({ mode = 'tree', data }) {
       </div>
 
       {/* Collapsible Tree Container */}
-      <div className="bg-[#0b0d12] border border-[#1e222d] rounded-lg p-3 max-h-[460px] overflow-y-auto scrollbar-thin">
+      <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 max-h-[460px] overflow-y-auto scrollbar-thin">
         <JsonTreeNode value={parsedJson} searchQuery={searchQuery} />
       </div>
     </div>

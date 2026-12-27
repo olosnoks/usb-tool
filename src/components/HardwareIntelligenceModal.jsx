@@ -1,24 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Cpu, 
-  Search, 
-  AlertTriangle, 
-  CheckCircle2, 
-  ExternalLink, 
-  ShieldCheck, 
-  Zap, 
-  Sliders, 
-  X,
-  Layers,
-  Info,
-  Copy,
-  Check
-} from 'lucide-react';
-import { USB_CHIP_DATABASE, identifyUsbChip, identifyUsbDevice } from '../utils/usbDatabase';
+import { BookOpen, Cpu, Search, ExternalLink, ListChecks, X, Copy, Check, PlugZap } from 'lucide-react';
+import {
+  ProductShell, Toolbar, ToolbarButton, SplitPane, EmptyState, DataTable, Chip
+} from './common/product';
+import { USB_CHIP_DATABASE, identifyUsbDevice, shortChipLabel, identifyUsbChip } from '../utils/usbDatabase';
 import { parseVidPid, formatVidPid, searchIds, lookupClass, usbIdsVersion } from '../utils/usbIds';
+import {
+  CATEGORIES, buildResults, categoryLabel, linuxDriverOf, identifyDeviceList, deviceListCsv, EXAMPLE_DEVICE_LIST
+} from '../utils/chipLookup';
 
 const hex4 = (n) => Number(n).toString(16).padStart(4, '0');
 const CLASS_QUERY = /^class\s+([0-9a-f]{2})(?:[:\s/]+([0-9a-f]{2}))?(?:[:\s/]+([0-9a-f]{2}))?$/i;
+const EXAMPLES = ['10c4:ea60', 'ch340', 'ftdi', 'USB\\VID_0403&PID_6001', 'class 08:06:50'];
+const HIT_LIMIT = 200;
 
 /** udev rule that gives the logged-in user access to a device (lsusb-style ids). */
 export function udevRule(vid, pid) {
@@ -33,35 +27,41 @@ export function hardwareId(vid, pid) {
 function CopyBtn({ text, label }) {
   const [done, setDone] = useState(false);
   return (
-    <button
+    <ToolbarButton
+      icon={done ? Check : Copy}
+      label={done ? 'Copied' : label}
+      active={done}
       onClick={async () => {
         try { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1200); } catch (e) { /* clipboard blocked */ }
       }}
-      className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:border-cyan-500/40 text-[10px]"
-    >
-      {done ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />} {done ? 'Copied' : label}
-    </button>
+    />
   );
 }
 
-export default function HardwareIntelligenceModal({
-  isOpen,
-  onClose,
-  portInfo
-}) {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedChipKey, setSelectedChipKey] = useState(null);
-  const [idsInfo, setIdsInfo] = useState(null);      // usb.ids version, once the chunk has loaded
+const Id = ({ value }) => <span className="whitespace-nowrap text-xs font-bold uppercase text-sky-300">{value}</span>;
+
+export default function HardwareIntelligenceModal({ isOpen, onClose, portInfo }) {
+  const [view, setView] = useState('lookup');
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('all');
+  const [selected, setSelected] = useState(null);     // { key, vid, pid }
+  const [recent, setRecent] = useState([]);
+  const [idsInfo, setIdsInfo] = useState(null);       // usb.ids version, once the chunk has loaded
   const [idsError, setIdsError] = useState('');
-  const [typed, setTyped] = useState(null);          // merged result for a typed VID:PID
+  const [found, setFound] = useState({ query: '', hits: [] });
   const [classResult, setClassResult] = useState(null);
-  const [idsHits, setIdsHits] = useState([]);        // usb.ids name-search hits
-  const [activeMerged, setActiveMerged] = useState(null);
+  const [detail, setDetail] = useState(null);         // merged data for `selected`
+  const [listText, setListText] = useState('');
+  const [list, setList] = useState(null);             // decoded pasted list
 
   const vendorId = portInfo?.usbVendorId;
   const productId = portInfo?.usbProductId;
+  // A PID of 0x0000 is valid, so compare against null.
+  const port = vendorId != null && productId != null
+    ? { key: formatVidPid(vendorId, productId), vid: vendorId, pid: productId }
+    : null;
 
-  // The usb.ids chunk is only fetched once the modal is first opened.
+  // The usb.ids chunk is only fetched once the window is first opened.
   useEffect(() => {
     if (!isOpen) return undefined;
     let live = true;
@@ -70,284 +70,364 @@ export default function HardwareIntelligenceModal({
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || vendorId == null) { setActiveMerged(null); return undefined; }
-    let live = true;
-    identifyUsbDevice(vendorId, productId).then((r) => { if (live) setActiveMerged(r); });
-    return () => { live = false; };
-  }, [isOpen, vendorId, productId]);
+    if (isOpen && port) setSelected(port);
+  }, [isOpen, port?.key]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
     let live = true;
-    const q = searchQuery.trim();
-    setTyped(null); setClassResult(null);
-    if (!q) { setIdsHits([]); return undefined; }
+    const q = query.trim();
+    setClassResult(null);
+    const cm = CLASS_QUERY.exec(q);
+    if (!q || cm) setFound({ query: q, hits: [] });
+    if (!q) return undefined;
     (async () => {
       try {
-        const cm = CLASS_QUERY.exec(q);
         if (cm) {
           const parts = [cm[1], cm[2], cm[3]].filter(Boolean).map((x) => parseInt(x, 16));
           const r = await lookupClass(parts[0], parts[1] ?? null, parts[2] ?? null);
-          if (live) { setClassResult({ parts, r }); setIdsHits([]); }
+          if (live) setClassResult({ parts, r });
           return;
         }
-        const id = parseVidPid(q);
-        if (id && id.pid != null) {
-          const r = await identifyUsbDevice(id.vid, id.pid);
-          if (live) setTyped({ vid: id.vid, pid: id.pid, r });
-        }
-        const hits = await searchIds(q, 40);
-        if (live) setIdsHits(hits);
+        const hits = await searchIds(q, HIT_LIMIT);
+        if (live) setFound({ query: q, hits });
       } catch (e) { if (live) setIdsError(e.message || 'usb.ids lookup failed'); }
     })();
     return () => { live = false; };
-  }, [isOpen, searchQuery]);
+  }, [isOpen, query]);
+
+  useEffect(() => {
+    if (!isOpen || !selected) { setDetail(null); return undefined; }
+    let live = true;
+    identifyUsbDevice(selected.vid, selected.pid ?? undefined).then((r) => {
+      if (live) setDetail({ ...r, forKey: selected.key });
+    });
+    return () => { live = false; };
+  }, [isOpen, selected?.key]);
 
   if (!isOpen) return null;
 
-  // Active connected board's chip (curated + usb.ids once merged). A PID of 0x0000 is valid.
-  const activeChip = activeMerged || identifyUsbChip(vendorId, productId);
-  const activeVidPid = vendorId != null && productId != null
-    ? `${hex4(vendorId)}:${hex4(productId)}`
-    : null;
+  const isClass = CLASS_QUERY.test(query.trim());
+  const rows = isClass ? [] : buildResults(query, category, found.query === query.trim() ? found.hits : []);
 
-  // Search across all database entries
-  const allEntries = Object.entries(USB_CHIP_DATABASE).map(([vidPid, data]) => ({
-    vidPid,
-    ...data
-  }));
+  const open = (row) => {
+    setSelected({ key: row.key, vid: row.vid, pid: row.pid });
+    setRecent((r) => [row, ...r.filter((x) => x.key !== row.key)].slice(0, 6));
+  };
 
-  const filteredEntries = searchQuery.trim()
-    ? allEntries.filter(e => 
-        e.vidPid.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        e.chip.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        e.manufacturer.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        e.notes.toLowerCase().includes(searchQuery.toLowerCase())
-      )
-    : allEntries;
+  // Typing only filters; a complete VID:PID also opens its spec sheet.
+  const search = (text) => {
+    setQuery(text);
+    const id = parseVidPid(text.trim());
+    if (id && id.pid != null) setSelected({ key: formatVidPid(id.vid, id.pid), ...id });
+    else if (!port) setSelected(null);
+  };
+
+  const submit = async (e) => {
+    e?.preventDefault();
+    const q = query.trim();
+    if (!q || isClass) return;
+    let hits = found.query === q ? found.hits : [];
+    if (!hits.length) {
+      try { hits = await searchIds(q, HIT_LIMIT); } catch (err) { setIdsError(err.message); }
+      setFound({ query: q, hits });
+    }
+    const top = buildResults(q, category, hits)[0];
+    if (top) open(top);
+  };
+
+  const decode = async (text = listText) => {
+    try { setList(await identifyDeviceList(text)); } catch (e) { setIdsError(e.message || 'lookup failed'); }
+  };
+
+  const openFromList = (row) => {
+    setView('lookup'); setCategory('all'); setQuery(row.key);
+    open({ key: row.key, vid: row.vid, pid: row.pid, name: row.info.chip, vendor: row.info.manufacturer });
+  };
+
+  const status = idsError
+    ? { state: 'error', label: 'Index failed' }
+    : idsInfo ? { state: 'ready', label: `usb.ids ${idsInfo.version}` } : { state: 'busy', label: 'Loading index' };
+
+  const toolbar = (
+    <Toolbar>
+      <ToolbarButton icon={Search} label="Part lookup" active={view === 'lookup'} onClick={() => setView('lookup')} />
+      <ToolbarButton icon={ListChecks} label="Paste device list" active={view === 'list'} onClick={() => setView('list')} />
+      <a href="./wiki/index.html?tool=intel-modal" target="_blank" rel="noopener noreferrer" className="ml-auto flex items-center gap-1.5 px-2 text-xs font-bold text-slate-300 hover:text-sky-300">
+        <BookOpen className="h-3.5 w-3.5" aria-hidden="true" /> How-to
+      </a>
+    </Toolbar>
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 font-mono">
-      <div 
-        className="bg-[#030712] border border-cyan-500/40 rounded-2xl w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950">
-          <div className="flex items-center gap-2.5">
-            <Cpu className="w-5 h-5 text-cyber-cyan" />
-            <div>
-              <h2 className="text-sm font-bold text-slate-100 tracking-wider">
-                HARDWARE INTELLIGENCE // USB CHIP & VID:PID SPECIFICATIONS
-              </h2>
-              <span className="text-[11px] text-slate-500">
-                Operating voltages, DTR/RTS strapping behaviors, driver latency quirks & pinout specs
-              </span>
-            </div>
-          </div>
-          <button 
-            onClick={onClose} 
-            className="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Content Body */}
-        <div className="p-4 overflow-y-auto flex-1 flex flex-col gap-4">
-          {/* Active Connected Chip Banner */}
-          {activeVidPid && (
-            <div className="bg-[#090e1a] border border-cyan-500/50 rounded-xl p-4 shadow-cyan-glow flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] text-cyber-cyan font-bold uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-cyber-emerald animate-ping" />
-                  CURRENTLY CONNECTED USB HARDWARE [VID:PID {activeVidPid.toUpperCase()}]
-                </span>
-                <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyber-cyan text-[10px] font-bold border border-cyan-500/40">
-                  {activeChip.manufacturer}
-                </span>
-              </div>
-
-              <div className="text-sm font-bold text-slate-100">
-                {activeChip.chip}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
-                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-                  <span className="text-[10px] text-slate-500 uppercase block font-bold mb-1">
-                    Operating Logic Voltage
-                  </span>
-                  <span className="text-cyber-amber font-semibold text-xs">
-                    {activeChip.voltage}
-                  </span>
-                </div>
-
-                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-                  <span className="text-[10px] text-slate-500 uppercase block font-bold mb-1">
-                    Auto-Reset / Strapping
-                  </span>
-                  <span className="text-cyber-emerald font-semibold text-xs">
-                    {activeChip.autoReset}
-                  </span>
-                </div>
-              </div>
-
-              <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800 text-xs text-slate-300 leading-relaxed">
-                <span className="text-[10px] text-slate-500 uppercase block font-bold mb-1">
-                  Hardware Engineer Notes & Driver Quirks
-                </span>
-                {activeChip.notes}
-              </div>
-            </div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 font-mono backdrop-blur-sm">
+      <div role="dialog" aria-modal="true" aria-label="Chip Intelligence" className="h-[92vh] w-full max-w-6xl rounded-xl bg-cyber-dark" onClick={(e) => e.stopPropagation()}>
+        <ProductShell
+          title="Chip Intelligence"
+          subtitle="USB part and device-ID catalogue"
+          icon={Cpu}
+          accent="sky"
+          surface="paper"
+          brand="CHIP-DB"
+          status={status}
+          actions={<ToolbarButton icon={X} title="Close" onClick={onClose} />}
+          toolbar={toolbar}
+          footer={(
+            <>
+              <span>Check the VCCIO voltage jumper before wiring a 3.3 V microcontroller.</span>
+              {idsInfo && <span>Names: usb.ids {idsInfo.version} (BSD-3-Clause).</span>}
+              <span>{Object.keys(USB_CHIP_DATABASE).length} parts with hardware notes.</span>
+            </>
           )}
+        >
+          {idsError && <div role="alert" className="shrink-0 text-xs text-rose-300">usb.ids: {idsError}</div>}
+          {view === 'lookup' ? (
+            <>
+              <form onSubmit={submit} className="flex shrink-0 flex-wrap items-stretch gap-2">
+                <div className="relative min-w-0 flex-1 basis-60">
+                  <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-sky-300" aria-hidden="true" />
+                  <input
+                    data-testid="chip-search"
+                    type="text"
+                    value={query}
+                    onChange={(e) => search(e.target.value)}
+                    aria-label="Search by VID:PID, hardware ID, chip, vendor or class"
+                    placeholder="VID:PID, hardware ID, chip, vendor or class 02:02:01"
+                    className="h-10 w-full rounded-md border border-sky-500/50 bg-slate-950 pl-10 pr-3 text-sm text-slate-100 outline-none placeholder:text-slate-400 focus:border-sky-300"
+                  />
+                </div>
+                <button type="submit" className="h-10 rounded-md bg-sky-400 px-5 text-xs font-bold uppercase tracking-wide text-slate-950 hover:bg-sky-300">Look up</button>
+              </form>
 
-          {/* Search Chip Catalog */}
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
-                <Search className="w-3.5 h-3.5 text-cyber-cyan" />
-                USB UART CHIP DATABASE ({allEntries.length} Supported ICs)
-              </span>
-            </div>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="VID:PID (1d6b:0002, 0x10C4, ID 10c4:ea60), chip or vendor name (CP2102, ftdi, ch340), or class 02:02:01..."
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-200 outline-none focus:border-cyan-500"
-              />
-            </div>
-          </div>
-
-          {/* Typed VID:PID result (curated + usb.ids) */}
-          {typed && <TypedResult vid={typed.vid} pid={typed.pid} r={typed.r} />}
-
-          {classResult && (
-            <div className="bg-[#090e1a] border border-cyan-500/40 rounded-xl p-3 text-xs text-slate-300">
-              <span className="text-[10px] text-slate-500 uppercase font-bold block mb-1">
-                USB class {classResult.parts.map((c) => c.toString(16).padStart(2, '0')).join(':')}
-              </span>
-              {classResult.r
-                ? [classResult.r.class, classResult.r.subclass, classResult.r.protocol].filter(Boolean).join(' / ')
-                : 'Not in usb.ids.'}
-            </div>
-          )}
-
-          {idsError && <div className="text-[11px] text-rose-300">usb.ids: {idsError}</div>}
-
-          {idsHits.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <span className="text-[10px] text-slate-500 uppercase font-bold">usb.ids matches ({idsHits.length}{idsHits.length >= 40 ? '+' : ''})</span>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                {idsHits.map((h) => (
-                  <button
-                    key={`${h.vid}:${h.pid ?? 'v'}`}
-                    onClick={() => setSearchQuery(h.pid != null ? formatVidPid(h.vid, h.pid) : formatVidPid(h.vid))}
-                    className="text-left bg-slate-950 border border-slate-800 hover:border-cyan-500/40 rounded-lg px-2.5 py-1.5 text-[11px]"
-                  >
-                    <span className="text-cyber-cyan font-bold">{formatVidPid(h.vid, h.pid).toUpperCase()}</span>{' '}
-                    <span className="text-slate-300">{h.kind === 'product' ? `${h.vendor} ${h.name}` : `${h.vendor} (vendor)`}</span>
-                  </button>
+              <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300">
+                <span className="text-slate-400">{recent.length ? 'Recent' : 'Try'}</span>
+                {(recent.length ? recent.map((r) => r.key) : EXAMPLES).map((x) => (
+                  <button key={x} type="button" onClick={() => { setCategory('all'); search(x); }} className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 hover:border-sky-500/60">{x}</button>
                 ))}
               </div>
-            </div>
-          )}
 
-          {/* Catalog Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            {filteredEntries.map(entry => (
-              <div 
-                key={entry.vidPid}
-                className="bg-slate-950 border border-slate-800 hover:border-slate-700 rounded-xl p-3 flex flex-col justify-between gap-2 transition-colors text-xs"
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[11px] font-mono text-cyber-cyan font-bold">
-                      VID:PID {entry.vidPid.toUpperCase()}
-                    </span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">
-                      {entry.manufacturer}
-                    </span>
-                  </div>
-                  <div className="font-bold text-slate-200 text-xs mb-1">
-                    {entry.chip}
-                  </div>
-                  <div className="text-[11px] text-cyber-amber mb-1">
-                    ⚡ {entry.voltage}
-                  </div>
-                  <p className="text-[11px] text-slate-400 leading-tight">
-                    {entry.notes}
-                  </p>
-                </div>
-
-                <div className="pt-1 border-t border-slate-900 flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                  <span>Auto-Reset: {entry.autoReset}</span>
-                </div>
+              <div role="group" aria-label="Part category" className="flex shrink-0 flex-wrap items-center gap-1 border-y border-slate-800 py-1.5">
+                {CATEGORIES.map((c) => (
+                  <ToolbarButton key={c.id} label={c.label} active={category === c.id} onClick={() => setCategory(c.id)} />
+                ))}
+                <span data-testid="result-count" className="ml-auto text-xs text-slate-300">
+                  {rows.length}{found.hits.length >= HIT_LIMIT && category === 'all' ? '+' : ''} result{rows.length === 1 ? '' : 's'}
+                </span>
               </div>
-            ))}
-          </div>
-        </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between p-3 border-t border-slate-800 bg-slate-950 text-xs">
-          <div className="flex items-center gap-2 text-slate-500 text-[11px]">
-            <ShieldCheck className="w-3.5 h-3.5 text-cyber-emerald" />
-            <span>
-              Always check VCCIO voltage jumper before wiring 3.3V microcontrollers to prevent silicon damage.
-              {idsInfo && <> Names: usb.ids {idsInfo.version} (BSD-3-Clause).</>}
-            </span>
-          </div>
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 text-xs font-bold"
-          >
-            CLOSE
-          </button>
-        </div>
+              {port && (
+                <div className="flex shrink-0 flex-wrap items-center gap-2 border-l-2 border-emerald-400 bg-emerald-500/10 px-3 py-1.5 text-xs text-slate-100">
+                  <PlugZap className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+                  <span>Connected serial port <b className="uppercase">{port.key}</b> ({shortChipLabel(identifyUsbChip(port.vid, port.pid))})</span>
+                  <ToolbarButton label="Show part" onClick={() => setSelected(port)} />
+                </div>
+              )}
+
+              <SplitPane
+                initial={0.52}
+                min={300}
+                left={(
+                  <div className={`${rows.length > 5 ? 'h-72' : ''} shrink-0 @md:h-auto @md:min-h-0 @md:flex-1 @md:shrink`}>
+                    <DataTable
+                      maxHeight="100%"
+                      rows={rows}
+                      rowKey="key"
+                      selectedKey={selected?.key}
+                      onRowClick={open}
+                      empty={isClass ? 'Class codes have no parts list; see the sheet.'
+                        : category !== 'all' ? 'No part with hardware notes matches in this category. Choose All to search usb.ids.' : 'Nothing matches.'}
+                      columns={[
+                        { key: 'key', label: 'VID:PID', width: '6.5rem', render: (r) => <Id value={r.key} /> },
+                        {
+                          key: 'name', label: 'Part', render: (r) => (
+                            <span className="block text-xs">
+                              <span className="block text-slate-100">{r.name}</span>
+                              <span className="block text-slate-400">{r.vendor}</span>
+                            </span>
+                          )
+                        },
+                        {
+                          key: 'source', label: 'Data', width: '4.5rem',
+                          render: (r) => r.source === 'curated' ? <Chip>notes</Chip> : <span className="text-xs text-slate-400">{r.source === 'none' ? 'not found' : 'name'}</span>
+                        }
+                      ]}
+                    />
+                  </div>
+                )}
+                right={classResult || isClass ? <ClassSheet result={classResult} />
+                  : selected ? <SpecSheet selected={selected} data={detail?.forKey === selected.key ? detail : null} onVendor={() => { setCategory('all'); search(hex4(selected.vid)); setSelected(null); }} />
+                    : <EmptyState icon={Cpu} title="No part selected" body="Type a VID:PID, a Windows hardware ID or a chip name, or click a row. Unplugged boards work too: the ID is all that is needed." />}
+              />
+            </>
+          ) : (
+            <DeviceList text={listText} setText={setListText} list={list} setList={setList} decode={decode} onOpen={openFromList} />
+          )}
+        </ProductShell>
       </div>
     </div>
   );
 }
 
-function TypedResult({ vid, pid, r }) {
-  const id = formatVidPid(vid, pid).toUpperCase();
-  const vendorHex = hex4(vid).toUpperCase();
-  const pidHex = hex4(pid).toUpperCase();
+function SpecTable({ rows }) {
   return (
-    <div className="bg-[#090e1a] border border-cyan-500/50 rounded-xl p-4 flex flex-col gap-2">
-      <div className="flex items-center justify-between flex-wrap gap-2">
-        <span className="text-[10px] text-cyber-cyan font-bold uppercase tracking-wider">LOOKUP [VID:PID {id}]</span>
-        <span className="text-[10px] text-slate-500">{r.curated ? 'curated entry + usb.ids' : r.vendorName ? 'usb.ids only' : 'not found'}</span>
+    <table className="w-full border-collapse text-xs">
+      <tbody>
+        {rows.map(([label, value, tone]) => (
+          <tr key={label} className="border-b border-slate-800">
+            <th scope="row" className="w-28 py-1.5 pr-3 text-left align-top font-normal text-slate-400">{label}</th>
+            <td className={`break-words py-1.5 align-top ${tone || 'text-slate-100'}`}>{value}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function SpecSheet({ selected, data, onVendor }) {
+  if (!data) return <div className="text-xs text-slate-300">Looking up {selected.key.toUpperCase()}...</div>;
+  const { vid, pid, key } = selected;
+  const vendorOnly = pid == null;
+  const vendor = data.vendorName || (data.curated ? data.manufacturer : null);
+  const curated = data.curated && !vendorOnly;
+  const product = data.productName || (curated ? data.chip : null);
+  const source = curated ? (data.vendorName ? 'Curated hardware notes + usb.ids' : 'Curated hardware notes')
+    : data.vendorName ? 'usb.ids name only' : 'Not found in usb.ids or the curated list';
+  const driver = linuxDriverOf(key);
+  const V = hex4(vid).toUpperCase();
+  const P = vendorOnly ? '' : hex4(pid).toUpperCase();
+  const muted = 'text-slate-300';
+  const spec = [
+    ['Vendor', vendor || 'Unknown vendor'],
+    ['Product', vendorOnly ? 'Vendor entry (no product ID)' : product || '(product not listed)'],
+    ['Vendor ID', `0x${V}`],
+    ...(vendorOnly ? [] : [['Product ID', `0x${P}`]]),
+    ['Part class', categoryLabel(key) || 'Not classified', categoryLabel(key) ? undefined : muted],
+    ['Logic voltage', curated ? data.voltage : 'unknown for this product', curated ? 'text-amber-300' : muted],
+    ['Auto-reset', curated ? data.autoReset : 'unknown for this product', curated ? 'text-emerald-300' : muted],
+    ['Linux driver', driver || 'Not recorded', driver ? undefined : muted],
+    ['Driver notes', curated ? data.notes : 'No curated notes. Check the datasheet before wiring.', curated ? undefined : muted],
+    ['Data source', source, muted]
+  ];
+  return (
+    <article data-testid="spec-sheet" className="flex min-w-0 flex-col gap-2 border-t-2 border-sky-400 pt-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span className="text-2xl font-bold tracking-wider text-sky-300">{key.toUpperCase()}</span>
+        {curated && <Chip>{categoryLabel(key) || 'part'}</Chip>}
       </div>
-      <div className="text-sm font-bold text-slate-100">
-        {r.vendorName ? `${r.vendorName}${r.productName ? ` / ${r.productName}` : ' / (product not listed)'}` : 'Unknown vendor'}
-      </div>
-      {r.curated && <div className="text-xs text-slate-300">{r.chip}</div>}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-        <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
-          <span className="text-[10px] text-slate-500 uppercase block font-bold mb-1">Operating Logic Voltage</span>
-          <span className="text-cyber-amber font-semibold">{r.voltage}</span>
+      <h3 className="text-sm font-bold text-slate-100">{curated ? data.chip : product ? `${vendor} ${product}` : vendor || 'Unknown device'}</h3>
+      <Toolbar>
+        <CopyBtn text={key} label={vendorOnly ? 'Copy VID' : 'Copy VID:PID'} />
+        {!vendorOnly && <CopyBtn text={hardwareId(vid, pid)} label="Copy hardware ID" />}
+        {!vendorOnly && <CopyBtn text={udevRule(vid, pid)} label="Copy udev rule" />}
+        <CopyBtn text={spec.map(([l, v]) => `${l}: ${v}`).join('\n')} label="Copy spec sheet" />
+        <ToolbarButton label="All products from this vendor" onClick={onVendor} />
+      </Toolbar>
+      <SpecTable rows={spec} />
+      {!vendorOnly && (
+        <div className="rounded border border-slate-800 bg-slate-950 p-2 text-xs">
+          <div className="text-slate-400">udev rule</div>
+          <code className="block break-all text-slate-200">{udevRule(vid, pid)}</code>
+          <div className="mt-1.5 text-slate-400">Windows hardware ID</div>
+          <code className="block break-all text-slate-200">{hardwareId(vid, pid)}</code>
         </div>
-        <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
-          <span className="text-[10px] text-slate-500 uppercase block font-bold mb-1">Auto-Reset / Strapping</span>
-          <span className="text-cyber-emerald font-semibold">{r.autoReset}</span>
-        </div>
-      </div>
-      <p className="text-[11px] text-slate-400 leading-tight">{r.notes}</p>
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        <CopyBtn text={formatVidPid(vid, pid)} label="Copy VID:PID" />
-        <CopyBtn text={hardwareId(vid, pid)} label="Copy hardware ID" />
-        <CopyBtn text={udevRule(vid, pid)} label="Copy udev rule" />
-        <a href={`https://devicehunt.com/view/type/usb/vendor/${vendorHex}/device/${pidHex}`} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-[10px] text-cyan-300 hover:underline">
-          <ExternalLink className="w-3 h-3" /> Device Hunt
+      )}
+      <div className="flex flex-wrap gap-3 text-xs">
+        <a href={`https://devicehunt.com/view/type/usb/vendor/${V}${vendorOnly ? '' : `/device/${P}`}`} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-sky-300 hover:underline">
+          <ExternalLink className="h-3 w-3" aria-hidden="true" /> Device Hunt
         </a>
-        <a href={`https://www.the-sz.com/products/usbid/index.php?v=${vendorHex}&p=${pidHex}`} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-[10px] text-cyan-300 hover:underline">
-          <ExternalLink className="w-3 h-3" /> the-sz.com
+        <a href={`https://www.the-sz.com/products/usbid/index.php?v=${V}${vendorOnly ? '' : `&p=${P}`}`} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-sky-300 hover:underline">
+          <ExternalLink className="h-3 w-3" aria-hidden="true" /> the-sz.com
         </a>
       </div>
-    </div>
+    </article>
+  );
+}
+
+function ClassSheet({ result }) {
+  if (!result) return <div className="text-xs text-slate-300">Looking up class code...</div>;
+  const hex2 = (n) => (n == null ? '--' : n.toString(16).padStart(2, '0'));
+  const { parts, r } = result;
+  return (
+    <article data-testid="class-sheet" className="flex flex-col gap-2 border-t-2 border-sky-400 pt-2">
+      <span className="text-2xl font-bold tracking-wider text-sky-300">CLASS {parts.map(hex2).join(':')}</span>
+      {r ? (
+        <SpecTable rows={[
+          ['Class', `${hex2(parts[0])}  ${r.class}`],
+          ['Subclass', parts[1] == null ? 'not given' : `${hex2(parts[1])}  ${r.subclass || 'not listed'}`],
+          ['Protocol', parts[2] == null ? 'not given' : `${hex2(parts[2])}  ${r.protocol || 'not listed'}`]
+        ]} />
+      ) : <p className="text-xs text-slate-200">Not in usb.ids.</p>}
+    </article>
+  );
+}
+
+function DeviceList({ text, setText, list, setList, decode, onOpen }) {
+  return (
+    <>
+      <p className="shrink-0 text-xs text-slate-300">
+        Paste output from <b className="text-slate-100">lsusb</b>, Device Manager hardware IDs, <b className="text-slate-100">usbipd list</b>, udev rules or dmesg. One device per line. Nothing is uploaded.
+      </p>
+      <textarea
+        data-testid="device-list-input"
+        aria-label="Pasted device list"
+        value={text}
+        onChange={(e) => { setText(e.target.value); setList(null); }}
+        placeholder="Bus 001 Device 004: ID 10c4:ea60"
+        spellCheck={false}
+        className="h-40 shrink-0 resize-y rounded-md border border-slate-700 bg-slate-950 p-2 text-xs leading-relaxed text-slate-100 outline-none placeholder:text-slate-400 focus:border-sky-400"
+      />
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <button type="button" disabled={!text.trim()} onClick={() => decode()} className="h-9 rounded-md bg-sky-400 px-5 text-xs font-bold uppercase tracking-wide text-slate-950 hover:bg-sky-300 disabled:opacity-40">Identify devices</button>
+        <ToolbarButton label="Load example" onClick={() => { setText(EXAMPLE_DEVICE_LIST); setList(null); }} />
+        <ToolbarButton label="Clear" disabled={!text} onClick={() => { setText(''); setList(null); }} />
+        {list?.rows.length > 0 && (
+          <>
+            <CopyBtn text={deviceListCsv(list.rows)} label="Copy CSV" />
+            <CopyBtn text={[...new Set(list.rows.map((r) => udevRule(r.vid, r.pid)))].join('\n')} label="Copy all udev rules" />
+          </>
+        )}
+      </div>
+      {!list ? (
+        <EmptyState icon={ListChecks} title="No list decoded" body="Paste your device list above (or load the example), then press Identify devices." />
+      ) : (
+        <>
+          <div data-testid="list-summary" className="shrink-0 text-xs text-slate-200">
+            {list.rows.length} device{list.rows.length === 1 ? '' : 's'} identified, {list.skipped.length} line{list.skipped.length === 1 ? '' : 's'} skipped. Click a row for its spec sheet.
+          </div>
+          {list.skipped.length > 0 && (
+            <ul className="shrink-0 text-xs text-amber-300">
+              {list.skipped.slice(0, 8).map((s) => <li key={s.line} className="break-all">Line {s.line}: no VID:PID found in &quot;{s.text.slice(0, 80)}&quot;</li>)}
+              {list.skipped.length > 8 && <li>and {list.skipped.length - 8} more</li>}
+            </ul>
+          )}
+          <DataTable
+            rows={list.rows}
+            rowKey="line"
+            onRowClick={onOpen}
+            empty="No VID:PID found in the pasted text."
+            columns={[
+              { key: 'line', label: 'Line', width: '3rem', render: (r) => <span className="text-xs text-slate-400">{r.line}</span> },
+              { key: 'key', label: 'VID:PID', width: '6.5rem', render: (r) => <Id value={r.key} /> },
+              {
+                key: 'name', label: 'Device', render: (r) => (
+                  <span className="block text-xs">
+                    <span className="block text-slate-100">{r.info.curated ? r.info.chip : r.info.vendorName ? `${r.info.vendorName} ${r.info.productName || '(product not listed)'}` : 'Not found'}</span>
+                    {r.info.curated && <span className="block text-slate-400">{r.info.manufacturer}</span>}
+                  </span>
+                )
+              },
+              { key: 'v', label: 'Voltage', render: (r) => <span className={`text-xs ${r.info.curated ? 'text-amber-300' : 'text-slate-400'}`}>{r.info.curated ? r.info.voltage : 'unknown'}</span> }
+            ]}
+          />
+        </>
+      )}
+    </>
   );
 }

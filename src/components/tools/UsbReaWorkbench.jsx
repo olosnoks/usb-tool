@@ -1,35 +1,31 @@
-// USB Protocol RE — in-browser port of usb-rea (MIT, (c) 2026 Emir Mrkaljević,
-// https://github.com/emirmrkaljevic/usb-rea). Load a usbmon/USBPcap capture plus action markers and get a
-// protocol report, a Python driver scaffold and a Wireshark Lua dissector. Everything runs locally.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// USB Protocol RE: a capture analyser around the in-browser port of usb-rea (MIT, (c) 2026 Emir Mrkaljević,
+// https://github.com/emirmrkaljevic/usb-rea). Open a usbmon/USBPcap capture, say what you did, and get the
+// packets decoded plus a protocol report, a Python driver scaffold and a Wireshark Lua dissector.
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  BookOpen, Braces, Download, FileCode2, FileText, FolderOpen, ListTree, ListVideo, Play, ScanSearch,
+  Search, SquareTerminal, Tags, Terminal, Timer, X,
+} from 'lucide-react';
+import { ProductShell, EmptyState, ToolbarButton } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
 import { run_job } from '../../utils/usbrea/worker';
 import { read_transfers, find_ids } from '../../utils/usbrea/pcap';
+import { markers_error } from '../../utils/usbrea/analyserView';
+import { lookupProduct } from '../../utils/usbIds';
+import { loadUsbReaSample } from '../../data/samples/usb-reaSample';
 import PacketBrowser from './usbrea/PacketBrowser';
-import * as lookupDb from '../../utils/usbrea/lookup';
-import { make_capture } from '../../utils/usbrea/synth';
+import { CommandsView, DescriptorsView, OutputView, SessionView } from './usbrea/Views';
+import { GuideView, LookupView, MarkerView, store } from './usbrea/Helpers';
+import { download } from './usbrea/ui';
 
-const TABS = [
-  ['analyze', 'Analyze capture'],
-  ['packets', 'Packets'],
-  ['marker', 'Action marker'],
-  ['lookup', 'VID:PID lookup'],
-  ['guide', 'How to capture'],
+const VIEWS = [
+  ['packets', 'Packets', ListVideo], ['commands', 'Commands', Tags], ['descriptors', 'Descriptors', ListTree],
+  ['report', 'Report', FileText], ['scaffold', 'Driver', FileCode2], ['dissector', 'Dissector', SquareTerminal], ['json', 'JSON', Braces],
+  ['session', 'Session', Timer], ['marker', 'Marker', Terminal], ['lookup', 'Lookup', Search], ['guide', 'Capture help', BookOpen],
 ];
-
-const btn = 'px-3 py-1.5 rounded text-xs font-semibold border transition-colors';
-const btnPrimary = `${btn} bg-amber-500/20 border-amber-500/50 text-amber-200 hover:bg-amber-500/30`;
-const btnGhost = `${btn} bg-slate-800/60 border-slate-700 text-gray-300 hover:bg-slate-700/60`;
-const field = 'w-full bg-slate-950 border border-slate-800 rounded p-2 text-xs text-gray-200 font-mono';
-
-function download(name, text, type = 'text/plain') {
-  const blob = new Blob([text], { type });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+const OUTPUT_FILES = { report: '_report.md', scaffold: '_driver.py', dissector: '.lua', json: '_protocol.json' };
+const MARKERS_KEY = 'usbrea.markers';
+const primary = 'inline-flex min-h-[32px] items-center gap-1.5 rounded-md bg-indigo-400 px-3.5 text-xs font-bold uppercase tracking-wide text-slate-950 shadow-[0_0_22px_-6px] shadow-indigo-500/60 hover:bg-indigo-300';
 
 function readFile(file) {
   return new Promise((resolve, reject) => {
@@ -39,13 +35,6 @@ function readFile(file) {
     r.readAsArrayBuffer(file);
   });
 }
-
-const MARKERS_KEY = 'usbrea.markers';
-const MARKS_KEY = 'usbrea.marks';
-const store = {
-  get(k, d) { try { const v = window.sessionStorage.getItem(k); return v == null ? d : v; } catch { return d; } },
-  set(k, v) { try { window.sessionStorage.setItem(k, v); } catch { /* storage full or blocked */ } },
-};
 
 // Run the analysis in a module Web Worker (progress + cancel). Without Worker support (tests, very old
 // browsers) it falls back to running the same job on the calling thread.
@@ -65,365 +54,284 @@ function startJob(msg, onMessage) {
   return () => worker.terminate();
 }
 
-function OutputPane({ outputs, baseName }) {
-  const [view, setView] = useState('report');
-  const files = {
-    report: [`${baseName}_report.md`, outputs.report],
-    scaffold: [`${baseName}_driver.py`, outputs.scaffold],
-    dissector: [`${baseName}.lua`, outputs.dissector],
-    json: [`${baseName}_protocol.json`, outputs.json],
-  };
-  const [name, text] = files[view];
-  return (
-    <div className="mt-4 border border-slate-800 rounded">
-      <div className="flex flex-wrap items-center gap-2 p-2 border-b border-slate-800 bg-slate-900/60">
-        {[['report', 'Report (.md)'], ['scaffold', 'Python driver'], ['dissector', 'Wireshark dissector'], ['json', 'Protocol JSON']].map(([k, l]) => (
-          <button key={k} type="button" onClick={() => setView(k)} className={view === k ? btnPrimary : btnGhost}>{l}</button>
-        ))}
-        <div className="flex-1" />
-        <button type="button" className={btnGhost} onClick={() => navigator.clipboard?.writeText(text)}>Copy</button>
-        <button type="button" className={btnGhost} onClick={() => download(name, text)}>Download {name}</button>
-      </div>
-      <pre className="p-3 text-[11px] leading-relaxed text-gray-200 overflow-auto max-h-[60vh] whitespace-pre">{text}</pre>
-    </div>
-  );
+/** Parse capture bytes into what the screens need. Throws with a readable reason. */
+export function open_capture(name, bytes) {
+  if (!bytes.length) throw new Error('the file is empty');
+  const info = {};
+  let transfers;
+  try {
+    transfers = read_transfers(bytes, info);
+  } catch (err) {
+    if (/not a pcap/i.test(err.message)) throw new Error('this is not a pcap/pcapng capture (the first 4 bytes match neither format). Save the Wireshark capture as pcapng or pcap, or gzip one of those');
+    throw err;
+  }
+  if (!transfers.length) throw new Error('no USB transfers in this file. The link type must be Linux usbmon (189 or 220) or Windows USBPcap (249)');
+  const ids = find_ids(transfers);
+  const counts = new Map();
+  for (const t of transfers) counts.set(t.device, (counts.get(t.device) || 0) + 1);
+  const hex4 = (n) => n.toString(16).padStart(4, '0');
+  const devices = [...counts].filter(([d]) => d !== 0).sort((a, b) => b[1] - a[1])
+    .map(([d, n]) => ({ device: d, packets: n, id: ids[d] ? `${hex4(ids[d][0])}:${hex4(ids[d][1])}` : null }));
+  return { name, bytes, transfers, ids, devices, truncated: info.truncated_at ?? null };
 }
 
-function AnalyzeTab({ log, pendingMarkers, onPackets }) {
-  const [capture, setCapture] = useState(null); // { name, bytes }
-  const [devices, setDevices] = useState([]);
+export default function UsbReaWorkbench({ onLogMessage }) {
+  const [view, setView] = useState('packets');
+  const [capture, setCapture] = useState(null);
+  const [names, setNames] = useState({});
   const [device, setDevice] = useState('');
+  const [mode, setMode] = useState('markers');
   const [markersText, setMarkersText] = useState(() => store.get(MARKERS_KEY, ''));
+  const [labelsText, setLabelsText] = useState('');
   const [offsetText, setOffsetText] = useState('0');
-  const [progress, setProgress] = useState(null); // { stage, fraction }
-  const [truncated, setTruncated] = useState(null);
+  const [outputs, setOutputs] = useState(null);
+  const [stale, setStale] = useState(false);
+  const [progress, setProgress] = useState(null); // non-null while analysing
+  const [error, setError] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const fileRef = useRef(null);
   const cancelRef = useRef(null);
   const jobId = useRef(0);
-  const [labelsText, setLabelsText] = useState('');
-  const [mode, setMode] = useState('markers');
-  const [outputs, setOutputs] = useState(null);
-  const [error, setError] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const sample = Boolean(capture?.sample);
+  const busy = progress !== null;
 
-  useEffect(() => { store.set(MARKERS_KEY, markersText); }, [markersText]);
+  useEffect(() => { if (!sample) store.set(MARKERS_KEY, markersText); }, [markersText, sample]);
   useEffect(() => () => { cancelRef.current?.(); }, []);
-
   useEffect(() => {
-    if (pendingMarkers) { setMarkersText(pendingMarkers); setMode('markers'); }
-  }, [pendingMarkers]);
+    setNames({});
+    if (!capture || capture.sample) return undefined; // the example's IDs are made up
+    let live = true;
+    Promise.all(capture.devices.map(async (d) => {
+      const ids = capture.ids[d.device];
+      const hit = ids ? await lookupProduct(ids[0], ids[1]) : null;
+      return [d.device, hit ? [hit.vendor, hit.product].filter(Boolean).join(' ') : ''];
+    })).then((list) => { if (live) setNames(Object.fromEntries(list)); }).catch(() => {});
+    return () => { live = false; };
+  }, [capture]);
 
-  const onCapture = async (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (!f) return;
-    setError(null);
-    setOutputs(null);
-    try {
-      const bytes = await readFile(f);
-      if (!bytes.length) throw new Error('the file is empty');
-      const info = {};
-      let ts;
-      try {
-        ts = read_transfers(bytes, info);
-      } catch (err) {
-        if (/not a pcap/i.test(err.message)) throw new Error('this is not a pcap/pcapng capture. Save the Wireshark capture as pcapng (or pcap), or use a .gz of one');
-        throw err;
-      }
-      setTruncated(info.truncated_at ?? null);
-      onPackets?.({ transfers: ts, ids: find_ids(ts), name: f.name, truncated_at: info.truncated_at ?? null });
-      const ids = find_ids(ts);
-      const counts = new Map();
-      for (const t of ts) counts.set(t.device, (counts.get(t.device) || 0) + 1);
-      const idOf = (d) => (ids instanceof Map ? ids.get(d) : ids?.[d]);
-      setDevices([...counts.entries()].filter(([d]) => d !== 0).sort((a, b) => b[1] - a[1]).map(([d, n]) => {
-        const id = idOf(d);
-        return { device: d, packets: n, id: id && id[0] != null ? `${id[0].toString(16).padStart(4, '0')}:${id[1].toString(16).padStart(4, '0')}` : null };
-      }));
-      setDevice('');
-      setCapture({ name: f.name, bytes });
-      log?.(`usb-rea: loaded ${f.name} - ${ts.length} transfers${info.truncated_at ? ` (truncated at frame ${info.truncated_at})` : ''}`);
-    } catch (err) {
-      setError(`Could not read capture: ${err.message}`);
-    }
-  };
-
-  const onMarkers = async (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (!f) return;
-    setMarkersText(new TextDecoder().decode(await readFile(f)));
-    setMode('markers');
-  };
-
-  const cancel = () => {
+  const stop = () => {
     cancelRef.current?.();
     cancelRef.current = null;
     jobId.current += 1;
-    setBusy(false);
     setProgress(null);
-    setError('Analysis cancelled.');
   };
 
-  const run = useCallback((cap, markers, labels, dev) => {
+  // any change to an input makes the generated files out of date
+  const edit = (setter) => (value) => { setter(value); setStale(true); setError(null); };
+
+  const run = useCallback((cap, { markers = null, labels = null, dev = null, offset = 0 }) => {
     cancelRef.current?.();
-    setBusy(true);
     setError(null);
     setProgress({ stage: 'Starting', fraction: 0 });
     const id = ++jobId.current;
-    const offset = Number(offsetText);
     cancelRef.current = startJob(
-      { type: 'analyze', id, bytes: cap.bytes, name: cap.name, markers, labels, device: dev, markerOffset: Number.isFinite(offset) ? offset : 0 },
+      { type: 'analyze', id, bytes: cap.bytes, name: cap.name, markers, labels, device: dev, markerOffset: offset },
       (m) => {
         if (m.id !== jobId.current) return;
-        if (m.type === 'progress') {
-          setProgress({ stage: m.stage, fraction: m.fraction });
-        } else if (m.type === 'result') {
+        if (m.type === 'progress') setProgress({ stage: m.stage, fraction: m.fraction });
+        else if (m.type === 'result') {
           setOutputs(m.outputs);
-          setBusy(false);
+          setStale(false);
           setProgress(null);
-          log?.(`usb-rea: ${m.outputs.commands} command(s) inferred from ${cap.name}`);
+          setSelected((s) => s ?? m.outputs.annotations.commands[0]?.frames[0] ?? null);
+          onLogMessage?.(`usb-rea: ${m.outputs.commands} command(s) inferred from ${cap.name}`);
         } else if (m.type === 'error') {
           setError(m.message);
           setOutputs(null);
-          setBusy(false);
           setProgress(null);
         }
       },
     );
-  }, [log, offsetText]);
+  }, [onLogMessage]);
+
+  const reset = () => {
+    stop();
+    setCapture(null);
+    setOutputs(null);
+    setStale(false);
+    setError(null);
+    setSelected(null);
+    setDevice('');
+  };
+
+  const leaveSample = () => {
+    if (sample) {
+      setMarkersText(store.get(MARKERS_KEY, ''));
+      setMode('markers');
+    }
+  };
+
+  const onFile = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const next = open_capture(f.name, await readFile(f));
+      reset();
+      leaveSample();
+      setCapture(next);
+      setView('session');
+      onLogMessage?.(`usb-rea: loaded ${f.name}, ${next.transfers.length} transfers${next.truncated ? ` (truncated at frame ${next.truncated})` : ''}`);
+    } catch (err) {
+      setError(`Could not read ${f.name}: ${err.message}.`);
+    }
+  };
+
+  const onExample = () => {
+    try {
+      const s = loadUsbReaSample();
+      const next = { ...open_capture(s.name, s.bytes), sample: true };
+      reset();
+      setCapture(next);
+      setMarkersText(s.markersText);
+      setMode('markers');
+      setOffsetText('0');
+      setView('packets');
+      run(next, { markers: s.markersText });
+    } catch (err) {
+      setError(`Example failed: ${err.message}`);
+    }
+  };
+
+  const onMarkersFile = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    edit(setMarkersText)(new TextDecoder().decode(await readFile(f)));
+  };
 
   const onAnalyze = () => {
-    if (!capture) return;
     const dev = device === '' ? null : Number(device);
+    const fail = (message) => { setError(message); setView('session'); };
     if (mode === 'labels') {
       const labels = labelsText.split('\n').map((s) => s.trim()).filter(Boolean);
-      if (!labels.length) { setError('Type the action labels, one per line, in the order you clicked them.'); return; }
-      run(capture, null, labels, dev);
-    } else {
-      if (!markersText.trim()) { setError('Load or paste the actions JSON (from the Action marker tab or `usb-rea mark`).'); return; }
-      run(capture, markersText, null, dev);
+      if (!labels.length) return fail('Type the action labels, one per line, in the order you clicked them.');
+      return run(capture, { labels, dev });
     }
+    if (!markersText.trim()) return fail('Load or paste the actions JSON (from the Marker view or `usb-rea mark`), or switch to labels only.');
+    const bad = markers_error(markersText);
+    if (bad) return fail(bad);
+    const offset = Number(offsetText);
+    if (!Number.isFinite(offset)) return fail('The timestamp offset must be a number of seconds.');
+    return run(capture, { markers: markersText, dev, offset });
   };
 
-  const onDemo = () => {
-    try {
-      const { capture: bytes, markers } = make_capture();
-      const cap = { name: 'demo-lamp.pcap', bytes };
-      setCapture(cap);
-      setTruncated(null);
-      try {
-        const ts = read_transfers(bytes);
-        onPackets?.({ transfers: ts, ids: find_ids(ts), name: cap.name, truncated_at: null });
-      } catch { /* browser stays empty */ }
-      setDevices([]);
-      setDevice('');
-      const text = JSON.stringify(markers, null, 1);
-      setMarkersText(text);
-      setMode('markers');
-      run(cap, text, null, null);
-    } catch (err) {
-      setError(`Demo failed: ${err.message}`);
-    }
-  };
+  const jump = (frame) => { setSelected(frame); setView('packets'); };
+  const fresh = outputs && !stale;
+  const ownAction = view === 'marker' || view === 'lookup'; // those screens carry their own main button
 
-  return (
-    <div className="space-y-4">
-      <div className="grid md:grid-cols-2 gap-4">
-        <div className="space-y-2">
-          <div className="text-xs font-bold text-gray-300 uppercase tracking-wider">1. Capture</div>
-          <input type="file" accept=".pcap,.pcapng,.gz,.cap" onChange={onCapture} className="text-xs text-gray-300" />
-          <p className="text-[11px] text-gray-500">pcap or pcapng, gzipped OK. Linux usbmon (DLT 189/220) or Windows USBPcap (DLT 249).</p>
-          {capture && <div className="text-xs text-gray-300">Loaded <span className="font-mono text-amber-300">{capture.name}</span></div>}
-          {truncated != null && <div className="text-xs text-amber-400">Capture truncated at frame {truncated}: everything before it was loaded, the rest of the file is cut off or corrupt.</div>}
-          {devices.length > 0 && (
-            <label className="block text-xs text-gray-300">Target device
-              <select value={device} onChange={(e) => setDevice(e.target.value)} className={`${field} mt-1`}>
-                <option value="">Auto (most host→device data)</option>
-                {devices.map((d) => <option key={d.device} value={d.device}>#{d.device}{d.id ? ` ${d.id}` : ''} — {d.packets} packets</option>)}
-              </select>
-            </label>
-          )}
-          <button type="button" className={btnGhost} onClick={onDemo}>Try the demo (synthetic lamp capture)</button>
-        </div>
-        <div className="space-y-2">
-          <div className="text-xs font-bold text-gray-300 uppercase tracking-wider">2. What you did</div>
-          <div className="flex gap-2">
-            <button type="button" className={mode === 'markers' ? btnPrimary : btnGhost} onClick={() => setMode('markers')}>Timestamped markers</button>
-            <button type="button" className={mode === 'labels' ? btnPrimary : btnGhost} onClick={() => setMode('labels')}>Labels only (split on pauses)</button>
-          </div>
-          {mode === 'markers' ? (
-            <>
-              <input type="file" accept=".json" onChange={onMarkers} className="text-xs text-gray-300" />
-              <label className="flex items-center gap-2 text-xs text-gray-300">Timestamp offset (s)
-                <input type="number" step="0.1" value={offsetText} onChange={(e) => setOffsetText(e.target.value)} className={`${field} w-28`} aria-label="Marker timestamp offset in seconds" />
-                <span className="text-gray-500">added to every marker time (clock skew)</span>
-              </label>
-              <textarea value={markersText} onChange={(e) => setMarkersText(e.target.value)} rows={6} className={field}
-                placeholder='[{"label": "brightness 0%", "start": 1763337600.12, "end": null}, ...]' />
-            </>
-          ) : (
-            <textarea value={labelsText} onChange={(e) => setLabelsText(e.target.value)} rows={7} className={field}
-              placeholder={'brightness 0%\nbrightness 50%\nbrightness 100%\npower off\npower on'} />
-          )}
-        </div>
-      </div>
-      <div className="flex items-center gap-3">
-        <button type="button" className={btnPrimary} disabled={!capture || busy} onClick={onAnalyze}>{busy ? 'Analyzing…' : '3. Infer protocol'}</button>
-        {busy && <button type="button" className={btnGhost} onClick={cancel}>Cancel</button>}
-        {busy && progress && (
-          <span className="text-xs text-gray-400 flex items-center gap-2">
-            <progress value={Math.round(progress.fraction * 100)} max={100} className="w-32" />
-            {progress.stage}
-          </span>
-        )}
-        {error && <span className="text-xs text-red-400">{error}</span>}
-      </div>
-      {outputs && <OutputPane outputs={outputs} baseName={outputs.base} />}
-    </div>
+  let status = { state: 'idle', label: 'No capture' };
+  if (capture) status = fresh ? { state: 'ready', label: `${outputs.commands} commands` } : { state: 'ready', label: 'Capture loaded' };
+  if (error) status = { state: 'error', label: 'Error' };
+  if (busy) status = { state: 'busy', label: 'Analysing' };
+  if (sample) status = { state: busy ? 'busy' : 'idle', label: 'SAMPLE' };
+
+  const actions = (
+    <>
+      {capture && <ToolbarButton icon={FolderOpen} label="Open" title="Open another capture" onClick={() => fileRef.current?.click()} />}
+      {capture && <ToolbarButton icon={X} title="Close capture" onClick={() => { leaveSample(); reset(); setView('packets'); }} />}
+      {busy && <ToolbarButton label="Cancel" variant="danger" onClick={() => { stop(); setError('Analysis cancelled.'); }} />}
+      {capture && !busy && !fresh && !ownAction && <button type="button" className={primary} onClick={onAnalyze}><Play className="h-4 w-4" />Infer protocol</button>}
+      {fresh && !busy && !ownAction && (
+        <button type="button" className={primary} onClick={() => download(`${outputs.base}_report.md`, outputs.report)}><Download className="h-4 w-4" />Download report</button>
+      )}
+    </>
   );
-}
 
-function MarkerTab({ onUse }) {
-  const [marks, setMarks] = useState(() => { try { return JSON.parse(store.get(MARKS_KEY, '[]')); } catch { return []; } });
-  useEffect(() => { store.set(MARKS_KEY, JSON.stringify(marks)); }, [marks]);
-  const [label, setLabel] = useState('');
-  const now = () => Date.now() / 1000;
-  const add = (lb) => {
-    const text = lb.trim();
-    if (!text) return;
-    const t = now();
-    setMarks((prev) => {
-      if (/^\s*seen\b/i.test(text)) return [...prev, { label: text, start: t, end: t }];
-      return [...prev.map((m) => (m.end === null ? { ...m, end: t } : m)), { label: text, start: t, end: null }];
-    });
-    setLabel('');
-  };
-  const json = JSON.stringify(marks, null, 1);
+  const needCapture = (
+    <EmptyState
+      icon={ScanSearch}
+      title="Open a USB capture"
+      body="Record the vendor app with Wireshark (USBPcap on Windows, usbmon on Linux), then open the .pcapng here. It never leaves your computer."
+      action={(
+        <>
+          <button type="button" className={primary} onClick={() => fileRef.current?.click()}><FolderOpen className="h-4 w-4" />Open capture</button>
+          <ToolbarButton label="Load example" onClick={onExample} />
+        </>
+      )}
+    />
+  );
+  const needAnalysis = (
+    <EmptyState
+      icon={Tags}
+      title={busy ? 'Analysing' : 'Not inferred yet'}
+      body="Say what you did in the Session view, then press Infer protocol. Commands, the report, the driver and the dissector appear here."
+      action={<ToolbarButton label="Go to Session" onClick={() => setView('session')} />}
+    />
+  );
+
+  let body;
+  if (view === 'marker') body = null; // kept mounted below so a long marking session survives view changes
+  else if (view === 'lookup') body = <LookupView />;
+  else if (view === 'guide') body = <GuideView />;
+  else if (view === 'session') {
+    body = (
+      <SessionView
+        mode={mode} setMode={edit(setMode)} markersText={markersText} setMarkersText={edit(setMarkersText)}
+        labelsText={labelsText} setLabelsText={edit(setLabelsText)} offsetText={offsetText} setOffsetText={edit(setOffsetText)}
+        devices={(capture?.devices || []).map((d) => ({ ...d, name: names[d.device] }))} device={device} setDevice={edit(setDevice)}
+        onMarkersFile={onMarkersFile}
+      />
+    );
+  } else if (!capture) body = needCapture;
+  else if (view === 'packets') {
+    body = <PacketBrowser key={capture.name} transfers={capture.transfers} ids={capture.ids} names={names} notes={outputs?.annotations} baseName={outputs?.base || 'capture'} selected={selected} onSelect={setSelected} />;
+  } else if (view === 'descriptors') body = <DescriptorsView transfers={capture.transfers} onJump={jump} />;
+  else if (!outputs) body = needAnalysis;
+  else if (view === 'commands') body = <CommandsView notes={outputs.annotations} onJump={jump} />;
+  else body = <OutputView name={`${outputs.base}${OUTPUT_FILES[view]}`} text={outputs[view]} stale={stale} />;
+
   return (
-    <div className="space-y-3">
-      <p className="text-xs text-gray-400">
-        Replaces <code className="text-amber-300">usb-rea mark</code>. Start your capture (Wireshark + USBPcap or usbmon) on <b>this same computer</b>,
-        then type a label and press Enter <i>right before</i> you click that action in the vendor app. Timestamps use this PC&apos;s clock,
-        which is the clock the capture uses. Do 3+ values per setting, e.g. <code>brightness 0%</code>, <code>brightness 50%</code>, <code>brightness 100%</code>.
-        Use <code>seen rpm 1180, temp 34</code> to note what the app displayed.
-      </p>
-      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); add(label); }}>
-        <input value={label} onChange={(e) => setLabel(e.target.value)} className={field} placeholder="brightness 50%" autoFocus />
-        <button type="submit" className={btnPrimary}>Mark</button>
-      </form>
-      <div className="flex gap-2">
-        <button type="button" className={btnGhost} disabled={!marks.length} onClick={() => setMarks((p) => p.map((m) => (m.end === null ? { ...m, end: now() } : m)))}>End current action</button>
-        <button type="button" className={btnGhost} disabled={!marks.length} onClick={() => setMarks((p) => p.slice(0, -1))}>Undo last</button>
-        <button type="button" className={btnGhost} disabled={!marks.length} onClick={() => download('capture.pcapng.actions.json', json, 'application/json')}>Download .actions.json</button>
-        <button type="button" className={btnPrimary} disabled={!marks.length} onClick={() => onUse(json)}>Use in Analyze →</button>
-        <button type="button" className={btnGhost} disabled={!marks.length} onClick={() => setMarks([])}>Clear</button>
-      </div>
-      <table className="w-full text-xs text-gray-300">
-        <thead><tr className="text-left text-gray-500"><th className="py-1">#</th><th>Label</th><th>Start</th><th>Duration</th></tr></thead>
-        <tbody>
-          {marks.map((m, i) => (
-            <tr key={i} className="border-t border-slate-800">
-              <td className="py-1">{i + 1}</td>
-              <td className="font-mono">{m.label}</td>
-              <td className="font-mono">{new Date(m.start * 1000).toLocaleTimeString()}</td>
-              <td className="font-mono">{m.end === null ? 'open' : `${(m.end - m.start).toFixed(2)} s`}</td>
-            </tr>
+    <ProductShell
+      title="USB Protocol RE"
+      subtitle="Capture analyser: decode packets, infer the vendor protocol"
+      icon={ScanSearch}
+      accent="indigo"
+      surface="flat"
+      brand="PROTO-RE"
+      status={status}
+      actions={actions}
+      footer={(
+        <>
+          <span className="text-slate-200">{capture ? capture.name : 'No file'}</span>
+          {capture && <span>{capture.transfers.length.toLocaleString()} packets · {capture.devices.length} device(s)</span>}
+          {busy && (
+            <span className="flex items-center gap-2 text-amber-300">
+              <progress value={Math.round(progress.fraction * 100)} max={100} className="w-28" />
+              {progress.stage}
+            </span>
+          )}
+          {fresh && <span>{outputs.commands} commands inferred</span>}
+          <span className="ml-auto">Analysed in this page, nothing uploaded</span>
+        </>
+      )}
+    >
+      <input ref={fileRef} type="file" accept=".pcap,.pcapng,.gz,.cap" onChange={onFile} className="hidden" aria-label="Capture file" />
+      <div className="flex min-h-0 flex-1 flex-col gap-3 @md:flex-row">
+        <nav aria-label="Views" className="flex shrink-0 flex-row flex-wrap gap-0.5 @md:w-32 @md:flex-col @md:flex-nowrap @md:overflow-y-auto @md:border-r @md:border-slate-800 @md:pr-2">
+          {VIEWS.map(([id, text, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              aria-current={view === id ? 'page' : undefined}
+              onClick={() => setView(id)}
+              className={`flex shrink-0 items-center gap-2 rounded px-2 py-1.5 text-left text-xs font-bold ${view === id ? 'bg-indigo-500/20 text-indigo-200' : 'text-slate-300 hover:bg-slate-800 hover:text-slate-50'} ${id === 'session' ? '@md:mt-2 @md:border-t @md:border-slate-700 @md:pt-2.5' : ''}`}
+            >
+              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {text}
+            </button>
           ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function LookupTab() {
-  const [query, setQuery] = useState('');
-  const [online, setOnline] = useState(false);
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const onLookup = async (e) => {
-    e.preventDefault();
-    setError(null);
-    setResult(null);
-    setBusy(true);
-    try {
-      const [vid, pid] = lookupDb.parse_id(query);
-      const info = await lookupDb.lookup(vid, pid, online);
-      setResult(lookupDb.render(info));
-    } catch (err) {
-      setError(err.message || String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="space-y-3">
-      <p className="text-xs text-gray-400">Before capturing: has an open-source project (liquidctl, rivalcfg, OpenRGB, turing-smart-screen, …) already documented this device? Offline table bundled with usb-rea.</p>
-      <form className="flex gap-2 items-center" onSubmit={onLookup}>
-        <input value={query} onChange={(e) => setQuery(e.target.value)} className={field} placeholder="1e71:170e  or  ID 1e71:170e" />
-        <button type="submit" className={btnPrimary} disabled={busy}>Look up</button>
-      </form>
-      <label className="flex items-center gap-2 text-xs text-gray-400">
-        <input type="checkbox" checked={online} onChange={(e) => setOnline(e.target.checked)} />
-        Also ask OpenDeviceDB online (sends only the VID:PID)
-      </label>
-      {error && <div className="text-xs text-red-400">{error}</div>}
-      {result && <pre className="p-3 text-[11px] text-gray-200 bg-slate-950 border border-slate-800 rounded whitespace-pre-wrap">{result}</pre>}
-    </div>
-  );
-}
-
-function GuideTab() {
-  return (
-    <div className="text-xs text-gray-300 space-y-3 leading-relaxed max-w-3xl">
-      <p>The browser can&apos;t sniff USB traffic, so you capture it with the OS tools while the vendor app drives the device. This tab then does the inference locally. Nothing is uploaded.</p>
-      <div>
-        <div className="font-bold text-amber-300 mb-1">Windows (USBPcap + Wireshark)</div>
-        <ol className="list-decimal ml-5 space-y-1">
-          <li>Install Wireshark with the USBPcap option, then start a capture on the USBPcap root hub the device sits on.</li>
-          <li>Open the <b>Action marker</b> tab here. Before each click in the vendor app, type what you are about to do (<code>fan 40</code>, <code>fan 60</code>, <code>fan 80</code>, <code>color 255 0 0</code>, <code>power off</code>) and press Enter.</li>
-          <li>Stop the capture and save it as pcapng. Click <b>Use in Analyze</b>, load the pcapng and run the analysis.</li>
-        </ol>
-      </div>
-      <div>
-        <div className="font-bold text-amber-300 mb-1">Linux (usbmon)</div>
-        <pre className="bg-slate-950 border border-slate-800 rounded p-2">{'sudo modprobe usbmon\nsudo wireshark   # capture on usbmonN for the bus from lsusb\n# or the original CLI: pipx install usb-rea; usb-rea capture start -o dev.pcapng'}</pre>
-      </div>
-      <div>
-        <div className="font-bold text-amber-300 mb-1">No markers?</div>
-        <p>Click each action with a pause of a couple of seconds in between, then use <b>Labels only</b> and list the actions in order. The traffic is split at the pauses.</p>
-      </div>
-      <div>
-        <div className="font-bold text-amber-300 mb-1">What it infers</div>
-        <p>Constant headers and command IDs, linear values (8/16/32-bit, LE/BE, several per action), packed bitfields, lookup tables, rolling counters, checksums (sum8, xor8, CRC8, CRC16 variants), device replies and readings (from <code>seen …</code> labels), handshakes and session tokens, state-gated commands, and image streams to device screens (kept apart from the commands).</p>
-      </div>
-      <p className="text-gray-500">You still need the vendor&apos;s app during the recording, so document the protocol before the vendor drops support. Ported from <a className="text-amber-300 underline" href="https://github.com/emirmrkaljevic/usb-rea" target="_blank" rel="noreferrer">usb-rea</a> by Emir Mrkaljević (MIT).</p>
-    </div>
-  );
-}
-
-export default function UsbReaWorkbench({ onLogMessage }) {
-  const [tab, setTab] = useState('analyze');
-  const [pendingMarkers, setPendingMarkers] = useState(null);
-  const [packets, setPackets] = useState(null);
-  const log = useMemo(() => (m) => onLogMessage?.(m), [onLogMessage]);
-  return (
-    <div className="p-4 space-y-4">
-      <div className="flex flex-wrap gap-2">
-        {TABS.map(([id, name]) => (
-          <button key={id} type="button" onClick={() => setTab(id)} className={tab === id ? btnPrimary : btnGhost}>{name}</button>
-        ))}
-      </div>
-      <div className={tab === 'analyze' ? '' : 'hidden'}><AnalyzeTab log={log} pendingMarkers={pendingMarkers} onPackets={setPackets} /></div>
-      {tab === 'packets' && (packets ? (
-        <div className="space-y-2">
-          <div className="text-xs text-gray-400">{packets.name}{packets.truncated_at ? ` (truncated at frame ${packets.truncated_at})` : ''}</div>
-          <PacketBrowser transfers={packets.transfers} ids={packets.ids} />
+        </nav>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 @md:overflow-auto">
+          {sample && <DemoBanner className="shrink-0 !py-1.5">Example capture of a made-up fan controller (1234:abcd), built in the page. Nothing here came from a device.</DemoBanner>}
+          {capture?.truncated != null && <div role="alert" className="shrink-0 text-xs text-amber-300">Capture truncated at frame {capture.truncated}: everything before it was loaded, the rest of the file is cut off or corrupt.</div>}
+          {error && <div role="alert" className="shrink-0 border-l-2 border-rose-400 bg-rose-500/10 px-2 py-1 text-xs text-rose-200">{error}</div>}
+          <div className={view === 'marker' ? '' : 'hidden'}>
+            <MarkerView onUse={(json) => { leaveSample(); if (sample) reset(); edit(setMarkersText)(json); setMode('markers'); setView('session'); }} />
+          </div>
+          {body}
         </div>
-      ) : <div className="text-xs text-gray-500">Load a capture (or the demo) in the Analyze tab first.</div>)}
-      <div className={tab === 'marker' ? '' : 'hidden'}><MarkerTab onUse={(json) => { setPendingMarkers(json); setTab('analyze'); }} /></div>
-      {tab === 'lookup' && <LookupTab />}
-      {tab === 'guide' && <GuideTab />}
-    </div>
+      </div>
+    </ProductShell>
   );
 }

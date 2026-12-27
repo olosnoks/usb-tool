@@ -63,6 +63,8 @@ export function parseVidPid(text) {
   if (typeof text !== 'string') return null;
   const s = text.trim().replace(/^id\s+/i, '');
   if (!s) return null;
+  const embedded = extractVidPid(s);
+  if (embedded) return embedded;
   const tok = (t) => {
     const m = /^(?:0x)?([0-9a-f]{1,4})$/i.exec(t);
     return m ? parseInt(m[1], 16) : null;
@@ -78,6 +80,27 @@ export function parseVidPid(text) {
     const pid = tok(parts[1]);
     if (vid == null || pid == null) return null;
     return { vid, pid };
+  }
+  return null;
+}
+
+// Forms that carry an id inside other text. Each captures vendor then product.
+const EMBEDDED_IDS = [
+  /VID_([0-9a-f]{4})[&+]PID_([0-9a-f]{4})/i, // Windows hardware id
+  /VID:PID=([0-9a-f]{4}):([0-9a-f]{4})/i, // pyserial list_ports
+  /idVendor\}?\s*={1,2}\s*"?([0-9a-f]{4}).*?idProduct\}?\s*={1,2}\s*"?([0-9a-f]{4})/i, // udev rule, dmesg
+  /(?:^|[\s([])([0-9a-f]{4}):([0-9a-f]{4})(?=$|[\s)\],])/i // lsusb, usbipd
+];
+
+/**
+ * Find a VID:PID inside one line of tool output (lsusb, Device Manager hardware
+ * id, udev rule, dmesg, usbipd list). Returns { vid, pid } or null.
+ */
+export function extractVidPid(line) {
+  if (typeof line !== 'string') return null;
+  for (const re of EMBEDDED_IDS) {
+    const m = re.exec(line);
+    if (m) return { vid: parseInt(m[1], 16), pid: parseInt(m[2], 16) };
   }
   return null;
 }

@@ -94,6 +94,12 @@ export function parseFileOutput(output) {
 
 export const DEFAULT_BLOCK = 768;
 
+// CircuitPython names the module `binascii`; MicroPython has `ubinascii`.
+const IMPORT_B64 = `try:
+    import ubinascii
+except ImportError:
+    import binascii as ubinascii`;
+
 /** Simple additive checksum shared by host and device (sum of bytes mod 2^32). */
 export function checksum(bytes) {
   let s = 0;
@@ -102,7 +108,7 @@ export function checksum(bytes) {
 }
 
 export function buildOpenWriteScript(path) {
-  return `import ubinascii, os
+  return `${IMPORT_B64}
 _f = open(${pyStr(path)}, 'wb')`;
 }
 export function buildWriteBlockScript(block) {
@@ -117,7 +123,7 @@ export function buildSizeScript(path) {
 print("__SIZE__", os.stat(${pyStr(path)})[6])`;
 }
 export function buildReadBlockScript(path, offset, length) {
-  return `import ubinascii
+  return `${IMPORT_B64}
 with open(${pyStr(path)}, 'rb') as f:
     f.seek(${offset | 0})
     d = f.read(${length | 0})

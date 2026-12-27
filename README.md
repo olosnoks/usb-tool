@@ -39,12 +39,12 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Terminal & Console | Real-time serial log and baud rate hunter |
 | Hardware Controls | Strapping timers, DTR/RTS, U-Boot |
 | MitM Serial Bridge | Dual-port pass-through sniffer |
-| Test Runner & Scripts | Automated JS test routines |
-| Crash & Panic Alerts | Auto-detect kernel panics |
-| Oscilloscope Plotter | Multi-channel live waveforms |
-| Telemetry Gauges | Speedometer-style sensor dials |
-| Modbus RTU & RS-485 | Industrial holding registers and inverter telemetry |
-| MicroPython Files | On-chip filesystem explorer |
+| Test Runner & Scripts | Send/expect test suites over serial, with dry run and reports |
+| Crash & Panic Alerts | Serial crash annunciator with decoded backtraces and reboot-loop detection |
+| Oscilloscope Plotter | Serial oscilloscope with trigger, cursors, measurements, FFT/XY and CSV/PNG export |
+| Telemetry Gauges | Serial instrument cluster: dials, bars, alarm limits and log review |
+| Modbus RTU & RS-485 | Modbus master: poll, decode and write coils and registers over RS-485 |
+| MicroPython Files | MicroPython IDE: device files, editor, run and REPL, mip packages |
 | Improv Wi-Fi | Standard serial Wi-Fi provisioner |
 | AT Modem | AT console for SIMCom, Quectel and u-blox cellular modules: identify, signal, registration, APN, SMS, GNSS, raw console. |
 | G-code Sender | Stream G-code to Marlin 3D printers or GRBL 1.1 CNC: jog, home, temps, status, file streaming. |
@@ -58,7 +58,7 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Firmware Flasher | Multi-binary partition flashing (ESP32 / ESP8266 ROM bootloader) |
 | WebUSB DFU Flasher | USB DFU 1.1 and ST DfuSe firmware download: STM32, nRF and others |
 | Hardware Programmers | CH341A SPI flash, CMSIS-DAP debugger (RTT, SWO, flash), JTAG / SVF and AVR ISP |
-| Silicon Memory Dump | Direct eFuse and flash reader |
+| Silicon Memory Dump | ESP chip identity, eFuses, flash map and read-only dumps |
 | Arduino Bootloader Uploader | Upload a sketch through an Uno, Nano, Pro Mini, Leonardo, Micro or Pro Micro bootloader; verify and read flash back |
 | Picoboot (RP2040/RP2350) | Read, write and verify RP2040/RP2350 flash over PICOBOOT (WebUSB) in BOOTSEL mode; parses binary_info. |
 | FPGA Programmer (iCE40) | Program Lattice iCE40 FPGAs (iCEstick, iCEBreaker, UPduino, Alchitry Cu) over FTDI MPSSE via WebUSB |
@@ -72,15 +72,15 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 
 | Tool | Description |
 |---|---|
-| USB Explorer & Autopsy | Mystery-chip recon, baud hunting, and an `lsusb -v`-style descriptor explorer |
+| USB Explorer & Autopsy | USB device-tree viewer (decoded descriptors and hex, file import, compare) with a raw-transfer console and bootloader knocks |
 | USB Protocol RE | Turns a labeled usbmon/USBPcap capture into a protocol report, Python driver scaffold and Wireshark dissector (port of [usb-rea](https://github.com/emirmrkaljevic/usb-rea)) |
-| HID Inspector | Decode live reports, report rate, record/playback, output and feature reports (WebHID) |
-| USB-PD Trigger (STUSB4500) | STUSB4500 sink: contract readout, voltage requests and verified NVM |
-| Chip Intelligence | VID/PID device identification |
-| Mass Storage Inspector | Read-only: partitions, FAT/exFAT browsing, deleted-file recovery, imaging with SHA-256 |
+| HID Inspector | Input monitor: live buttons and axes, report rate, record/playback, output and feature reports, descriptor decoder (WebHID) |
+| USB-PD Trigger (STUSB4500) | STUSB4500 sink: voltage requests, contract, INA219/226 meter log, PD message decoder and NVM |
+| Chip Intelligence | VID/PID lookup and device-list decoder |
+| Mass Storage Inspector | Read-only forensic imager: partitions, deleted-file recovery, hex search, MD5/SHA-1/SHA-256, carving, CSV export |
 | Android (ADB & Fastboot) | ADB (device info, shell, files, apps, logcat, screen, wireless) and Fastboot (unlock, sparse flashing, A/B slots, factory zips, reboot) over WebUSB |
-| PTP / MTP Camera | Storage, thumbnails, bulk download, delete and remote capture over WebUSB |
-| FIDO2 Security Key | Read a security key: versions, AAGUID, options (WebHID, read-only) |
+| PTP / MTP Camera | Camera tether and photo import over PTP: folders, thumbnails, EXIF, settings, shutter, bulk download |
+| FIDO2 Security Key | Security key manager: model, options, PIN attempts and a WebAuthn lab (read-only on the key) |
 | BadUSB & Payload Studio | DuckyScript keystroke compiler, syntax validator and live simulator |
 | Smart Card Toolkit | Offline ATR, APDU, trace and TLV analysis for smart card data captured elsewhere. Cannot drive a reader. |
 | Keyboard Tester & VIA | Key event tester (rollover, chatter, event log) plus VIA keymap read/write and live matrix test over WebHID |
@@ -92,9 +92,9 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Tool | Description |
 |---|---|
 | 24MHz Logic Analyzer | 8-channel capture (SUMP, fx2lafw, VCD/.sr) with I2C, UART, SPI, 1-Wire, CAN, WS2812, IR and SWD decoders |
-| I2C & SPI Bus Explorer | I2C scan, registers, live sensor readouts, OLED test and SPI flash dumps via Bus Pirate |
+| I2C & SPI Bus Explorer | I2C scan, registers, sensor readouts, EEPROM and SPI flash read/write via Bus Pirate |
 | CAN Bus & OBD-II Scanner | Sniffer with DBC decoding, replay, OBD-II and UDS diagnostics |
-| USBTMC Instrument | SCPI console, scope waveforms and screenshots, DMM logging and scripts over WebUSB |
+| USBTMC Instrument | Bench control for USB scopes, meters and supplies: SCPI console, waveform capture, logging with limits |
 | Power Profiler (PPK2) | Nordic PPK2 power profiler: source/ampere meter, live current chart, D0-D7 lanes, charge and energy stats, CSV export. |
 | USB Power Meter | Live V/A/W, temperature, mAh/mWh and CSV from RuiDeng UM24C/UM25C/UM34C and FNIRSI FNB48/FNB58/C1 meters |
 
@@ -102,14 +102,14 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 
 | Tool | Description |
 |---|---|
-| Wi-Fi Monitor (Alfa / Panda PAU09) | WebUSB monitor mode and 802.11 frame capture for Alfa RTL8812AU and Panda PAU09 (RT5572) |
+| Wi-Fi Monitor (Alfa / Panda PAU09) | Passive Wi-Fi survey (Alfa RTL8812AU / Panda PAU09): network table, channel and signal charts, beacon decode, CSV/JSON/WiGLE export |
 | WPA PMKID Cracker | Offline WPA/WPA2 PMKID dictionary attack |
-| GPS & Wardrive Suite | Warhog CYD, Piglet, Panda PAU09, NMEA tracker and u-blox UBX |
-| Warhog CYD & Piglet Suite | Warhog CYD (ESP32-2432S028R) and Piglet ESP32-C5/S3 wardriver deck |
-| Demo Wardrive Generator | Synthetic wardriving vector art for Kepler.gl and WiGLE (generates synthetic data on purpose) |
-| PortaPack Mayhem SDR | HackRF receiver: spectrum and waterfall, audio, sweep, ADS-B, IQ recorder, firmware flasher and first-time setup |
-| Proxmark3 / PM5 Suite | 13.56 MHz and 125 kHz RFID cloner, raw NG framing, WebFlash |
-| Flipper Zero Suite | qFlipper companion: 128x64 LCD, BadUSB, Sub-GHz, NFC and SD |
+| GPS & Wardrive Suite | GNSS receiver console and wardrive logger: fix, sky plot, map, NMEA/UBX, WiGLE, GPX and KML |
+| Warhog CYD & Piglet Suite | Companion app for Warhog CYD (Freenove ESP32-S3) and Piglet boards: flash, configure, browse the SD card, map and merge WiGLE logs |
+| Demo Wardrive Generator | Synthetic wardrive datasets and map art (SVG, CSV, KML, GeoJSON), clearly labelled as generated |
+| PortaPack Mayhem SDR | HackRF SDR receiver and scanner with FREQMAN, IQ capture, ADS-B, PortaPack mirror and flasher |
+| Proxmark3 / PM5 Suite | RFID and NFC card reader bench: identify cards, inspect and compare dumps, decode NDEF, raw NG framing |
+| Flipper Zero Suite | Screen remote, SD card manager and backup, file preview, CLI, device info |
 | Bluetooth LE Explorer | Web Bluetooth GATT client: services, notify, typed writes, Nordic DFU updates |
 | RTL-SDR Receiver | RTL-SDR (RTL2832U + R820T) over WebUSB: spectrum, waterfall, WFM/NFM/AM audio, ADS-B 1090, .cu8 recording |
 | ISM Signal Decoder | Offline 433/868/915 MHz decoder for IQ files (.cu8/.cs8/.cs16/.cf32): pulse analyzer and sensor decodes. |
@@ -122,15 +122,15 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Tool | Description |
 |---|---|
 | HTTP Workbench | Repeater, Intruder, Comparer and Decoder, plus an OpenAPI/Swagger API client with schema fuzzing |
-| Web Analyzer | Analyze a URL: links, resources, forms, security headers, passive header/cookie/CORS/TLS scan, sensitive-path probing |
+| Web Analyzer | Site audit report: security-header grade, cookies, resources, technologies, redirects; crawler and path probe on demand |
 | HTTP Basic Auth Tester | Try credential lists against HTTP Basic auth |
-| Port Scanner | Connect-timing TCP scan with port profiles, custom ports, timing templates, concurrency and export |
-| DNS Toolkit | All records plus email auth (SPF/DMARC/DKIM/DNSBL), subdomain brute-force, Markdown export |
-| crt.sh Subdomain Finder | Passive subdomain enumeration from Certificate Transparency logs (via proxy) |
-| OSINT API Clients | Shodan, urlscan.io and HackerTarget clients; bring your own API key |
-| IP / CIDR Calculator | IPv4 and IPv6 subnet math, offline |
-| Packet & Protocol Lab | Wi-Fi 802.11, PCAP, hex stream and packet framer |
-| PCAP Viewer | Parse and filter `.pcap` captures in the browser |
+| Port Scanner | Single-host port check by browser connect timing or local nmap; save, compare, import and export results |
+| DNS Toolkit | dig-style lookups with SPF/DKIM/DMARC, DNSSEC/CAA, reverse DNS and resolver comparison |
+| crt.sh Subdomain Finder | Certificate Transparency search: subdomains, certificates, issuers and timeline from crt.sh |
+| OSINT API Clients | IP, domain and URL lookup desk over Shodan, urlscan.io and HackerTarget, with your own keys |
+| IP / CIDR Calculator | IPv4/IPv6 subnet planner: results sheet, split, VLSM, summarise, overlap, range to CIDR (offline) |
+| Packet & Protocol Lab | Protocol dissector for pasted bytes, pcap/pcapng or serial, with hex stream, framer and Kismet client |
+| PCAP Viewer | Read pcap/pcapng captures: packet list, layer tree, hex, statistics and export |
 | MQTT Client | MQTT 3.1.1 client over WebSocket (ws/wss): subscribe, topic tree, payload views, publish at QoS 0-2. |
 | BT HCI Log | Offline Bluetooth HCI log viewer: btsnoop_hci.log, pcap/pcapng; decodes HCI, L2CAP, ATT, SMP and GATT. |
 
@@ -138,14 +138,14 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 
 | Tool | Description |
 |---|---|
-| Hash & HMAC Calculator | MD5 / SHA-1 / SHA-256/384/512 and HMAC for text and files via Web Crypto, offline |
+| Hash & HMAC Calculator | File checksum verifier: MD5, SHA-1/2/3, CRC-32 and more, HMAC, SHA256SUMS check and export (fully offline) |
 | Hash Cracker | Dictionary, rule-based and mask attacks; MD5/SHA/NTLM/MySQL/salted modes; multi-hash potfile; optional WebGPU for MD5 masks |
 | Pwned Passwords | Check passwords (k-anonymity) and emails for known breaches; search the breach catalog |
-| JWT Inspector | Decode JWT header and claims; verify HS/RS/ES/PS signatures with Web Crypto, offline |
-| Certificate Inspector | Inspect X.509 certificates from a URL (crt.sh), file or pasted PEM |
-| CyberChef Workbench | 200+ crypto, encoding, compression and parsing operations |
+| JWT Inspector | Decode JWTs, check claims and risky settings, verify HS/RS/PS/ES/EdDSA signatures with your own key (offline) |
+| Certificate Inspector | X.509 viewer: chain from PEM/DER/P7B/CSR or crt.sh, signature and hostname checks, findings, PEM/DER/report export |
+| CyberChef Workbench | Recipe-based data transformer: 160+ encoding, crypto, compression and parsing operations |
 | Regex Tester | Live match highlighting, capture groups and replace preview, offline |
-| DB Browser (SQLite) | SQLite studio (browse, edit, query, import/export, combine) plus DB/REST endpoints (PostgREST, CouchDB, Elasticsearch, Datasette) |
+| DB Browser (SQLite) | SQLite studio: browse, edit, query, import/export, combine, replay -wal files and find deleted rows, plus DB/REST endpoints |
 | Binary Payload Decoder | Offline schema-less decoder: protobuf, CBOR, MessagePack, BSON, COBS/COBS-R/SLIP/HDLC framing, JSON encode |
 | Bits & Numbers | Offline number, bit-field + C macro, IEEE float, Q-format, hex data inspector and bitwise converter. |
 | CRC Reverse | Calculate every RevEng CRC and common sum, recover a CRC model from sample frames, or locate a checksum's range. |
@@ -154,10 +154,10 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 
 | Tool | Description |
 |---|---|
-| Linux Setup & Drivers | udev rules and USB-UART drivers |
-| Pinouts Reference | ESP32 and USB wiring diagrams |
+| Setup & Drivers | Troubleshooter, udev rule builder, driver matrix and browser check |
+| Pinouts Reference | Pin diagrams, connectors and wiring recipes |
 | Knowledge Base Wiki | Standalone documentation and firmware manual |
-| Session Log & Report | Devices, actions and errors from the current session; export as Markdown or JSON |
+| Session Log & Report | Timeline of devices, actions and errors, with notes and a Markdown / HTML / JSON report |
 | Electronics Calc | Offline calculators: UART baud error, I2C pull-ups, resistors and E-series, RC/RLC, battery life, PCB trace width, ADC LSB. |
 | I2C Address Reference | Offline I2C address map, ~190 common parts with ID registers, scan-output decoder, 7/8-bit converter, conflict checker |
 

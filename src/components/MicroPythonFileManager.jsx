@@ -1,910 +1,580 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { useSerial } from '../context/SerialContext';
-import { runInRawRepl, withRawRepl } from '../utils/micropythonRawRepl';
-import { 
-  FileCode, 
-  Folder, 
-  Upload, 
-  Download, 
-  Trash2, 
-  RefreshCw, 
-  Play, 
-  FileText, 
-  Save, 
-  HardDrive, 
-  Terminal, 
-  Cpu, 
-  CheckCircle2, 
-  AlertTriangle,
-  Plus,
-  X,
-  Code,
-  CornerLeftUp,
-  FolderTree,
-  Package,
-  Search
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Download, FileCode, FilePlus, FlaskConical, FolderPlus, FolderUp, Pencil, Play, Power,
+  RefreshCw, RotateCcw, Save, Square, Trash2, Upload, X,
 } from 'lucide-react';
-import { pyStr, buildDeleteScript, writeFileChunked, readFileChunked } from '../utils/micropythonFiles';
+import { useSerial } from '../context/SerialContext';
+import { RawRepl, withRawRepl } from '../utils/micropythonRawRepl';
+import { writeFileChunked, readFileChunked } from '../utils/micropythonFiles';
 import { resolvePackage } from '../utils/micropythonMip';
-import { MICROPYTHON_DRIVERS } from '../utils/microPythonDrivers';
+import {
+  appendConsole, baseName, buildEnsureDirScript, buildInfoScript, buildMkdirScript, buildRenameScript,
+  decodeText, existingPaths, fmtSize, isValidName, joinPath, listDir, parentDirs, parentPath, parseMarked, removeTree,
+  safeRelPath, statusFor, walkDevice,
+} from '../utils/micropythonSession';
+import { SAMPLE_FILES, SAMPLE_INFO, sampleTree } from '../data/samples/micropythonSample';
+import { useSessionError } from '../utils/sessionLog';
+import { ProductShell, Toolbar, ToolbarButton, ToolbarSeparator, SplitPane, EmptyState } from './common/product';
+import { DemoBanner } from './common/DemoNotice';
+import FileTree, { SpaceBar } from './micropython/FileTree';
+import EditorPane, { PACKAGES_TAB } from './micropython/EditorPane';
+import ConsolePane from './micropython/ConsolePane';
+import PackagesPane from './micropython/PackagesPane';
+
+const enc = new TextEncoder();
+const NO_BOARD = 'connect a board with CONNECT in the header';
+const SAMPLE_OFF = 'sample board, device actions are off';
+
+const saveBlob = (blob, name) => {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
 
 export default function MicroPythonFileManager({
   isConnected,
-  onSendString,
-  latestRxText = '',
   onLogMessage,
   boards = [],
   activeBoardId,
-  onSelectBoard
+  onSelectBoard,
 }) {
-  const [deviceFiles, setDeviceFiles] = useState([]);
-  const [currentPath, setCurrentPath] = useState('.');
-  const [platformInfo, setPlatformInfo] = useState('');
-  const [storageInfo, setStorageInfo] = useState({ totalKb: 0, freeKb: 0 });
-  const [isScanning, setIsScanning] = useState(false);
-  const [isExecuting, setIsExecuting] = useState(false);
-  
-  // File Editor Modal State
-  const [editingFile, setEditingFile] = useState(null); // { name, content }
-  const [isNewFileModal, setIsNewFileModal] = useState(false);
-  const [newFileName, setNewFileName] = useState('main.py');
-  const [newFileContent, setNewFileContent] = useState('# MicroPython entrypoint\nprint("Hello from Skon\'s USB Tool!")\n');
-
-  // View Mode: 'files' | 'mip'
-  const [subView, setSubView] = useState('files');
-  const [driverSearch, setDriverSearch] = useState('');
-  const [installingDriverId, setInstallingDriverId] = useState(null);
-  const [customPackageName, setCustomPackageName] = useState('');
-
-  // Quick One-liner runner
-  const [quickCode, setQuickCode] = useState('import sys; print("MicroPython on:", sys.platform)');
-
-  const fileInputRef = useRef(null);
   // Raw REPL I/O goes through the shared connection directly: every received
   // chunk (subscribeRx) and unmodified bytes (no line ending added).
   const { sendRawBytes, subscribeRx } = useSerial();
 
-  // Helper to execute Python code via MicroPython Raw REPL
-  // Run code in the raw REPL and return its output (stdout, then any traceback).
-  // Waits for the REPL's own terminators instead of fixed delays.
-  const executeInRawRepl = async (codeStr, timeoutMs = 15000) => {
-    try {
-      return await runInRawRepl(sendRawBytes, subscribeRx, codeStr, timeoutMs);
-    } catch (err) {
-      // Surface the real failure to the caller/UI instead of looking like an empty result.
-      onLogMessage?.(`[MICROPYTHON] ${err.message}`, 'sys');
-      throw err;
-    }
-  };
-
-  // Transfer progress + cancel for chunked reads/writes
+  const [sample, setSample] = useState(false);
+  const [tree, setTree] = useState(null); // { folder: entries }
+  const [expanded, setExpanded] = useState(() => new Set());
+  const [selected, setSelected] = useState('/');
+  const [info, setInfo] = useState(null);
+  const [tabs, setTabs] = useState([]);
+  const [active, setActive] = useState(null);
+  const [consoleText, setConsoleText] = useState('');
+  const [busy, setBusy] = useState(null); // status-lamp label of the operation in flight
   const [transfer, setTransfer] = useState(null); // { label, done, total }
+  const [mipStatus, setMipStatus] = useState('');
+  const [error, setError] = useSessionError('MicroPython Files');
+
+  const busyRef = useRef(null);
+  const epoch = useRef(0); // bumped on disconnect/board change: late results are dropped
   const abortRef = useRef(null);
-  const runTransfer = async (label, fn) => {
+  const quiet = useRef(false); // hide the tool's own raw-REPL traffic from the console
+  const boardRef = useRef(activeBoardId);
+  boardRef.current = activeBoardId;
+  const uploadInput = useRef(null);
+  const folderInput = useRef(null);
+
+  const connected = !!isConnected;
+  const running = busy === 'RUNNING';
+  const live = connected && !sample;
+  const reason = sample ? SAMPLE_OFF : !connected ? NO_BOARD : busy ? 'busy, wait for it to finish' : '';
+
+  const subscribe = (fn) => subscribeRx((bytes, boardId) => {
+    if (boardId === undefined || !boardRef.current || boardId === boardRef.current) fn(bytes);
+  });
+  const print = (text) => setConsoleText((c) => appendConsole(c, text));
+  const printLine = (text) => setConsoleText((c) => appendConsole(c, `${c && !c.endsWith('\n') ? '\n' : ''}${text}\n`));
+  const log = (text, kind = 'sys') => onLogMessage?.(`[MICROPYTHON] ${text}`, kind);
+
+  // A dropped or switched connection invalidates everything read from the board.
+  useEffect(() => {
+    epoch.current += 1;
+    abortRef.current?.abort();
+    busyRef.current = null;
+    quiet.current = false;
+    setBusy(null); setTransfer(null); setError(''); setMipStatus('');
+    setTabs((t) => t.filter((x) => !x.sample));
+    setTree(null); setInfo(null); setSelected('/'); setExpanded(new Set());
+    setSample(false);
+    // Keep edited text, but it is no longer known to match any file on a board.
+    setTabs((t) => t.map((x) => ({ ...x, saved: null })));
+  }, [connected, activeBoardId]);
+  useEffect(() => () => { epoch.current += 1; abortRef.current?.abort(); }, []);
+
+  // Friendly-REPL output (boot messages, typed commands) goes to the console.
+  useEffect(() => {
+    if (!connected) return undefined;
+    const decoder = new TextDecoder();
+    return subscribe((bytes) => {
+      const text = decoder.decode(bytes, { stream: true });
+      if (!quiet.current) print(text);
+    });
+  }, [connected, subscribeRx]);
+
+  /** Run one device operation; only one at a time, errors shown in the tool. */
+  const operate = async (label, fn) => {
+    if (!live || busyRef.current) return false;
+    const mine = epoch.current;
     const ctl = new AbortController();
     abortRef.current = ctl;
-    setTransfer({ label, done: 0, total: 0 });
+    busyRef.current = label;
+    quiet.current = true;
+    setBusy(label); setError('');
     try {
-      return await withRawRepl(sendRawBytes, subscribeRx, (repl) => fn(repl, {
+      await fn({
         signal: ctl.signal,
-        onProgress: (done, total) => setTransfer({ label, done, total }),
-      }));
-    } finally {
-      abortRef.current = null;
-      setTransfer(null);
-    }
-  };
-  const cancelTransfer = () => abortRef.current?.abort();
-
-  // Device control: Ctrl-C stop, soft reset (Ctrl-D), hard reset (machine.reset)
-  const handleDeviceControl = async (kind) => {
-    if (!isConnected) return;
-    try {
-      if (kind === 'stop') await sendRawBytes(Uint8Array.of(0x03, 0x03));
-      else if (kind === 'soft') await sendRawBytes(Uint8Array.of(0x03, 0x03, 0x04));
-      else if (kind === 'hard') {
-        if (!confirm('Hard reset the board? The serial connection may drop.')) return;
-        await sendRawBytes(new TextEncoder().encode('\x03\x03import machine; machine.reset()\r\n'));
-      }
-      onLogMessage?.(`[MICROPYTHON] ${kind} sent`, 'sys');
-    } catch (err) {
-      onLogMessage?.(`[MICROPYTHON] ${kind} failed: ${err.message}`, 'sys');
-    }
-  };
-
-  const handleMkdir = async () => {
-    const name = prompt('New folder name');
-    if (!name) return;
-    const full = currentPath === '.' ? name : `${currentPath}/${name}`;
-    setIsExecuting(true);
-    try {
-      const out = await executeInRawRepl(`import os\nos.mkdir(${pyStr(full)})\nprint("__OK__")`);
-      if (!out.includes('__OK__')) throw new Error(out.trim() || 'mkdir failed');
-      await handleScanFiles(currentPath);
-    } catch (err) {
-      alert(`mkdir failed: ${err.message}`);
-    } finally {
-      setIsExecuting(false);
-    }
-  };
-
-  // mip: install by name / github: spec / URL, fetched in the browser, written to /lib
-  const [mipStatus, setMipStatus] = useState('');
-  const handleMipInstall = async () => {
-    const spec = customPackageName.trim();
-    if (!isConnected || !spec) return;
-    setIsExecuting(true);
-    setMipStatus('Resolving...');
-    try {
-      const files = await resolvePackage(spec, { onStatus: setMipStatus });
-      await runTransfer(`mip ${spec}`, async (repl, opts) => {
-        const dirs = new Set(['/lib']);
-        for (const f of files) {
-          const parts = f.path.split('/').slice(1, -1);
-          let cur = '';
-          for (const part of parts) { cur += '/' + part; dirs.add(cur); }
-        }
-        for (const d of [...dirs].sort()) {
-          await repl.execChecked(`import os\ntry:\n    os.mkdir(${pyStr(d)})\nexcept OSError:\n    pass`);
-        }
-        for (const f of files) {
-          setMipStatus(`Writing ${f.path}`);
-          await writeFileChunked(repl, f.path, f.bytes, opts);
-        }
+        current: () => mine === epoch.current,
+        progress: (what) => (done, total) => { if (mine === epoch.current) setTransfer({ label: what, done, total }); },
       });
+      return mine === epoch.current;
+    } catch (err) {
+      if (mine !== epoch.current) return false;
+      if (err.name === 'AbortError') log(`${label.toLowerCase()} cancelled`);
+      else { setError(err.message); log(err.message, 'err'); }
+      return false;
+    } finally {
+      if (mine === epoch.current) {
+        // Let the friendly-REPL banner that follows Ctrl-B arrive unseen.
+        await new Promise((r) => setTimeout(r, 150));
+        if (mine === epoch.current) { quiet.current = false; busyRef.current = null; setBusy(null); setTransfer(null); }
+      }
+    }
+  };
+  const session = (fn) => withRawRepl(sendRawBytes, subscribe, fn);
+
+  // --- Browsing -------------------------------------------------------------
+
+  /** Re-read board info, the root and every open folder. */
+  const refresh = async (repl, ctx, open = expanded) => {
+    const nextInfo = parseMarked(await repl.execChecked(buildInfoScript()), '__INFO__');
+    const next = { '/': await listDir(repl, '/') };
+    const stillOpen = new Set();
+    for (const dir of [...open].sort()) {
+      if (!next[parentPath(dir)]?.some((e) => e.isDir && e.name === baseName(dir))) continue;
+      next[dir] = await listDir(repl, dir);
+      stillOpen.add(dir);
+    }
+    if (!ctx.current()) return;
+    setInfo(nextInfo); setTree(next); setExpanded(stillOpen);
+  };
+  const scan = () => operate('READING', (ctx) => session(async (repl) => {
+    await refresh(repl, ctx);
+    log('read the device filesystem');
+  }));
+
+  const toggle = async (dir) => {
+    const open = new Set(expanded);
+    if (open.has(dir)) { open.delete(dir); setExpanded(open); return; }
+    if (sample || tree?.[dir]) { open.add(dir); setExpanded(open); return; }
+    await operate('READING', (ctx) => session(async (repl) => {
+      const entries = await listDir(repl, dir);
+      if (!ctx.current()) return;
+      setTree((t) => ({ ...t, [dir]: entries }));
+      setExpanded((e) => new Set(e).add(dir));
+    }));
+  };
+
+  const entryAt = (path) => (path === '/' ? { isDir: true } : tree?.[parentPath(path)]?.find((e) => e.name === baseName(path)));
+  const selectedEntry = entryAt(selected);
+  const targetDir = selectedEntry?.isDir ? selected : parentPath(selected);
+  const hasSelection = selected !== '/' && !!selectedEntry;
+
+  // --- Editor tabs ------------------------------------------------------------
+
+  const putTab = (tab) => {
+    setTabs((t) => [...t.filter((x) => x.path !== tab.path), tab]);
+    setActive(tab.path);
+  };
+
+  const openFile = async (path) => {
+    // Already open and either in step with the board, or holding edits worth keeping.
+    const open = tabs.find((t) => t.path === path);
+    if (open && (open.saved !== null || (!open.binary && open.content))) { setActive(path); return; }
+    if (sample) { putTab({ path, content: SAMPLE_FILES[path], saved: SAMPLE_FILES[path], sample: true }); return; }
+    await operate('READING', (ctx) => session(async (repl) => {
+      const bytes = await readFileChunked(repl, path, { signal: ctx.signal, onProgress: ctx.progress(`Reading ${path}`) });
+      if (!ctx.current()) return;
+      const text = decodeText(bytes);
+      putTab(text === null ? { path, content: '', saved: '', binary: bytes } : { path, content: text, saved: text });
+    }));
+  };
+
+  const closeTab = (path) => {
+    const tab = tabs.find((t) => t.path === path);
+    if (tab && !tab.binary && tab.saved !== tab.content && !confirm(`Close ${path} and lose the unsaved text?`)) return;
+    const rest = tabs.filter((t) => t.path !== path);
+    setTabs(rest);
+    if (active === path) setActive(rest.at(-1)?.path ?? null);
+  };
+  const changeTab = (path, content) => setTabs((t) => t.map((x) => (x.path === path ? { ...x, content } : x)));
+  const tab = tabs.find((t) => t.path === active);
+  const dirty = !!tab && !tab.binary && tab.saved !== tab.content;
+
+  const newFile = () => {
+    const name = prompt(`New file in ${targetDir}`, 'script.py')?.trim();
+    if (!name) return;
+    if (!isValidName(name)) { setError(`"${name}" is not a usable file name.`); return; }
+    const path = joinPath(targetDir, name);
+    if (tabs.some((t) => t.path === path)) { setActive(path); return; }
+    if (tree?.[targetDir]?.some((e) => e.name === name)) { setError(`${path} already exists on the board. Open it from the tree.`); return; }
+    putTab({ path, content: '', saved: null, sample });
+  };
+
+  const save = async () => {
+    if (!tab || tab.binary) return;
+    const { path, content, saved } = tab;
+    await operate('WRITING', (ctx) => session(async (repl) => {
+      // Text that was never read from this board must not silently replace a file on it.
+      if (saved === null && (await existingPaths(repl, [path])).length && !confirm(`${path} is already on the board. Overwrite it?`)) return;
+      for (const dir of parentDirs([path])) await repl.execChecked(buildEnsureDirScript(dir));
+      await writeFileChunked(repl, path, content, { signal: ctx.signal, onProgress: ctx.progress(`Writing ${path}`) });
+      if (!ctx.current()) return;
+      setTabs((t) => t.map((x) => (x.path === path ? { ...x, saved: content } : x)));
+      log(`saved ${path}`);
+      if (tree) await refresh(repl, ctx);
+    }));
+  };
+
+  // --- Run / stop / reset ---------------------------------------------------
+
+  const run = async () => {
+    if (!tab || tab.binary) return;
+    const { path, content } = tab;
+    await operate('RUNNING', async (ctx) => {
+      const repl = new RawRepl(sendRawBytes, subscribe);
+      try {
+        await repl.enter();
+        printLine(`>>> run ${path}`);
+        const { stderr } = await repl.execStream(content, { signal: ctx.signal, onOutput: (t) => { if (ctx.current()) print(t); } });
+        if (!ctx.current()) return;
+        if (stderr.trim()) printLine(stderr.trimEnd());
+        printLine(stderr.trim() ? '--- stopped with an error ---' : '--- finished ---');
+      } finally {
+        await repl.exit().catch(() => {});
+      }
+    });
+  };
+
+  const write = async (bytes, what) => {
+    try {
+      await sendRawBytes(bytes);
+      if (what) log(`${what} sent`);
+    } catch (err) {
+      setError(`${what || 'write'} failed: ${err.message}`);
+    }
+  };
+  const stop = () => write(running ? Uint8Array.of(0x03) : Uint8Array.of(0x03, 0x03), 'stop (Ctrl-C)');
+  const softReset = () => { if (live && !busyRef.current) write(Uint8Array.of(0x03, 0x03, 0x04), 'soft reset'); };
+  const hardReset = () => {
+    if (!confirm('Hard reset the board? The serial connection may drop.')) return;
+    write(enc.encode('\x03\x03import machine; machine.reset()\r\n'), 'hard reset');
+  };
+  const sendLine = (line) => {
+    if (running) { print(`${line}\n`); write(enc.encode(`${line}\r`)); return; }
+    if (!live || busyRef.current) return;
+    onLogMessage?.(`[MICROPYTHON EXEC] ${line}`, 'tx');
+    write(enc.encode(`${line}\r`));
+  };
+
+  // --- Device files -----------------------------------------------------------
+
+  const mkdir = async () => {
+    const name = prompt(`New folder in ${targetDir}`)?.trim();
+    if (!name) return;
+    if (!isValidName(name)) { setError(`"${name}" is not a usable folder name.`); return; }
+    await operate('WRITING', (ctx) => session(async (repl) => {
+      await repl.execChecked(buildMkdirScript(joinPath(targetDir, name)));
+      await refresh(repl, ctx, new Set(expanded).add(targetDir));
+    }));
+  };
+
+  const under = (path, root) => path === root || path.startsWith(`${root}/`);
+
+  const rename = async () => {
+    const from = selected;
+    const name = prompt(`Rename ${from} to`, baseName(from))?.trim();
+    if (!name || name === baseName(from)) return;
+    if (!isValidName(name)) { setError(`"${name}" is not a usable name.`); return; }
+    const to = joinPath(parentPath(from), name);
+    await operate('WRITING', (ctx) => session(async (repl) => {
+      await repl.execChecked(buildRenameScript(from, to));
+      const moved = (p) => (under(p, from) ? to + p.slice(from.length) : p);
+      setTabs((t) => t.map((x) => ({ ...x, path: moved(x.path) })));
+      setActive((a) => (a ? moved(a) : a));
+      setSelected(to);
+      await refresh(repl, ctx, new Set([...expanded].map(moved)));
+      log(`renamed ${from} to ${to}`);
+    }));
+  };
+
+  const remove = async () => {
+    const path = selected;
+    const isDir = !!selectedEntry?.isDir;
+    if (!confirm(`Delete ${isDir ? 'folder' : 'file'} ${path}${isDir ? ' and everything in it' : ''} from the board? This cannot be undone.`)) return;
+    await operate('DELETING', (ctx) => session(async (repl) => {
+      try {
+        await removeTree(repl, path, isDir);
+        setTabs((t) => t.filter((x) => !under(x.path, path)));
+        setActive((a) => (a && under(a, path) ? null : a));
+        setSelected(parentPath(path));
+        log(`deleted ${path}`);
+      } finally {
+        await refresh(repl, ctx);
+      }
+    }));
+  };
+
+  const download = async () => {
+    const path = selected;
+    const isDir = !!selectedEntry?.isDir;
+    await operate('READING', (ctx) => session(async (repl) => {
+      const read = (p) => readFileChunked(repl, p, { signal: ctx.signal, onProgress: ctx.progress(`Downloading ${p}`) });
+      if (!isDir) {
+        const bytes = await read(path);
+        if (ctx.current()) saveBlob(new Blob([bytes], { type: 'application/octet-stream' }), baseName(path));
+      } else {
+        const { dirs, files } = await walkDevice(repl, path);
+        const { default: JSZip } = await import('jszip');
+        const zip = new JSZip();
+        const rel = (p) => p.slice(path === '/' ? 1 : path.length + 1);
+        dirs.forEach((d) => zip.folder(rel(d)));
+        for (const f of files) zip.file(rel(f.path), await read(f.path));
+        const blob = await zip.generateAsync({ type: 'blob' });
+        if (ctx.current()) saveBlob(blob, `${path === '/' ? 'board' : baseName(path)}.zip`);
+      }
+      log(`downloaded ${path}`);
+    }));
+  };
+
+  /** Write [{ path, bytes }] to the board, creating folders first. */
+  const writeAll = async (repl, ctx, files, note) => {
+    for (const dir of parentDirs(files.map((f) => f.path))) await repl.execChecked(buildEnsureDirScript(dir));
+    for (const f of files) {
+      note?.(`Writing ${f.path}`);
+      await writeFileChunked(repl, f.path, f.bytes, { signal: ctx.signal, onProgress: ctx.progress(`Writing ${f.path}`) });
+    }
+  };
+
+  const upload = async (list, dir = targetDir) => {
+    if (!list.length || reason) return;
+    const files = [];
+    for (const file of list) {
+      const rel = safeRelPath(file.webkitRelativePath || file.name);
+      if (!rel) { setError(`"${file.name}" has a name the board cannot take.`); return; }
+      files.push({ path: joinPath(dir, rel), file });
+    }
+    await operate('WRITING', (ctx) => session(async (repl) => {
+      const clashes = await existingPaths(repl, files.map((f) => f.path));
+      if (clashes.length && !confirm(`Overwrite ${clashes.join(', ')} on the board?`)) return;
+      const loaded = [];
+      for (const f of files) loaded.push({ path: f.path, bytes: new Uint8Array(await f.file.arrayBuffer()) });
+      try {
+        await writeAll(repl, ctx, loaded);
+        log(`uploaded ${loaded.length} file(s) to ${dir}`);
+      } finally {
+        setTabs((t) => t.map((x) => (loaded.some((f) => f.path === x.path) ? { ...x, saved: null } : x)));
+        await refresh(repl, ctx, dir === '/' ? expanded : new Set(expanded).add(dir));
+      }
+    }));
+  };
+  const onPick = (e) => {
+    const list = Array.from(e.target.files || []);
+    e.target.value = '';
+    upload(list);
+  };
+
+  // --- Packages ---------------------------------------------------------------
+
+  const install = (label, resolve) => operate('INSTALLING', (ctx) => session(async (repl) => {
+    try {
+      setMipStatus('Resolving...');
+      const files = await resolve();
+      await writeAll(repl, ctx, files, setMipStatus);
       setMipStatus(`Installed ${files.length} file(s): ${files.map((f) => f.path).join(', ')}`);
-      onLogMessage?.(`[MIP] Installed ${spec}: ${files.map((f) => f.path).join(', ')}`, 'sys');
+      log(`installed ${label}`);
+      await refresh(repl, ctx);
     } catch (err) {
       setMipStatus(`Failed: ${err.message}`);
-      onLogMessage?.(`[MIP ERROR] ${err.message}`, 'err');
-    } finally {
-      setIsExecuting(false);
+      throw err;
     }
+  }));
+  const mip = (spec) => install(spec, () => resolvePackage(spec, { onStatus: setMipStatus }));
+  const bundled = (pkg) => install(pkg.name, async () => [{ path: `/lib/${pkg.filename}`, bytes: enc.encode(pkg.code) }]);
+
+  // --- Sample board ---------------------------------------------------------
+
+  const loadSample = () => {
+    const main = SAMPLE_FILES['/main.py'];
+    setSample(true); setError(''); setConsoleText('');
+    setTree(sampleTree()); setInfo(SAMPLE_INFO);
+    setExpanded(new Set(['/lib'])); setSelected('/main.py');
+    // A tab of your own with the same path is left alone.
+    setTabs((t) => (t.some((x) => x.path === '/main.py') ? t : [...t, { path: '/main.py', content: main, saved: main, sample: true }]));
+    setActive('/main.py');
+  };
+  const exitSample = () => {
+    setSample(false); setTree(null); setInfo(null); setSelected('/'); setExpanded(new Set());
+    const rest = tabs.filter((t) => !t.sample);
+    setTabs(rest); setActive(rest.at(-1)?.path ?? null);
   };
 
-  // Scan Flash Filesystem in currentPath
-  const handleScanFiles = async (dirToScan = currentPath) => {
-    if (!isConnected) {
-      alert('Please connect to a MicroPython/CircuitPython serial port first.');
-      return;
-    }
+  // --- Layout -----------------------------------------------------------------
 
-    setIsScanning(true);
-    setCurrentPath(dirToScan);
-    onLogMessage?.(`[MICROPYTHON] Interrogating directory "${dirToScan}" via Raw REPL...`, 'sys');
-
-    const scanPython = `
-import os, sys, ujson
-plat = getattr(sys, 'platform', 'unknown')
-tot_kb, free_kb = 0, 0
-try:
-    s = os.statvfs('/')
-    tot_kb = (s[0] * s[2]) // 1024
-    free_kb = (s[0] * s[3]) // 1024
-except:
-    pass
-items = []
-target_dir = ${pyStr(dirToScan)}
-try:
-    for entry in os.ilistdir(target_dir):
-        name = entry[0]
-        mode = entry[1]
-        sz = entry[3] if len(entry) > 3 else 0
-        is_dir = bool(mode & 0x4000)
-        items.append({'name': name, 'size': sz, 'isDir': is_dir})
-except:
-    try:
-        for name in os.listdir(target_dir):
-            items.append({'name': name, 'size': 0, 'isDir': False})
-    except:
-        pass
-print("__PY_DATA_START__")
-print(ujson.dumps({'platform': plat, 'total_kb': tot_kb, 'free_kb': free_kb, 'files': items}))
-print("__PY_DATA_END__")
-`.trim();
-
-    try {
-      const output = await executeInRawRepl(scanPython);
-      
-      const startMarker = '__PY_DATA_START__';
-      const endMarker = '__PY_DATA_END__';
-      
-      const sIdx = output.indexOf(startMarker);
-      const eIdx = output.indexOf(endMarker);
-
-      if (sIdx !== -1 && eIdx !== -1) {
-        const jsonPart = output.substring(sIdx + startMarker.length, eIdx).trim();
-        const data = JSON.parse(jsonPart);
-        setPlatformInfo(data.platform || 'MicroPython Device');
-        setStorageInfo({ totalKb: data.total_kb, freeKb: data.free_kb });
-        setDeviceFiles(data.files || []);
-        onLogMessage?.(`[MICROPYTHON] Scanned "${dirToScan}": ${data.files.length} items found on ${data.platform}`, 'sys');
-      } else {
-        onLogMessage?.('[MICROPYTHON] RAW REPL output did not contain structured JSON marker. Raw response:\n' + output, 'sys');
-      }
-    } catch (err) {
-      onLogMessage?.(`[MICROPYTHON] Scan failed: ${err.message}`, 'sys');
-    } finally {
-      setIsScanning(false);
-    }
+  const onKeyDown = (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (!reason) save(); }
+    else if (e.key === 'F5' || (mod && e.key === 'Enter')) { e.preventDefault(); if (!reason) run(); }
   };
 
-  const getFullPath = (fileName) => {
-    return currentPath === '.' ? fileName : `${currentPath}/${fileName}`;
-  };
+  // Exactly one primary action for the current state.
+  const primary = running ? 'stop' : sample ? 'exit' : !connected ? 'sample' : !tree ? 'scan' : dirty ? 'save' : tab && !tab.binary ? 'run' : 'new';
+  const look = (id) => (primary === id ? 'primary' : 'ghost');
+  const why = (ready, label) => reason || (ready ? label : `${label} (nothing selected)`);
+  const status = statusFor({ sample, connected, busy, error, scanned: !!tree });
 
-  // Read file from device to view/edit
-  const handleReadFile = async (fileName) => {
-    if (!isConnected) return;
-    setIsExecuting(true);
-    const fullPath = getFullPath(fileName);
-    onLogMessage?.(`[MICROPYTHON] Reading file "${fullPath}"...`, 'sys');
+  const toolbar = (
+    <Toolbar>
+      <ToolbarButton icon={Play} label="Run" variant={look('run')} onClick={run} disabled={!!reason || !tab || !!tab.binary} title={why(tab, 'Run the open tab on the board (F5)')} />
+      <ToolbarButton icon={Square} label="Stop" variant={look('stop')} onClick={stop} disabled={sample || !connected || (!!busy && !running)} title={sample ? SAMPLE_OFF : !connected ? NO_BOARD : 'Stop (Ctrl-C)'} />
+      <ToolbarButton icon={RotateCcw} label="Soft reset" onClick={softReset} disabled={!!reason} title={reason || 'Ctrl-D: restart the interpreter, runs boot.py and main.py'} />
+      <ToolbarButton icon={Power} onClick={hardReset} disabled={!!reason} title={reason || 'machine.reset()'} />
+      <ToolbarSeparator />
+      <ToolbarButton icon={Save} label="Save" variant={look('save')} onClick={save} disabled={!!reason || !tab || !!tab.binary} title={why(tab, 'Save the open tab to the board (Ctrl-S)')} />
+      <ToolbarButton icon={FilePlus} label="New file" variant={look('new')} onClick={newFile} disabled={!!busy} title="New file in the selected folder" />
+      <ToolbarButton icon={FolderPlus} onClick={mkdir} disabled={!!reason} title={reason || 'New folder in the selected folder'} />
+      <ToolbarButton icon={Upload} label="Upload" onClick={() => uploadInput.current?.click()} disabled={!!reason} title={reason || 'Upload files into the selected folder'} />
+      <ToolbarButton icon={FolderUp} onClick={() => folderInput.current?.click()} disabled={!!reason} title={reason || 'Upload a whole folder'} />
+      <ToolbarButton icon={Download} label="Download" onClick={download} disabled={!!reason || !tree} title={why(tree, 'Download the file, or a folder as a zip')} />
+      <ToolbarSeparator />
+      <ToolbarButton icon={Pencil} onClick={rename} disabled={!!reason || !hasSelection} title={why(hasSelection, 'Rename')} />
+      <ToolbarButton icon={Trash2} variant={hasSelection && !reason ? 'danger' : 'ghost'} onClick={remove} disabled={!!reason || !hasSelection} title={why(hasSelection, 'Delete')} />
+      <ToolbarButton icon={RefreshCw} label={tree ? undefined : 'Scan files'} variant={look('scan')} onClick={scan} disabled={!!reason} title={reason || (tree ? 'Refresh the file tree' : 'Read the board filesystem (interrupts a running program)')} />
+    </Toolbar>
+  );
 
-    try {
-      const bytes = await runTransfer(`Reading ${fullPath}`, (repl, opts) => readFileChunked(repl, fullPath, opts));
-      const textContent = new TextDecoder().decode(bytes);
-      setEditingFile({ name: fullPath, content: textContent });
-      onLogMessage?.(`[MICROPYTHON] Successfully loaded "${fullPath}" (${bytes.length} bytes)`, 'sys');
-    } catch (err) {
-      if (err.name !== 'AbortError') alert(`Error reading file: ${err.message}`);
-    } finally {
-      setIsExecuting(false);
-    }
-  };
+  const actions = (
+    <>
+      {boards.length > 1 && onSelectBoard && (
+        <label className="flex items-center gap-1.5 text-xs text-slate-300">
+          Board
+          <select value={activeBoardId} onChange={(e) => onSelectBoard(e.target.value)} disabled={!!busy} className="rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-xs text-slate-100">
+            {boards.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.baudRate})</option>)}
+          </select>
+        </label>
+      )}
+      {sample
+        ? <ToolbarButton icon={X} label="Exit sample" variant={look('exit')} onClick={exitSample} />
+        : <ToolbarButton icon={FlaskConical} label="Load sample board" variant={look('sample')} onClick={loadSample} disabled={connected} title={connected ? 'Disconnect first to look at the sample board' : 'A made-up filesystem to explore without hardware'} />}
+    </>
+  );
 
-  // Download file to PC
-  const handleDownloadFile = async (fileName) => {
-    if (!isConnected) return;
-    setIsExecuting(true);
-    const fullPath = getFullPath(fileName);
-    onLogMessage?.(`[MICROPYTHON] Downloading "${fullPath}" to PC...`, 'sys');
+  const percent = transfer?.total ? Math.round((transfer.done / transfer.total) * 100) : 0;
+  const footer = (
+    <>
+      {transfer ? (
+        <div data-testid="transfer" className="flex min-w-0 flex-1 items-center gap-2 text-slate-100">
+          <span className="truncate">{transfer.label}</span>
+          <div role="progressbar" aria-label="Transfer" aria-valuenow={percent} className="h-2 min-w-[5rem] flex-1 overflow-hidden rounded-sm bg-slate-800">
+            <div className="h-2 bg-pink-400" style={{ width: `${percent}%` }} />
+          </div>
+          <span className="tabular-nums">{transfer.done}/{transfer.total} B</span>
+          <button type="button" onClick={() => abortRef.current?.abort()} className="rounded border border-rose-500/60 px-2 font-bold text-rose-300">Cancel</button>
+        </div>
+      ) : (
+        <>
+          <span className="min-w-0 truncate">{selected === '/' ? 'Folder /' : selected}</span>
+          {info ? (
+            <>
+              <span>{info.machine || info.platform}</span>
+              <span className="text-slate-400">{info.name} {info.release} on {info.platform}</span>
+              {info.mem !== undefined && <span>RAM free {fmtSize(info.mem)}</span>}
+            </>
+          ) : <span className="text-slate-400">No board information yet</span>}
+          {tab && <span className="ml-auto text-slate-400">{tab.binary ? 'binary' : `${tab.content.split('\n').length} lines${dirty ? ', not saved to board' : ''}`}</span>}
+        </>
+      )}
+    </>
+  );
 
-    try {
-      const bytes = await runTransfer(`Downloading ${fullPath}`, (repl, opts) => readFileChunked(repl, fullPath, opts));
-      const blob = new Blob([bytes], { type: 'application/octet-stream' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      a.click();
-      URL.revokeObjectURL(url);
-      onLogMessage?.(`[MICROPYTHON] "${fileName}" downloaded to host`, 'sys');
-    } catch (err) {
-      if (err.name !== 'AbortError') alert(`Download failed: ${err.message}`);
-    } finally {
-      setIsExecuting(false);
-    }
-  };
-
-  // Save / Upload File Content to Device
-  const handleSaveFileContent = async (targetFilePath, content) => {
-    if (!isConnected) return;
-    setIsExecuting(true);
-    onLogMessage?.(`[MICROPYTHON] Writing file "${targetFilePath}" to flash...`, 'sys');
-
-    try {
-      await runTransfer(`Writing ${targetFilePath}`, (repl, opts) => writeFileChunked(repl, targetFilePath, content, opts));
-      onLogMessage?.(`[MICROPYTHON] Successfully saved "${targetFilePath}"!`, 'sys');
-      setEditingFile(null);
-      setIsNewFileModal(false);
-      await handleScanFiles(currentPath);
-    } catch (err) {
-      if (err.name === 'AbortError') onLogMessage?.(`[MICROPYTHON] Write of "${targetFilePath}" cancelled (file may be partial)`, 'sys');
-      else alert(`Write failed: ${err.message}`);
-    } finally {
-      setIsExecuting(false);
-    }
-  };
-
-  // Delete file from device
-  const handleDeleteFile = async (fileName) => {
-    const fullPath = getFullPath(fileName);
-    if (!confirm(`Are you sure you want to delete "${fullPath}" from the device filesystem?`)) return;
-
-    setIsExecuting(true);
-    onLogMessage?.(`[MICROPYTHON] Removing "${fullPath}"...`, 'sys');
-
-    const delPython = buildDeleteScript(fullPath);
-
-    try {
-      const output = await executeInRawRepl(delPython);
-      if (output.includes('__FILE_DEL_SUCCESS__')) {
-        onLogMessage?.(`[MICROPYTHON] Deleted "${fullPath}"`, 'sys');
-        await handleScanFiles(currentPath);
-      } else {
-        alert('Failed to delete file from device.');
-      }
-    } catch (err) {
-      alert(`Delete failed: ${err.message}`);
-    } finally {
-      setIsExecuting(false);
-    }
-  };
-
-  // Host file upload handler
-  const handleLocalFileUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const target = getFullPath(file.name);
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      await handleSaveFileContent(target, new Uint8Array(event.target.result));
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    };
-    reader.readAsArrayBuffer(file);
-  };
-
-  // Run Quick One-liner
-  const handleRunQuickCode = async () => {
-    if (!isConnected || !quickCode.trim()) return;
-    setIsExecuting(true);
-    onLogMessage?.(`[MICROPYTHON EXEC] ${quickCode}`, 'tx');
-
-    try {
-      const output = await executeInRawRepl(quickCode);
-      onLogMessage?.(`[MICROPYTHON OUTPUT]\n${output}`, 'rx');
-    } catch (err) {
-      onLogMessage?.(`[MICROPYTHON ERROR] ${err.message}`, 'sys');
-    } finally {
-      setIsExecuting(false);
-    }
-  };
-
-  // Parent dir navigation helper
-  const handleGoUp = () => {
-    if (currentPath === '.') return;
-    const parts = currentPath.split('/');
-    parts.pop();
-    const parent = parts.join('/') || '.';
-    handleScanFiles(parent);
-  };
-
-  // 1-Click Package Installer to /lib/
-  const handleInstallPackage = async (pkg) => {
-    if (!isConnected) return;
-    setInstallingDriverId(pkg.id);
-    setIsExecuting(true);
-    onLogMessage?.(`[MIP] Installing package "${pkg.name}" to /lib/${pkg.filename}...`, 'sys');
-
-    try {
-      // Step 1: Ensure /lib and any subfolder exists
-      const ensureLibDir = `
-import os
-try:
-    os.mkdir('/lib')
-except:
-    pass
-try:
-    os.mkdir('/lib/umqtt')
-except:
-    pass
-`.trim();
-      await executeInRawRepl(ensureLibDir);
-
-      // Step 2: Write driver code to device
-      const target = `/lib/${pkg.filename}`;
-      await handleSaveFileContent(target, pkg.code);
-      onLogMessage?.(`[MIP] Driver "${pkg.name}" successfully installed to ${target}!`, 'sys');
-    } catch (err) {
-      onLogMessage?.(`[MIP ERROR] Failed to install ${pkg.name}: ${err.message}`, 'err');
-    } finally {
-      setInstallingDriverId(null);
-      setIsExecuting(false);
-    }
-  };
+  const editorEmpty = (
+    <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-slate-950 p-3">
+      <EmptyState
+        icon={FileCode}
+        title={tree ? 'No file open' : connected ? 'Board not read yet' : 'No board connected'}
+        body={tree
+          ? 'Pick a file in the tree to open it, or start a new one.'
+          : connected
+            ? 'Scan files reads the flash over the raw REPL. It interrupts whatever program is running.'
+            : 'Plug in a board running MicroPython or CircuitPython and press CONNECT in the header (usually 115200 baud), or load the sample board.'}
+      />
+    </div>
+  );
 
   return (
-    <div className="bg-cyber-darkest border border-cyber-border rounded-xl shadow-xl p-4 flex flex-col gap-3 font-mono text-xs">
-      {transfer && (
-        <div className="flex items-center gap-2 bg-slate-950 border border-cyan-800 rounded-lg px-3 py-2 text-[11px] text-slate-300">
-          <span className="truncate">{transfer.label}</span>
-          <div className="flex-1 h-1.5 bg-slate-800 rounded overflow-hidden">
-            <div className="h-full bg-cyan-500" style={{ width: `${transfer.total ? Math.round((transfer.done / transfer.total) * 100) : 0}%` }} />
-          </div>
-          <span>{transfer.done}/{transfer.total} B</span>
-          <button onClick={cancelTransfer} className="px-2 py-0.5 rounded bg-rose-700 text-white font-bold">CANCEL</button>
+    <ProductShell
+      title="MicroPython Files"
+      subtitle="MicroPython / CircuitPython IDE over serial"
+      icon={FileCode}
+      accent="pink"
+      surface="paper"
+      brand="PY-FILES"
+      status={status}
+      actions={actions}
+      toolbar={toolbar}
+      footer={footer}
+    >
+      <input ref={uploadInput} type="file" multiple onChange={onPick} data-testid="upload-input" className="hidden" />
+      <input ref={folderInput} type="file" webkitdirectory="" onChange={onPick} data-testid="upload-folder-input" className="hidden" />
+      {sample && <DemoBanner className="shrink-0 !py-1.5">Sample board with made-up files. Browse and open them; nothing is read from or written to a device.</DemoBanner>}
+      {error && (
+        <div role="alert" className="flex shrink-0 items-start gap-2 rounded border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300">
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <button type="button" aria-label="Dismiss error" onClick={() => setError('')}><X className="h-3.5 w-3.5" /></button>
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-        <button onClick={() => handleDeviceControl('stop')} disabled={!isConnected} className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300 disabled:opacity-40">Stop (Ctrl-C)</button>
-        <button onClick={() => handleDeviceControl('soft')} disabled={!isConnected} className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300 disabled:opacity-40">Soft reset</button>
-        <button onClick={() => handleDeviceControl('hard')} disabled={!isConnected} className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300 disabled:opacity-40">Hard reset</button>
-        <button onClick={handleMkdir} disabled={!isConnected || isExecuting} className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300 disabled:opacity-40">New folder</button>
-      </div>
-      {/* Top Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-cyber-border">
-        <div className="flex items-center gap-2">
-          <FileCode className="w-4 h-4 text-cyber-amber" />
-          <h2 className="font-bold text-slate-100 tracking-wider">
-            MICROPYTHON / CIRCUITPYTHON WORKBENCH
-          </h2>
-          {platformInfo && (
-            <span className="px-2 py-0.5 rounded text-[10px] bg-amber-500/10 text-cyber-amber border border-amber-500/30 uppercase font-bold">
-              {platformInfo}
-            </span>
-          )}
-        </div>
-
-        {/* View Mode Switcher Pills: Files vs Package Manager (mip) */}
-        <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
-          <button
-            onClick={() => setSubView('files')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-bold transition-all ${
-              subView === 'files' ? 'bg-amber-600 text-white shadow-amber-glow' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Folder className="w-3.5 h-3.5" />
-            <span>FILES ({deviceFiles.length})</span>
-          </button>
-          <button
-            onClick={() => setSubView('mip')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-bold transition-all ${
-              subView === 'mip' ? 'bg-cyan-600 text-white shadow-cyan-glow' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Package className="w-3.5 h-3.5" />
-            <span>PACKAGE MANAGER (mip)</span>
-          </button>
-        </div>
-
-        {/* Target Board Selector & Actions */}
-        <div className="flex flex-wrap items-center gap-2">
-          {boards.length > 0 && onSelectBoard && (
-            <div className="flex items-center gap-1.5 bg-slate-950 px-2 py-1 rounded-lg border border-slate-800 text-[11px]">
-              <span className="text-slate-500 font-bold">TARGET:</span>
-              <select
-                value={activeBoardId}
-                onChange={(e) => onSelectBoard(e.target.value)}
-                className="bg-transparent text-cyber-cyan font-bold outline-none cursor-pointer"
-              >
-                {boards.map(b => (
-                  <option key={b.id} value={b.id}>{b.name} ({b.baudRate})</option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {subView === 'files' && (
-            <>
-              <input
-                type="file"
-                ref={fileInputRef}
-                onChange={handleLocalFileUpload}
-                className="hidden"
-              />
-
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                disabled={!isConnected || isScanning || isExecuting}
-                className="flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 hover:border-slate-500 disabled:opacity-50 transition-all"
-                title="Upload script or config file from PC to on-chip flash"
-              >
-                <Upload className="w-3.5 h-3.5 text-cyber-cyan" />
-                <span>UPLOAD</span>
-              </button>
-
-              <button
-                onClick={() => setIsNewFileModal(true)}
-                disabled={!isConnected || isScanning || isExecuting}
-                className="flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 hover:border-slate-500 disabled:opacity-50 transition-all"
-              >
-                <Plus className="w-3.5 h-3.5 text-cyber-emerald" />
-                <span>NEW SCRIPT</span>
-              </button>
-
-              <button
-                onClick={() => handleScanFiles(currentPath)}
-                disabled={!isConnected || isScanning || isExecuting}
-                className="flex items-center gap-1 px-3 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-cyber-amber font-bold border border-amber-500/40 hover:border-amber-400 disabled:opacity-50 transition-all"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-                <span>{isScanning ? 'SCANNING...' : 'SCAN FILES'}</span>
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {subView === 'files' ? (
-        <>
-          {/* Breadcrumb Path & Storage Gauge */}
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800">
-            <div className="flex items-center gap-2 text-xs">
-              <FolderTree className="w-4 h-4 text-cyber-cyan" />
-              <span className="text-slate-500 uppercase font-bold">DIRECTORY:</span>
-              <span className="text-slate-200 font-bold bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                /{currentPath === '.' ? '' : currentPath}
-              </span>
-              {currentPath !== '.' && (
-                <button
-                  onClick={handleGoUp}
-                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-cyber-amber border border-slate-800 text-[11px]"
-                  title="Navigate to parent directory"
-                >
-                  <CornerLeftUp className="w-3 h-3" />
-                  <span>UP</span>
-                </button>
+      <div onKeyDown={onKeyDown} className="flex min-h-0 flex-1 flex-col @md:min-h-[24rem]">
+        <SplitPane
+          initial={0.24}
+          min={190}
+          left={(
+            <div className="flex min-h-[14rem] flex-1 flex-col overflow-hidden rounded-md border border-slate-800 bg-slate-950/80">
+              {tree ? (
+                <FileTree tree={tree} expanded={expanded} selected={selected} onSelect={setSelected} onToggle={toggle} onOpen={openFile} onDropFiles={reason ? null : upload} />
+              ) : (
+                <div className="flex-1 p-3 text-xs leading-relaxed text-slate-300">
+                  <div className="mb-1 font-bold uppercase tracking-wide text-slate-100">Device files</div>
+                  {connected ? 'Press Scan files to list the board.' : 'No board. Connect one, or load the sample board.'}
+                </div>
               )}
+              <div className="shrink-0 border-t border-slate-800 bg-slate-900 px-2.5 py-2"><SpaceBar info={info} /></div>
             </div>
-
-            {storageInfo.totalKb > 0 && (
-              <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                <HardDrive className="w-3.5 h-3.5 text-cyber-cyan" />
-                <span>{storageInfo.freeKb} KB Free / {storageInfo.totalKb} KB Total</span>
-              </div>
-            )}
-          </div>
-
-          {/* File List Table */}
-          <div className="bg-slate-950 rounded-lg border border-slate-800 overflow-hidden">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-800 text-slate-400 text-[10px] uppercase bg-slate-900/60">
-                  <th className="py-2 px-3">Type</th>
-                  <th className="py-2 px-3">Filename</th>
-                  <th className="py-2 px-3">Size</th>
-                  <th className="py-2 px-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {currentPath !== '.' && (
-                  <tr 
-                    onClick={handleGoUp}
-                    className="border-b border-slate-900 hover:bg-slate-900/50 cursor-pointer text-cyber-amber transition-colors"
-                  >
-                    <td className="py-2 px-3 w-10">
-                      <Folder className="w-4 h-4 text-cyber-amber" />
-                    </td>
-                    <td colSpan="3" className="py-2 px-3 font-mono font-bold">
-                      .. [Parent Directory]
-                    </td>
-                  </tr>
+          )}
+          right={(
+            <div className="flex h-[34rem] shrink-0 flex-col overflow-hidden rounded-md border border-slate-800 @md:h-auto @md:min-h-0 @md:flex-1 @md:shrink">
+              <SplitPane
+                vertical
+                initial={0.7}
+                min={90}
+                left={(
+                  <EditorPane
+                    tabs={tabs}
+                    active={active}
+                    onActivate={setActive}
+                    onClose={closeTab}
+                    onChange={changeTab}
+                    empty={editorEmpty}
+                    packages={<PackagesPane disabledReason={reason} status={mipStatus} onMip={mip} onBundled={bundled} />}
+                  />
                 )}
-
-                {deviceFiles.length === 0 ? (
-                  <tr>
-                    <td colSpan="4" className="py-8 text-center text-slate-500">
-                      {isConnected 
-                        ? 'No files detected in this directory. Click "SCAN FILES" to query the MicroPython filesystem.' 
-                        : 'Device not connected. Connect serial port to browse on-chip files.'}
-                    </td>
-                  </tr>
-                ) : (
-                  deviceFiles.map((file, idx) => (
-                    <tr 
-                      key={file.name || idx} 
-                      className="border-b border-slate-900 hover:bg-slate-900/40 transition-colors"
-                    >
-                      <td className="py-2 px-3 w-10">
-                        {file.isDir ? (
-                          <Folder className="w-4 h-4 text-cyber-amber" />
-                        ) : file.name.endsWith('.py') ? (
-                          <FileCode className="w-4 h-4 text-cyber-cyan" />
-                        ) : (
-                          <FileText className="w-4 h-4 text-slate-400" />
-                        )}
-                      </td>
-                      <td 
-                        onClick={() => {
-                          if (file.isDir) {
-                            const next = currentPath === '.' ? file.name : `${currentPath}/${file.name}`;
-                            handleScanFiles(next);
-                          }
-                        }}
-                        className={`py-2 px-3 font-mono font-bold ${file.isDir ? 'text-cyber-amber cursor-pointer hover:underline' : 'text-slate-200'}`}
-                      >
-                        {file.name} {file.isDir && '/'}
-                      </td>
-                      <td className="py-2 px-3 text-slate-400 font-mono text-[11px]">
-                        {file.size > 0 ? `${file.size} B` : file.isDir ? '<DIR>' : '-'}
-                      </td>
-                      <td className="py-2 px-3 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          {file.isDir ? (
-                            <button
-                              onClick={() => {
-                                const next = currentPath === '.' ? file.name : `${currentPath}/${file.name}`;
-                                handleScanFiles(next);
-                              }}
-                              className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-cyber-amber border border-slate-800 text-[11px] font-bold"
-                            >
-                              ENTER
-                            </button>
-                          ) : (
-                            <>
-                              <button
-                                onClick={() => handleReadFile(file.name)}
-                                disabled={isExecuting}
-                                className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-cyber-cyan border border-slate-800 hover:border-cyan-500/50 text-[11px] font-bold transition-all"
-                                title="View / Edit in browser"
-                              >
-                                EDIT
-                              </button>
-                              <button
-                                onClick={() => handleDownloadFile(file.name)}
-                                disabled={isExecuting}
-                                className="p-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 hover:border-slate-600 transition-all"
-                                title="Download to PC"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          )}
-                          <button
-                            onClick={() => handleDeleteFile(file.name)}
-                            disabled={isExecuting}
-                            className="p-1 rounded bg-slate-900 hover:bg-rose-950/60 text-slate-400 hover:text-cyber-rose border border-slate-800 hover:border-rose-900/50 transition-all"
-                            title="Delete from on-chip flash"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                right={(
+                  <ConsolePane
+                    text={consoleText}
+                    running={running}
+                    disabledReason={running ? '' : reason}
+                    onSend={sendLine}
+                    onInterrupt={stop}
+                    onSoftReset={softReset}
+                    onClear={() => setConsoleText('')}
+                  />
                 )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Quick REPL One-liner execution bar */}
-          <div className="flex items-center gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800">
-            <Terminal className="w-4 h-4 text-cyber-cyan shrink-0" />
-            <span className="text-[10px] text-slate-500 uppercase font-bold shrink-0">EXECUTE REPL:</span>
-            <input
-              type="text"
-              value={quickCode}
-              onChange={(e) => setQuickCode(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleRunQuickCode()}
-              placeholder="e.g. import machine; machine.Pin(2, machine.Pin.OUT).value(1)"
-              className="flex-1 bg-transparent text-slate-200 placeholder-slate-600 outline-none font-mono text-xs"
-            />
-            <button
-              onClick={handleRunQuickCode}
-              disabled={!isConnected || isExecuting}
-              className="flex items-center gap-1 px-2.5 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-cyber-cyan border border-cyan-500/40 text-xs font-bold transition-all shrink-0"
-            >
-              <Play className="w-3 h-3" />
-              <span>RUN</span>
-            </button>
-          </div>
-        </>
-      ) : (
-        /* Package Manager (mip / ViperIDE style) */
-        <div className="space-y-3 bg-slate-950 p-4 rounded-xl border border-slate-800">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <Package className="w-5 h-5 text-cyber-cyan" />
-              <div>
-                <h3 className="font-bold text-slate-100 text-sm flex items-center gap-2">
-                  OFFLINE DRIVERS (bundled) + mip
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800">
-                    VIPERIDE / MIP INTEGRATION
-                  </span>
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  Deploy verified sensor and display drivers directly into your microcontroller's <code className="text-cyber-amber">/lib</code> directory.
-                </p>
-              </div>
-            </div>
-
-            {/* Driver Search Input */}
-            <div className="relative w-64">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5 pointer-events-none" />
-              <input
-                type="text"
-                placeholder="Search drivers (OLED, BME280, AHT20)..."
-                value={driverSearch}
-                onChange={e => setDriverSearch(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-slate-200 text-xs outline-none focus:border-cyan-500"
               />
             </div>
-          </div>
-
-          {/* Real mip: name, github: spec or URL (fetched in the browser, https + allow-listed hosts) */}
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              placeholder="mip install: umqtt.simple, github:org/repo/path, or https://.../package.json"
-              value={customPackageName}
-              onChange={e => setCustomPackageName(e.target.value)}
-              className="flex-1 min-w-[16rem] bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-slate-200 text-xs outline-none focus:border-cyan-500"
-            />
-            <button
-              onClick={handleMipInstall}
-              disabled={!isConnected || isExecuting || !customPackageName.trim()}
-              className="px-3 py-1.5 rounded-lg bg-cyan-600 text-white font-bold text-xs disabled:opacity-40"
-            >
-              mip install
-            </button>
-            {mipStatus && <span className="text-[11px] text-slate-400 w-full">{mipStatus}</span>}
-          </div>
-
-          {/* Drivers Grid */}
-          <div className="grid grid-cols-1 @md:grid-cols-2 @lg:grid-cols-3 gap-3 pt-1">
-            {MICROPYTHON_DRIVERS
-              .filter(d => 
-                !driverSearch || 
-                d.name.toLowerCase().includes(driverSearch.toLowerCase()) || 
-                d.description.toLowerCase().includes(driverSearch.toLowerCase()) ||
-                d.category.toLowerCase().includes(driverSearch.toLowerCase())
-              )
-              .map(pkg => (
-                <div 
-                  key={pkg.id} 
-                  className="bg-slate-900/70 p-3.5 rounded-xl border border-slate-800 hover:border-slate-700 transition-all flex flex-col justify-between space-y-2.5"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-200 text-xs">{pkg.name}</span>
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-950 text-cyan-400 border border-slate-800 uppercase font-bold">
-                        {pkg.category}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
-                      {pkg.description}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[10px]">
-                    <span className="text-slate-500 font-mono">
-                      /lib/{pkg.filename} ({pkg.size})
-                    </span>
-                    <button
-                      onClick={() => handleInstallPackage(pkg)}
-                      disabled={!isConnected || isExecuting}
-                      className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-bold transition-all shadow-sm ${
-                        !isConnected
-                          ? 'opacity-40 cursor-not-allowed bg-slate-800 text-slate-500'
-                          : installingDriverId === pkg.id
-                            ? 'bg-amber-600 text-white animate-pulse'
-                            : 'bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-400 hover:to-cyan-500 text-slate-950 font-extrabold shadow-cyan-glow'
-                      }`}
-                    >
-                      {installingDriverId === pkg.id ? (
-                        <RefreshCw className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Download className="w-3 h-3" />
-                      )}
-                      <span>{installingDriverId === pkg.id ? 'FLASHING...' : 'INSTALL TO /lib/'}</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
-          </div>
-        </div>
-      )}
-
-      {/* Modal: View / Edit File with Line Numbers Gutter */}
-      {editingFile && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 font-mono">
-          <div className="bg-[#030712] border border-cyan-500/40 rounded-xl w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
-            <div className="flex items-center justify-between p-3 border-b border-slate-800 bg-slate-950">
-              <div className="flex items-center gap-2">
-                <FileCode className="w-4 h-4 text-cyber-cyan" />
-                <span className="font-bold text-slate-200 text-sm">{editingFile.name}</span>
-                <span className="text-[10px] text-slate-500">// ON-CHIP FLASH SCRIPT</span>
-              </div>
-              <button 
-                onClick={() => setEditingFile(null)} 
-                className="text-slate-400 hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Editor with Line Numbers */}
-            <div className="p-3 flex-1 flex flex-col min-h-[360px] overflow-hidden">
-              <div className="flex bg-slate-950 border border-slate-800 rounded-lg overflow-hidden flex-1">
-                {/* Line Numbers Gutter */}
-                <div className="py-3 px-2 bg-slate-900/80 text-slate-600 font-mono text-xs select-none text-right border-r border-slate-800 flex flex-col min-w-[2.8rem]">
-                  {editingFile.content.split('\n').map((_, i) => (
-                    <span key={i} className="leading-relaxed">{i + 1}</span>
-                  ))}
-                </div>
-                {/* Textarea */}
-                <textarea
-                  value={editingFile.content}
-                  onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })}
-                  className="w-full flex-1 bg-transparent p-3 text-slate-100 font-mono text-xs focus:outline-none resize-none leading-relaxed overflow-y-auto"
-                  spellCheck="false"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between p-3 border-t border-slate-800 bg-slate-950">
-              <div className="flex items-center gap-3 text-[11px] text-slate-500">
-                <span>{editingFile.content.split('\n').length} lines</span>
-                <span>•</span>
-                <span>{editingFile.content.length} characters</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setEditingFile(null)}
-                  className="px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800 text-xs"
-                >
-                  CANCEL
-                </button>
-                <button
-                  onClick={() => handleSaveFileContent(editingFile.name, editingFile.content)}
-                  disabled={isExecuting}
-                  className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-gradient-to-r from-cyan-500 to-cyan-600 text-slate-950 font-bold shadow-cyan-glow text-xs"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{isExecuting ? 'WRITING FLASH...' : 'SAVE TO ON-CHIP FLASH'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: New File */}
-      {isNewFileModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 font-mono">
-          <div className="bg-[#030712] border border-amber-500/40 rounded-xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
-            <div className="flex items-center justify-between p-3 border-b border-slate-800 bg-slate-950">
-              <div className="flex items-center gap-2">
-                <Plus className="w-4 h-4 text-cyber-amber" />
-                <span className="font-bold text-slate-200 text-sm">CREATE NEW SCRIPT IN /{currentPath === '.' ? '' : currentPath}</span>
-              </div>
-              <button 
-                onClick={() => setIsNewFileModal(false)} 
-                className="text-slate-400 hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 flex flex-col gap-3">
-              <div>
-                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">
-                  Filename (e.g. main.py, config.json, sensor.py)
-                </label>
-                <input
-                  type="text"
-                  value={newFileName}
-                  onChange={(e) => setNewFileName(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-slate-100 font-mono text-xs focus:border-amber-500 outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">
-                  Initial Code Content
-                </label>
-                <textarea
-                  value={newFileContent}
-                  onChange={(e) => setNewFileContent(e.target.value)}
-                  className="w-full h-44 bg-slate-950 border border-slate-800 rounded-lg p-3 text-slate-100 font-mono text-xs focus:border-amber-500 outline-none resize-none leading-relaxed"
-                  spellCheck="false"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 p-3 border-t border-slate-800 bg-slate-950">
-              <button
-                onClick={() => setIsNewFileModal(false)}
-                className="px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800 text-xs"
-              >
-                CANCEL
-              </button>
-              <button
-                onClick={() => {
-                  const target = getFullPath(newFileName.trim());
-                  handleSaveFileContent(target, newFileContent);
-                }}
-                disabled={!newFileName.trim() || isExecuting}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold shadow-amber-glow text-xs"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>CREATE & FLASH</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+          )}
+        />
+      </div>
+    </ProductShell>
   );
 }

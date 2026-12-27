@@ -58,7 +58,7 @@ export default function ProxyConfig({ onLogMessage, backend = 'cors-proxy' }) {
           {saved ? 'Saved' : 'Save'}
         </button>
       </div>
-      <p className="text-[10px] text-gray-500 mt-1">
+      <p className="text-xs text-gray-500 mt-1">
         Empty = direct browser fetch (only CORS-permissive targets). <b>Use localhost</b> fills in the bundled proxy
         (<code>node backend/cors-proxy/server.cjs</code> or the Docker control below); or set any proxy URL with a{' '}
         <code>{'{url}'}</code> placeholder, or a prefix the target URL is appended to.

@@ -184,7 +184,7 @@ export default function ToolWindow({
         onPointerDown={startDrag} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}
         onDoubleClick={() => onToggleMaximize?.(win.id)}
         style={{ height: TITLE_BAR_H }}
-        className={`shrink-0 flex items-center justify-between px-3 border-b select-none touch-none backdrop-blur-md transition-colors relative ${
+        className={`shrink-0 flex items-center justify-between px-3 border-b select-none touch-none backdrop-blur-md transition-colors relative z-20 ${
           focused
             ? 'bg-slate-900/95 border-slate-700/80 text-slate-100'
             : 'bg-slate-950/90 border-slate-800/80 text-slate-400'

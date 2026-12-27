@@ -18,15 +18,15 @@ export default function ProbingTab({
     <div>
       <div className="overflow-x-auto max-h-[75vh] overflow-y-auto scrollbar-thin scrollbar-thumb-slate-800">
         {probingClientList.length === 0 ? (
-          <div className="p-12 text-center text-slate-600 text-xs space-y-2">
+          <div className="p-12 text-center text-slate-400 text-xs space-y-2">
             <div>No probing client stations detected yet.</div>
-            <div className="text-slate-500">
+            <div className="text-slate-400">
               Unassociated devices broadcast Probe Requests searching for preferred networks.
             </div>
           </div>
         ) : (
           <table className="w-full text-left text-xs border-collapse">
-            <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 text-[11px] text-slate-400 font-semibold uppercase tracking-wider">
+            <thead className="bg-slate-900/90 sticky top-0 border-b border-slate-800 text-xs text-slate-400 font-semibold uppercase tracking-wider">
               <tr>
                 <th className="py-2.5 px-3">Client Station MAC</th>
                 <th className="py-2.5 px-3">Vendor (OUI)</th>
@@ -60,21 +60,21 @@ export default function ProbingTab({
                     <div className="flex flex-wrap items-center gap-1 max-w-xs">
                       {cli.probedSsids && cli.probedSsids.length > 0 ? (
                         cli.probedSsids.map((s, idx) => (
-                          <span key={idx} className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono">
+                          <span key={idx} className="px-1.5 py-0.5 rounded text-xs font-semibold bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono">
                             {s}
                           </span>
                         ))
                       ) : cli.probedSsid ? (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono">
+                        <span className="px-1.5 py-0.5 rounded text-xs font-semibold bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono">
                           {cli.probedSsid}
                         </span>
                       ) : (
-                        <span className="text-slate-600 text-[10px] italic">Wildcard Probes Only</span>
+                        <span className="text-slate-400 text-xs italic">Wildcard Probes Only</span>
                       )}
                     </div>
                   </td>
                   <td className="py-2 px-3 whitespace-nowrap">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${getRssiBadge(cli.rssi)}`}>
+                    <span className={`px-2 py-0.5 rounded text-xs font-bold border ${getRssiBadge(cli.rssi)}`}>
                       {cli.rssi} dBm
                     </span>
                   </td>
@@ -87,7 +87,7 @@ export default function ProbingTab({
                   <td className="py-2 px-3 text-amber-300 font-semibold whitespace-nowrap">
                     {cli.packetCount}
                   </td>
-                  <td className="py-2 px-3 text-right text-slate-500 whitespace-nowrap">
+                  <td className="py-2 px-3 text-right text-slate-400 whitespace-nowrap">
                     {cli.lastSeen}
                   </td>
                 </tr>

@@ -14,7 +14,7 @@
 // --- Chip database ----------------------------------------------------------
 
 const MB = 1024 * 1024;
-const chip = (manufacturer, model, sizeBytes) => ({ manufacturer, model, sizeBytes, pageSize: 256, sectorSize: 4096 });
+const chip = (manufacturer, model, sizeBytes) => ({ manufacturer, model, sizeBytes, pageSize: 256, sectorSize: 4096, voltage: model.includes('(1.8 V)') ? 1.8 : 3.3 });
 
 export const SPI_FLASH_DATABASE = {
   0xEF4014: chip('Winbond', 'W25Q80', 1 * MB), 0xEF4015: chip('Winbond', 'W25Q16', 2 * MB), 0xEF4016: chip('Winbond', 'W25Q32', 4 * MB),
@@ -47,7 +47,7 @@ export function identifyChip(id) {
     manufacturer: MANUFACTURERS[id >>> 16] || `vendor 0x${(id >>> 16).toString(16).toUpperCase()}`,
     model: `JEDEC 0x${id.toString(16).toUpperCase().padStart(6, '0')}`,
     sizeBytes: cap >= 0x10 && cap <= 0x1c ? 2 ** cap : null,
-    pageSize: 256, sectorSize: 4096, jedecId: id, guessed: true
+    pageSize: 256, sectorSize: 4096, voltage: null, jedecId: id, guessed: true
   };
 }
 
@@ -70,7 +70,7 @@ export const EEPROM_DATABASE = {
 export const SPI_CMD = {
   WREN: 0x06, WRDI: 0x04, RDSR: 0x05, RDSR2: 0x35, RDSR3: 0x15, WRSR: 0x01, WRSR2: 0x31, WRSR3: 0x11,
   READ: 0x03, READ4: 0x13, FAST_READ: 0x0B, PAGE_PROG: 0x02, PAGE_PROG4: 0x12,
-  SECTOR_ERASE: 0x20, SECTOR_ERASE4: 0x21, BLOCK_ERASE_32K: 0x52, BLOCK_ERASE_64K: 0xD8, CHIP_ERASE: 0xC7,
+  SECTOR_ERASE: 0x20, SECTOR_ERASE4: 0x21, BLOCK_ERASE_32K: 0x52, BLOCK_ERASE_64K: 0xD8, BLOCK_ERASE_64K4: 0xDC, CHIP_ERASE: 0xC7,
   JEDEC_ID: 0x9F, SFDP: 0x5A, ENTER_4B: 0xB7, EXIT_4B: 0xE9
 };
 
@@ -90,6 +90,16 @@ const REVERSE = new Uint8Array(256).map((_, i) => {
 export const reverseBits = (b) => REVERSE[b];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Throw between transfers when the caller's { aborted } flag is set. */
+const checkAbort = (signal) => { if (signal?.aborted) throw new Error('Cancelled.'); };
+
+const SECTOR = 4096;
+const BLOCK = 65536;
+/** A 64 KB erase replaces sector erases once this many of its 16 sectors need one. */
+const BLOCK_ERASE_THRESHOLD = 4;
+
+const needsErase = (cur, want) => cur.some((b, i) => (~b & want[i]) & 0xff);
 
 // --- Transport --------------------------------------------------------------
 
@@ -304,11 +314,12 @@ export class SpiFlash {
     return after;
   }
 
-  async read(addr, length, onProgress) {
+  async read(addr, length, onProgress, signal) {
     const out = new Uint8Array(length);
     const op = this.fourByte ? SPI_CMD.READ4 : SPI_CMD.READ;
     const chunk = 4096;
     for (let off = 0; off < length; off += chunk) {
+      checkAbort(signal);
       const n = Math.min(chunk, length - off);
       out.set(await this.ch.spi([op, ...this._addr(addr + off)], n), off);
       onProgress?.((off + n) / length);
@@ -316,10 +327,28 @@ export class SpiFlash {
     return out;
   }
 
+  /** Stops at the first byte that is not FF. */
+  async blankCheck(addr, length, onProgress, signal) {
+    for (let off = 0; off < length; off += 4096) {
+      const n = Math.min(4096, length - off);
+      const data = await this.read(addr + off, n, null, signal);
+      const i = data.findIndex((b) => b !== 0xff);
+      if (i >= 0) return { blank: false, address: addr + off + i, value: data[i] };
+      onProgress?.((off + n) / length);
+    }
+    return { blank: true, address: null, value: null };
+  }
+
   async eraseSector(addr) {
     await this.ch.spi([SPI_CMD.WREN]);
     await this.ch.spi([this.fourByte ? SPI_CMD.SECTOR_ERASE4 : SPI_CMD.SECTOR_ERASE, ...this._addr(addr)]);
     await this.waitReady(2000);
+  }
+
+  async eraseBlock(addr) {
+    await this.ch.spi([SPI_CMD.WREN]);
+    await this.ch.spi([this.fourByte ? SPI_CMD.BLOCK_ERASE_64K4 : SPI_CMD.BLOCK_ERASE_64K, ...this._addr(addr)]);
+    await this.waitReady(5000);
   }
 
   async chipErase() {
@@ -334,44 +363,75 @@ export class SpiFlash {
     await this.waitReady(100);
   }
 
+  /** Program the pages of `want` that differ from `have` (null: just erased). Returns the count. */
+  async _programChanged(addr, want, have, signal) {
+    let count = 0;
+    for (let p = 0; p < want.length; p += 256) {
+      const page = want.subarray(p, p + 256);
+      if (have ? page.every((b, i) => b === have[p + i]) : page.every((b) => b === 0xff)) continue;
+      checkAbort(signal);
+      await this.programPage(addr + p, page);
+      count++;
+    }
+    return count;
+  }
+
+  async _verifyRegion(addr, want) {
+    const back = await this.read(addr, want.length);
+    for (let i = 0; i < want.length; i++) {
+      if (back[i] !== want[i]) throw new Error(`Verify failed at 0x${(addr + i).toString(16).toUpperCase()}: wrote 0x${want[i].toString(16)}, read 0x${back[i].toString(16)}. Is the chip write-protected?`);
+    }
+  }
+
   /**
    * Write `data` at `addr`: per 4 KB sector, skip it if it already matches,
    * erase only if a bit has to go 0 -> 1, program the pages that changed, then verify.
+   * A 64 KB block that the data covers completely and that needs several sector
+   * erases is erased with one block erase instead. `signal.aborted` stops the
+   * write between sectors.
    */
-  async write(addr, data, onProgress) {
-    const sector = 4096;
-    const start = addr - (addr % sector);
+  async write(addr, data, onProgress, signal) {
     const end = addr + data.length;
-    let erased = 0;
-    let programmed = 0;
-    let skipped = 0;
-    for (let s = start; s < end; s += sector) {
-      const cur = await this.read(s, sector);
+    const stats = { erased: 0, blocks: 0, programmed: 0, skipped: 0 };
+    const progress = (upTo, kind) => onProgress?.((Math.min(upTo, end) - addr) / data.length, kind);
+
+    const writeSector = async (s, cur) => {
       const want = cur.slice();
       const from = Math.max(s, addr);
-      const to = Math.min(s + sector, end);
-      want.set(data.subarray(from - addr, to - addr), from - s);
-      let same = true;
-      let needErase = false;
-      for (let i = 0; i < sector; i++) {
-        if (cur[i] !== want[i]) { same = false; if ((~cur[i] & want[i]) & 0xff) { needErase = true; break; } }
+      want.set(data.subarray(from - addr, Math.min(s + SECTOR, end) - addr), from - s);
+      if (want.every((b, i) => b === cur[i])) { stats.skipped++; progress(s + SECTOR, 'skip'); return; }
+      const erase = needsErase(cur, want);
+      if (erase) { await this.eraseSector(s); stats.erased++; }
+      // An erased sector is always finished, so a cancel cannot leave it blank.
+      stats.programmed += await this._programChanged(s, want, erase ? null : cur);
+      await this._verifyRegion(s, want);
+      progress(s + SECTOR, 'write');
+    };
+
+    let s = addr - (addr % SECTOR);
+    while (s < end) {
+      checkAbort(signal);
+      if (s % BLOCK === 0 && s >= addr && s + BLOCK <= end) {
+        const cur = await this.read(s, BLOCK);
+        const want = data.subarray(s - addr, s - addr + BLOCK);
+        let dirty = 0;
+        for (let o = 0; o < BLOCK; o += SECTOR) if (needsErase(cur.subarray(o, o + SECTOR), want.subarray(o, o + SECTOR))) dirty++;
+        if (dirty >= BLOCK_ERASE_THRESHOLD) {
+          await this.eraseBlock(s);
+          stats.blocks++;
+          stats.programmed += await this._programChanged(s, want, null);
+          await this._verifyRegion(s, want);
+          progress(s + BLOCK, 'write');
+        } else {
+          for (let o = 0; o < BLOCK; o += SECTOR) { checkAbort(signal); await writeSector(s + o, cur.subarray(o, o + SECTOR)); }
+        }
+        s += BLOCK;
+        continue;
       }
-      if (same) { skipped++; onProgress?.((to - addr) / data.length, 'skip'); continue; }
-      if (needErase) { await this.eraseSector(s); erased++; }
-      for (let p = 0; p < sector; p += 256) {
-        const page = want.subarray(p, p + 256);
-        const base = needErase ? null : cur.subarray(p, p + 256);
-        if (needErase ? page.every((b) => b === 0xff) : page.every((b, i) => b === base[i])) continue;
-        await this.programPage(s + p, page);
-        programmed++;
-      }
-      const back = await this.read(s, sector);
-      for (let i = 0; i < sector; i++) {
-        if (back[i] !== want[i]) throw new Error(`Verify failed at 0x${(s + i).toString(16).toUpperCase()}: wrote 0x${want[i].toString(16)}, read 0x${back[i].toString(16)}. Is the chip write-protected?`);
-      }
-      onProgress?.((to - addr) / data.length, 'write');
+      await writeSector(s, await this.read(s, SECTOR));
+      s += SECTOR;
     }
-    return { erased, programmed, skipped };
+    return stats;
   }
 }
 
@@ -390,10 +450,11 @@ export class I2cEeprom {
     return { dev: this.deviceAddr | ((off >> 16) & 3), bytes: [(off >> 8) & 0xff, off & 0xff] };
   }
 
-  async read(onProgress) {
+  async read(onProgress, signal) {
     const out = new Uint8Array(this.size);
     let off = 0;
     while (off < this.size) {
+      checkAbort(signal);
       const n = Math.min(24, this.size - off, 256 - (off % 256)); // don't cross a 256-byte block (24C04-16)
       const { dev, bytes } = this._address(off);
       out.set(await this.ch.i2c([dev << 1, ...bytes], n), off);
@@ -403,10 +464,11 @@ export class I2cEeprom {
     return out;
   }
 
-  async write(data, onProgress) {
+  async write(data, onProgress, signal) {
     if (data.length > this.size) throw new Error(`${data.length} bytes do not fit a ${this.type} (${this.size} bytes).`);
     const maxData = 32 - 6 - this.addrBytes;
     for (let off = 0; off < data.length;) {
+      checkAbort(signal);
       const n = Math.min(maxData, this.page - (off % this.page), data.length - off);
       const { dev, bytes } = this._address(off);
       await this.ch.i2c([dev << 1, ...bytes, ...data.subarray(off, off + n)]);
@@ -414,7 +476,7 @@ export class I2cEeprom {
       off += n;
       onProgress?.(off / data.length);
     }
-    const back = await this.read();
+    const back = await this.read(null, signal);
     for (let i = 0; i < data.length; i++) {
       if (back[i] !== data[i]) throw new Error(`Verify failed at 0x${i.toString(16)}: is WP tied high?`);
     }
@@ -468,15 +530,20 @@ export class Ch341aClient {
     return this.detectedChip;
   }
 
-  async readFlash(startAddress = 0, length = 65536, onProgress) {
+  async readFlash(startAddress = 0, length = 65536, onProgress, signal) {
     this._need();
-    return this.flash.read(startAddress, length, (f) => onProgress?.(Number((f * 100).toFixed(1)), Math.round(f * length), length));
+    return this.flash.read(startAddress, length, (f) => onProgress?.(Number((f * 100).toFixed(1)), Math.round(f * length), length), signal);
   }
 
-  async writeFlash(startAddress, dataBytes, onProgress) {
+  async blankCheck(startAddress, length, onProgress, signal) {
     this._need();
-    const r = await this.flash.write(startAddress, dataBytes, (f) => onProgress?.(Number((f * 100).toFixed(1)), Math.round(f * dataBytes.length), dataBytes.length));
-    this.log(`Write done: ${r.erased} sectors erased, ${r.programmed} pages programmed, ${r.skipped} sectors already matched; verified.`);
+    return this.flash.blankCheck(startAddress, length, (f) => onProgress?.(Number((f * 100).toFixed(1)), Math.round(f * length), length), signal);
+  }
+
+  async writeFlash(startAddress, dataBytes, onProgress, signal) {
+    this._need();
+    const r = await this.flash.write(startAddress, dataBytes, (f) => onProgress?.(Number((f * 100).toFixed(1)), Math.round(f * dataBytes.length), dataBytes.length), signal);
+    this.log(`Write done: ${r.erased} sectors and ${r.blocks} 64 KB blocks erased, ${r.programmed} pages programmed, ${r.skipped} sectors already matched; verified.`);
     return r;
   }
 

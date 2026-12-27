@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSqlJs } from '../../../utils/sqljs.js';
 import { registerFunctions, readPragmas, writePragmas, PRAGMAS, scalar, qid } from '../../../utils/sqliteStudio.js';
+import { isWalMode } from '../../../utils/dbBrowserWal.js';
 
 // Session pragmas (not stored in the file) are reset whenever sql.js
 // serializes the database, so they're captured and re-applied around export().
@@ -86,6 +87,8 @@ export function useDbSession(onLog) {
   const [version, setVersion] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [sqlLog, setSqlLog] = useState([]);
+  const seqRef = useRef(0);                 // numbers log entries
+  const [cleanSeq, setCleanSeq] = useState(0); // last log entry already written
   const [busy, setBusy] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [recent, setRecent] = useState([]);
@@ -97,7 +100,7 @@ export function useDbSession(onLog) {
 
   const logSql = useCallback((sql, source = 'app') => {
     if (!sql) return;
-    const entries = (Array.isArray(sql) ? sql : [sql]).map((s) => ({ t: new Date(), source, sql: s }));
+    const entries = (Array.isArray(sql) ? sql : [sql]).map((s) => ({ n: ++seqRef.current, t: new Date(), source, sql: s }));
     setSqlLog((l) => [...l, ...entries].slice(-2000));
   }, []);
 
@@ -154,6 +157,7 @@ export function useDbSession(onLog) {
     baseRef.current = fingerprint();
     forcedDirty.current = false;
     setDirty(false);
+    setCleanSeq(seqRef.current);
     setVersion((v) => v + 1);
   };
 
@@ -179,7 +183,7 @@ export function useDbSession(onLog) {
   };
   useEffect(() => { idbAll().then(setRecent).catch(() => {}); }, []);
 
-  const load = useCallback(async (name, bytes, handle = null, { readOnly = false } = {}) => {
+  const load = useCallback(async (name, bytes, handle = null, { readOnly = false, sample = false } = {}) => {
     const SQL = await getSqlJs();
     const db = bytes ? new SQL.Database(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)) : new SQL.Database();
     try {
@@ -195,7 +199,7 @@ export function useDbSession(onLog) {
     const saved = bytes ? (bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)) : db.export();
     prepare(db);
     clearUndo();
-    setInfo({ name, handle, size: saved.byteLength, readOnly });
+    setInfo({ name, handle, size: saved.byteLength, readOnly, sample, walMode: isWalMode(saved) });
     setSqlLog([]);
     markClean(saved);
     onLog?.(`Opened ${name} (${(saved.byteLength / 1024).toFixed(0)} KB)${readOnly ? ' read-only' : ''}`);
@@ -217,6 +221,7 @@ export function useDbSession(onLog) {
       return false; // e.g. blocked in an iframe — fall back to <input type=file>
     }
     const file = await handle.getFile();
+    if (opts?.accept && !opts.accept(file)) return true;
     await open(file.name, new Uint8Array(await file.arrayBuffer()), handle, opts);
     return true;
   }, [open]);
@@ -245,7 +250,7 @@ export function useDbSession(onLog) {
         await writeHandle(handle, bytes);
         readOnlyRef.current = false;
         try { dbRef.current.run('PRAGMA query_only = OFF'); } catch { /* ignore */ }
-        setInfo({ name: handle.name || name, handle, size: bytes.byteLength, readOnly: false });
+        setInfo((i) => ({ name: handle.name || name, handle, size: bytes.byteLength, readOnly: false, sample: i?.sample }));
         markClean(bytes);
         rememberRecent(handle);
         onLog?.(`Saved ${handle.name || name} (${(bytes.byteLength / 1024).toFixed(0)} KB)`);
@@ -283,6 +288,7 @@ export function useDbSession(onLog) {
     baseRef.current = fingerprint();
     forcedDirty.current = false;
     setDirty(false);
+    setCleanSeq(seqRef.current);
     setVersion((v) => v + 1);
     logSql('-- reverted to last written state');
     onLog?.(`Reverted ${info.name}`);
@@ -373,7 +379,8 @@ export function useDbSession(onLog) {
 
   return {
     get db() { return dbRef.current; },
-    info, version, dirty, busy, sqlLog, attachments, recent,
+    info, version, dirty, busy, sqlLog, cleanSeq, attachments, recent,
+    savedBytes: () => savedRef.current,
     readOnly: !!info?.readOnly,
     canUndo: undoRef.current.length > 0, canRedo: redoRef.current.length > 0,
     undoLabel: undoRef.current[undoRef.current.length - 1]?.label, redoLabel: redoRef.current[redoRef.current.length - 1]?.label,

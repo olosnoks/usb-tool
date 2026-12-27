@@ -1,390 +1,389 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Bot, 
-  Terminal, 
-  Play, 
-  Square, 
-  Copy, 
-  Check, 
-  Download, 
-  Upload, 
-  FileCode, 
-  Sparkles, 
-  HardDrive, 
-  ShieldCheck, 
-  Zap, 
-  AlertCircle, 
-  RotateCcw,
-  Sliders,
-  Send,
-  Keyboard,
-  Info
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Keyboard, Play, Square, Copy, Check, Download, Bot, FolderOpen, BookOpen, AlertTriangle, XCircle,
 } from 'lucide-react';
+import { ProductShell, Toolbar, ToolbarButton, ToolbarSeparator, SplitPane, DataTable, Chip } from '../common/product';
 import { getFlipperDriver } from '../../utils/flipperDriver';
+import {
+  DUCKY_PRESETS, parseDuckyScript, toArduino, toCircuitPython, buildTimeline, simulatorStateAt,
+  formatDuration, flipperFileName, uploadScriptToFlipper, FLIPPER_DIR,
+} from '../../utils/duckyScript';
+import DuckyEditor from './ducky/DuckyEditor';
+import DuckySimulator from './ducky/DuckySimulator';
 
-const DUCKY_PRESETS = [
-  {
-    name: 'Quick System Hardware Audit (Admin)',
-    desc: 'Opens PowerShell and collects system hardware, CPU, and memory stats.',
-    script: `REM System Diagnostic and Hardware Audit
-DEFAULT_DELAY 250
-GUI r
-DELAY 500
-STRING powershell -NoExit -Command "Get-ComputerInfo | Select-Object WindowsProductName, OsHardwareAbstractionLayer, CsProcessors, CsTotalPhysicalMemory"
-ENTER
-`
-  },
-  {
-    name: 'Network Adapter & Ping Diagnostic',
-    desc: 'Runs IP configuration, ping test to gateway, and DNS diagnostics.',
-    script: `REM Network Diagnostics & Gateway Ping
-DEFAULT_DELAY 200
-GUI r
-DELAY 400
-STRING cmd /k "ipconfig /all & ping -n 4 8.8.8.8"
-ENTER
-`
-  },
-  {
-    name: 'Diagnostic Notepad Scratchpad',
-    desc: 'Launches notepad and writes a verification banner to test USB HID keyboard typing speed.',
-    script: `REM Launch Notepad & Verify Typing Speed
-DEFAULT_DELAY 200
-GUI r
-DELAY 400
-STRING notepad
-ENTER
-DELAY 600
-STRING [SKON'S USB TOOL] DuckyScript BadUSB HID Protocol Verified!
-ENTER
-STRING Hardware latency: 15ms. Keystroke test complete.
-`
-  },
-  {
-    name: 'Lock Workstation',
-    desc: 'Sends Windows+L shortcut to instantly lock the desktop.',
-    script: `REM Instant Workstation Lock
-DELAY 300
-GUI l
-`
-  }
+const SCRIPT_KEY = 'usbtool.ducky.script';
+const NAME_KEY = 'usbtool.ducky.filename';
+const MAX_FILE = 256 * 1024;
+
+const load = (key, fallback) => {
+  try { return globalThis.localStorage?.getItem(key) ?? fallback; } catch { return fallback; }
+};
+const store = (key, value) => {
+  try { globalThis.localStorage?.setItem(key, value); } catch { /* private mode or full */ }
+};
+
+const REFERENCE = [
+  ['Text', [['STRING text', 'Type the text'], ['STRINGLN text', 'Type it, then Enter'], ['REM note', 'Comment']]],
+  ['Timing', [['DELAY 500', 'Wait, in ms'], ['DEFAULT_DELAY 200', 'Wait after every later line'], ['REPEAT 3', 'Run the line above again']]],
+  ['Modifiers', [['GUI r', 'Windows / Command key'], ['CTRL ALT DELETE', 'Combine before one key'], ['CTRL-SHIFT ESC', 'Hyphen form'], ['ALT F4', 'Alt chord'], ['SHIFT TAB', 'Shift chord']]],
+  ['Keys', [['ENTER', ''], ['TAB', ''], ['ESC', ''], ['SPACE', ''], ['BACKSPACE', ''], ['DELETE', ''], ['UPARROW', 'also UP'], ['DOWNARROW', 'also DOWN'], ['HOME', 'and END'], ['PAGEUP', 'and PAGEDOWN'], ['CAPSLOCK', ''], ['F5', 'F1 to F12']]],
 ];
 
-export default function DuckyScriptStudio() {
+function Reference({ onInsert }) {
+  return (
+    <div className="flex flex-col gap-2">
+      {REFERENCE.map(([group, items]) => (
+        <div key={group}>
+          <h4 className="px-2 pb-0.5 text-xs font-bold uppercase tracking-widest text-pink-300">{group}</h4>
+          {items.map(([cmd, note]) => (
+            <button key={cmd} type="button" onClick={() => onInsert(cmd)} title={`Insert ${cmd}`} className="block w-full px-2 py-0.5 text-left hover:bg-slate-800">
+              <span className="block text-xs font-bold text-slate-100">{cmd}</span>
+              {note && <span className="block text-xs leading-tight text-slate-400">{note}</span>}
+            </button>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const TABS = [['sim', 'Simulator'], ['flipper', 'Flipper .txt'], ['arduino', 'Arduino'], ['circuitpython', 'CircuitPython']];
+const FILES = { flipper: 'txt', arduino: 'ino', circuitpython: 'py' };
+
+export default function DuckyScriptStudio({ onLogMessage = () => {}, initialTab = 'sim' }) {
   const driver = getFlipperDriver();
-  const [script, setScript] = useState(DUCKY_PRESETS[0].script);
-  const [selectedFormat, setSelectedFormat] = useState('flipper'); // 'flipper' | 'arduino' | 'circuitpython' | 'raw'
-  const [isSimulating, setIsSimulating] = useState(false);
-  const [simProgress, setSimProgress] = useState(0);
-  const [simCurrentKey, setSimCurrentKey] = useState('');
+  const [script, setScript] = useState(() => load(SCRIPT_KEY, DUCKY_PRESETS[0].script));
+  const [fileName, setFileName] = useState(() => load(NAME_KEY, 'skon_script.txt'));
+  const [tab, setTab] = useState(initialTab);
+  const [time, setTime] = useState(0);
+  const [speed, setSpeed] = useState(1);
+  const [playing, setPlaying] = useState(false);
+  const [cursorLine, setCursorLine] = useState(1);
+  const [examplesOpen, setExamplesOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [statusMsg, setStatusMsg] = useState(null);
-  const simTimeoutRef = useRef(null);
+  const [notice, setNotice] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [flipperReady, setFlipperReady] = useState(() => driver.isConnected && !driver.isDemo);
+  const textareaRef = useRef(null);
+  const fileRef = useRef(null);
 
-  // Convert DuckyScript to Arduino Keyboard HID
-  const convertToArduino = (duckyText) => {
-    const lines = duckyText.split('\n');
-    let code = `#include "Keyboard.h"\n\nvoid setup() {\n  Keyboard.begin();\n  delay(1000);\n\n`;
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('REM')) continue;
-      if (trimmed.startsWith('DELAY ')) {
-        const ms = trimmed.split(' ')[1] || '100';
-        code += `  delay(${ms});\n`;
-      } else if (trimmed.startsWith('STRING ')) {
-        const text = trimmed.substring(7);
-        code += `  Keyboard.print("${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}");\n`;
-      } else if (trimmed === 'ENTER') {
-        code += `  Keyboard.write(KEY_RETURN);\n`;
-      } else if (trimmed.startsWith('GUI ') || trimmed.startsWith('WINDOWS ')) {
-        const key = trimmed.split(' ')[1] || '';
-        code += `  Keyboard.press(KEY_LEFT_GUI);\n  Keyboard.press('${key}');\n  delay(50);\n  Keyboard.releaseAll();\n`;
-      }
+  const parsed = useMemo(() => parseDuckyScript(script), [script]);
+  const timeline = useMemo(() => buildTimeline(script), [script]);
+  const exported = useMemo(() => ({ arduino: toArduino(script), circuitpython: toCircuitPython(script) }), [script]);
+  const sim = useMemo(() => simulatorStateAt(timeline, time), [timeline, time]);
+
+  const errors = parsed.diagnostics.filter((d) => d.severity === 'error').length;
+  const warnings = parsed.diagnostics.length - errors;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const status = playing ? { state: 'busy', label: 'Simulating' }
+    : uploading ? { state: 'busy', label: 'Uploading' }
+      : !script.trim() ? { state: 'idle', label: 'No script' }
+        : errors ? { state: 'error', label: plural(errors, 'error') }
+          : warnings ? { state: 'idle', label: plural(warnings, 'warning') }
+            : { state: 'ready', label: 'Script OK' };
+
+  useEffect(() => { store(SCRIPT_KEY, script); setPlaying(false); setTime(0); }, [script]);
+  useEffect(() => { store(NAME_KEY, fileName); }, [fileName]);
+
+  useEffect(() => {
+    if (!playing) return undefined;
+    let last = Date.now();
+    const id = setInterval(() => {
+      const now = Date.now();
+      const step = (now - last) * speed;
+      last = now;
+      setTime((t) => Math.min(timeline.duration, t + step));
+    }, 40);
+    return () => clearInterval(id);
+  }, [playing, speed, timeline]);
+
+  useEffect(() => { if (playing && time >= timeline.duration) setPlaying(false); }, [playing, time, timeline]);
+
+  // The Flipper is connected in its own suite; this only watches for it.
+  useEffect(() => {
+    const id = setInterval(() => setFlipperReady(driver.isConnected && !driver.isDemo), 1000);
+    return () => clearInterval(id);
+  }, [driver]);
+
+  const run = () => {
+    if (playing) { setPlaying(false); return; }
+    if (!timeline.events.length) return;
+    setTab('sim');
+    if (time >= timeline.duration) setTime(0);
+    setPlaying(true);
+  };
+  const stepOnce = () => {
+    setPlaying(false);
+    const next = timeline.events.find((e) => e.start + e.duration > time);
+    setTime(next ? next.start + next.duration : timeline.duration);
+  };
+  const seek = (t) => { setPlaying(false); setTime(t); };
+
+  // Ask before throwing away a script that is not one of the examples.
+  const replaceScript = (next) => {
+    const precious = script.trim() && script !== next && !DUCKY_PRESETS.some((p) => p.script === script);
+    if (precious && !window.confirm('Replace the script in the editor? Your current text will be lost.')) return false;
+    setScript(next);
+    setCursorLine(1);
+    setNotice(null);
+    return true;
+  };
+
+  const openFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_FILE) { setNotice({ error: true, text: `${file.name} is larger than 256 KB; that is not a keystroke script.` }); return; }
+    const text = await file.text();
+    const nul = text.indexOf('\0');
+    if (nul >= 0) { setNotice({ error: true, text: `${file.name} is not a text file (zero byte at position ${nul}).` }); return; }
+    if (replaceScript(text.replace(/\r\n?/g, '\n'))) {
+      const name = flipperFileName(file.name);
+      if (name) setFileName(name);
     }
-    code += `  Keyboard.end();\n}\n\nvoid loop() {}\n`;
-    return code;
   };
 
-  // Convert DuckyScript to CircuitPython / Pico HID
-  const convertToCircuitPython = (duckyText) => {
-    const lines = duckyText.split('\n');
-    let code = `import time\nimport usb_hid\nfrom adafruit_hid.keyboard import Keyboard\nfrom adafruit_hid.keyboard_layout_us import KeyboardLayoutUS\nfrom adafruit_hid.keycode import Keycode\n\ntime.sleep(1)\nkbd = Keyboard(usb_hid.devices)\nlayout = KeyboardLayoutUS(kbd)\n\n`;
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('REM')) continue;
-      if (trimmed.startsWith('DELAY ')) {
-        const ms = parseInt(trimmed.split(' ')[1] || '100', 10);
-        code += `time.sleep(${ms / 1000})\n`;
-      } else if (trimmed.startsWith('STRING ')) {
-        const text = trimmed.substring(7);
-        code += `layout.write("${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}")\n`;
-      } else if (trimmed === 'ENTER') {
-        code += `kbd.send(Keycode.ENTER)\n`;
-      } else if (trimmed.startsWith('GUI ') || trimmed.startsWith('WINDOWS ')) {
-        const key = trimmed.split(' ')[1]?.toUpperCase() || 'R';
-        code += `kbd.send(Keycode.GUI, Keycode.${key})\n`;
-      }
-    }
-    return code;
+  const insert = (command) => {
+    const lines = script.split('\n');
+    const at = Math.min(cursorLine, lines.length) - 1;
+    const replace = !lines[at].trim();
+    lines.splice(replace ? at : at + 1, replace ? 1 : 0, command);
+    setScript(lines.join('\n'));
+    setCursorLine(at + (replace ? 1 : 2));
   };
 
-  // Get active export representation
-  const generatedCode = () => {
-    if (selectedFormat === 'arduino') return convertToArduino(script);
-    if (selectedFormat === 'circuitpython') return convertToCircuitPython(script);
-    return script;
+  const goToLine = (line) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const lines = el.value.split('\n');
+    const start = lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0);
+    el.focus();
+    el.setSelectionRange(start, start + (lines[line - 1]?.length || 0));
+    setCursorLine(line);
   };
 
-  // Simulate Keystroke playback in browser
-  const runSimulation = () => {
-    if (isSimulating) {
-      clearTimeout(simTimeoutRef.current);
-      setIsSimulating(false);
-      setSimCurrentKey('');
-      setSimProgress(0);
-      return;
-    }
+  const out = tab === 'sim' ? null : tab === 'flipper' ? { code: script, skipped: [] } : exported[tab];
+  const skippedText = out?.skipped.length ? `${plural(out.skipped.length, 'line')} skipped` : '';
+  const acceptSkipped = () => !out.skipped.length || window.confirm(
+    `${skippedText}. The export will not do what these lines say:\n\n${out.skipped.slice(0, 10).map((s) => `Line ${s.line}: ${s.text}`).join('\n')}\n\nContinue?`
+  );
 
-    const lines = script.split('\n').filter(l => l.trim() && !l.trim().startsWith('REM'));
-    if (lines.length === 0) return;
-
-    setIsSimulating(true);
-    let index = 0;
-
-    const playNext = () => {
-      if (index >= lines.length) {
-        setIsSimulating(false);
-        setSimCurrentKey('Playback complete');
-        setTimeout(() => setSimCurrentKey(''), 2000);
-        return;
-      }
-
-      const line = lines[index].trim();
-      setSimCurrentKey(line);
-      setSimProgress(Math.round(((index + 1) / lines.length) * 100));
-
-      let delay = 200;
-      if (line.startsWith('DELAY ')) {
-        delay = Math.min(parseInt(line.split(' ')[1], 10) || 200, 1500); // capped for preview
-      }
-
-      index++;
-      simTimeoutRef.current = setTimeout(playNext, delay);
-    };
-
-    playNext();
-  };
-
-  const copyCode = () => {
-    navigator.clipboard.writeText(generatedCode());
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const downloadFile = () => {
-    const ext = selectedFormat === 'arduino' ? 'ino' : selectedFormat === 'circuitpython' ? 'py' : 'txt';
-    const blob = new Blob([generatedCode()], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
+  const download = () => {
+    if (!acceptSkipped()) return;
+    const url = URL.createObjectURL(new Blob([out.code], { type: 'text/plain' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `badusb_payload.${ext}`;
+    a.download = tab === 'flipper' ? flipperFileName(fileName) || 'badusb_payload.txt' : `badusb_payload.${FILES[tab]}`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
-  // Upload directly to connected Flipper Zero's /ext/badusb/ folder
-  const uploadToFlipper = async () => {
-    if (!driver.isConnected) {
-      setStatusMsg({ type: 'error', text: 'Flipper Zero is not connected! Connect in the Flipper tab first.' });
-      setTimeout(() => setStatusMsg(null), 4000);
-      return;
-    }
-
+  const copy = async () => {
+    if (!acceptSkipped()) return;
     try {
-      setStatusMsg({ type: 'info', text: 'Uploading to physical Flipper /ext/badusb/skon_script.txt...' });
-      const bytes = new TextEncoder().encode(script);
-      await driver.writeRealFile('/ext/badusb/skon_script.txt', bytes);
-      setStatusMsg({ type: 'success', text: 'Successfully saved to Flipper at /ext/badusb/skon_script.txt!' });
-      setTimeout(() => setStatusMsg(null), 4000);
-    } catch (err) {
-      console.error(err);
-      setStatusMsg({ type: 'error', text: `Upload failed: ${err.message}` });
-      setTimeout(() => setStatusMsg(null), 4000);
+      await navigator.clipboard.writeText(out.code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setNotice({ error: true, text: 'The browser blocked the clipboard. Use Download instead.' });
     }
   };
+
+  const upload = async () => {
+    setUploading(true);
+    setNotice(null);
+    try {
+      const path = await uploadScriptToFlipper(driver, fileName, script, (q) => window.confirm(q), onLogMessage);
+      if (path) setNotice({ text: `Saved to the Flipper at ${path}` });
+    } catch (err) {
+      setNotice({ error: true, text: `Upload failed: ${err.message}` });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const exampleButtons = DUCKY_PRESETS.map((p) => (
+    <button key={p.name} type="button" onClick={() => { replaceScript(p.script); setExamplesOpen(false); }} className="block w-full rounded px-2 py-1.5 text-left hover:bg-slate-800">
+      <span className="block text-xs font-bold text-slate-100">{p.name}</span>
+      <span className="block text-xs text-slate-400">{p.desc}</span>
+    </button>
+  ));
+
+  const toolbar = (
+    <Toolbar>
+      <ToolbarButton variant="primary" icon={playing ? Square : Play} label={playing ? 'Stop' : 'Run simulation'} onClick={run} disabled={!timeline.events.length} />
+      <ToolbarSeparator />
+      <ToolbarButton icon={BookOpen} label="Examples" active={examplesOpen} onClick={() => setExamplesOpen((v) => !v)} />
+      <ToolbarButton icon={FolderOpen} label="Open .txt" onClick={() => fileRef.current?.click()} />
+      <input ref={fileRef} type="file" accept=".txt,.ducky,text/plain" onChange={openFile} className="hidden" />
+      <span className="ml-auto text-xs tabular-nums text-slate-300">
+        {plural(parsed.commands.length, 'command')} <span className="text-slate-400">|</span> est. run {formatDuration(timeline.duration)}
+      </span>
+    </Toolbar>
+  );
 
   return (
-    <div className="flex flex-col gap-4 font-mono">
-      {/* Header Deck */}
-      <div className="bg-[#171920] border border-[#2b303c] rounded-2xl p-4 flex flex-col @md:flex-row items-center justify-between gap-3 shadow-xl">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400">
-            <Keyboard className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-xs text-slate-400">
-              Compose, validate, simulate, and export DuckyScript payloads to Flipper Zero, Arduino, or CircuitPython.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* Format selector */}
-          <div className="flex items-center gap-1 p-1 bg-[#101216] border border-[#232733] rounded-xl text-xs">
-            <button
-              onClick={() => setSelectedFormat('flipper')}
-              className={`px-2.5 py-1 rounded-lg transition ${selectedFormat === 'flipper' ? 'bg-amber-500/20 text-amber-300 font-bold' : 'text-slate-400'}`}
-            >
-              Flipper (.txt)
-            </button>
-            <button
-              onClick={() => setSelectedFormat('arduino')}
-              className={`px-2.5 py-1 rounded-lg transition ${selectedFormat === 'arduino' ? 'bg-amber-500/20 text-amber-300 font-bold' : 'text-slate-400'}`}
-            >
-              Arduino (.ino)
-            </button>
-            <button
-              onClick={() => setSelectedFormat('circuitpython')}
-              className={`px-2.5 py-1 rounded-lg transition ${selectedFormat === 'circuitpython' ? 'bg-amber-500/20 text-amber-300 font-bold' : 'text-slate-400'}`}
-            >
-              Pico / Python
-            </button>
-          </div>
-
-          <button
-            onClick={downloadFile}
-            className="px-3 py-1.5 bg-[#1e212b] hover:bg-[#282d3b] text-slate-300 border border-[#2b303c] rounded-xl text-xs transition flex items-center gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Download</span>
-          </button>
-
-          <button
-            onClick={uploadToFlipper}
-            className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold rounded-xl text-xs transition flex items-center gap-1.5 shadow-md shadow-amber-500/20"
-          >
-            <Bot className="w-3.5 h-3.5" />
-            <span>Push to Flipper Zero</span>
-          </button>
-        </div>
-      </div>
-
-      {statusMsg && (
-        <div className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
-          statusMsg.type === 'error' ? 'bg-rose-500/10 border-rose-500/30 text-rose-300' :
-          statusMsg.type === 'success' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' :
-          'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'
-        }`}>
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{statusMsg.text}</span>
+    <ProductShell
+      title="BadUSB & Payload Studio"
+      subtitle="DuckyScript editor, checker, keyboard simulator and exporter"
+      icon={Keyboard}
+      accent="pink"
+      surface="scanline"
+      brand="DUCKY-IDE"
+      status={status}
+      toolbar={toolbar}
+      footer={(
+        <>
+          <span className="text-slate-300">Line {cursorLine} of {parsed.lines.length}</span>
+          <span className={errors ? 'text-rose-300' : 'text-slate-300'}>{plural(errors, 'error')}, {plural(warnings, 'warning')}</span>
+          <span className="text-slate-300">Autosaved in this browser</span>
+          <span className="ml-auto text-amber-300">Keystrokes assume a US keyboard layout on the target</span>
+        </>
+      )}
+    >
+      {examplesOpen && (
+        <div className="grid shrink-0 gap-1 rounded-lg border border-pink-500/40 bg-slate-950 p-1.5 @md:grid-cols-2">{exampleButtons}</div>
+      )}
+      {notice && (
+        <div role="alert" className={`shrink-0 rounded-md border px-3 py-1.5 text-xs ${notice.error ? 'border-rose-500/50 bg-rose-500/10 text-rose-300' : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300'}`}>
+          {notice.text}
         </div>
       )}
 
-      {/* Main Grid: Presets & Editor | Simulator & Target Code */}
-      <div className="grid grid-cols-1 @lg:grid-cols-12 gap-4">
-        {/* Left: Presets & Editor (7 cols) */}
-        <div className="@lg:col-span-7 space-y-4">
-          {/* Quick Presets */}
-          <div className="bg-[#171920] border border-[#2b303c] rounded-2xl p-4 space-y-2">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">QUICK PRESET SCRIPTS</span>
-            <div className="grid grid-cols-1 @md:grid-cols-2 gap-2">
-              {DUCKY_PRESETS.map((p, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => setScript(p.script)}
-                  className="text-left p-2.5 bg-[#1e212b] hover:bg-[#252a37] border border-[#2b303c] hover:border-amber-500/40 rounded-xl transition text-xs space-y-0.5 group"
-                >
-                  <span className="font-bold text-slate-200 group-hover:text-amber-300 transition block">{p.name}</span>
-                  <span className="text-[10px] text-slate-500 line-clamp-1">{p.desc}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* DuckyScript Editor */}
-          <div className="bg-[#171920] border border-[#2b303c] rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span className="font-bold uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-                <FileCode className="w-3.5 h-3.5 text-amber-400" />
-                <span>DUCKYSCRIPT EDITOR</span>
-              </span>
-              <span className="text-[10px] text-slate-500">{script.split('\n').length} lines</span>
-            </div>
-
-            <textarea
-              rows={14}
-              value={script}
-              onChange={(e) => setScript(e.target.value)}
-              className="w-full bg-[#12141a] border border-[#282d3a] rounded-xl p-3 text-xs text-amber-300 font-mono focus:outline-none focus:border-amber-400 transition leading-relaxed resize-y"
-              placeholder="Type DuckyScript commands here (e.g. STRING, DELAY, GUI r, ENTER)..."
-            />
-
-            <div className="flex items-center justify-between pt-1">
-              <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
-                <Info className="w-3.5 h-3.5" />
-                <span>Commands: REM, STRING, DELAY, ENTER, GUI, WINDOWS, ALT, CTRL, SHIFT, TAB</span>
-              </div>
-              <button
-                onClick={runSimulation}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
-                  isSimulating 
-                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' 
-                    : 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40'
-                }`}
-              >
-                {isSimulating ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                <span>{isSimulating ? 'Stop Simulator' : 'Simulate Playback'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Simulation Monitor & Exported Output (5 cols) */}
-        <div className="@lg:col-span-5 space-y-4">
-          {/* Keystroke Simulator Monitor */}
-          <div className="bg-[#171920] border border-[#2b303c] rounded-2xl p-4 space-y-3">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Zap className="w-3.5 h-3.5 text-cyan-400" />
-              <span>KEYSTROKE PLAYBACK SIMULATOR</span>
-            </span>
-
-            <div className="h-24 bg-[#12141a] border border-[#282d3a] rounded-xl p-3 flex flex-col justify-between">
-              <div className="text-[11px] text-slate-500 uppercase font-bold">Simulated HID Event:</div>
-              <div className="text-sm font-bold text-cyan-300 truncate">
-                {simCurrentKey || (isSimulating ? 'Starting...' : 'Standby - Click "Simulate Playback"')}
-              </div>
-              <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
-                <div 
-                  className="h-full bg-cyan-400 transition-all duration-200" 
-                  style={{ width: `${simProgress}%` }}
+      <div className="flex min-w-0 shrink-0 flex-col overflow-hidden rounded-lg border border-slate-800 bg-cyber-card @md:min-h-[480px] @md:flex-1 @md:shrink @md:flex-row">
+        <aside aria-label="Command reference" className="hidden w-48 shrink-0 overflow-auto border-r border-slate-800 py-2 @lg:block">
+          <Reference onInsert={insert} />
+        </aside>
+        <div className="flex min-w-0 flex-col @md:min-h-0 @md:flex-1">
+          <SplitPane
+            initial={0.48}
+            min={300}
+            left={(
+              <div className="flex h-[26rem] min-h-0 flex-col overflow-hidden @md:h-full">
+                <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900 px-3 py-1 text-xs">
+                  <span className="font-bold text-slate-100">{fileName}</span>
+                  <span className="text-slate-400">DuckyScript</span>
+                </div>
+                <DuckyEditor
+                  value={script}
+                  lines={script.split('\n')}
+                  diagnostics={parsed.diagnostics}
+                  activeLine={sim.event?.line}
+                  cursorLine={cursorLine}
+                  onChange={setScript}
+                  onCursor={setCursorLine}
+                  textareaRef={textareaRef}
                 />
+                <section aria-label="Problems" className="flex h-32 shrink-0 flex-col border-t border-slate-700">
+                  <h3 className="flex shrink-0 items-center gap-2 bg-slate-900 px-3 py-1 text-xs font-bold uppercase tracking-widest text-slate-200">
+                    Problems
+                    <span className="flex items-center gap-1 text-rose-300"><XCircle className="h-3.5 w-3.5" aria-hidden="true" />{errors}</span>
+                    <span className="flex items-center gap-1 text-amber-300"><AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />{warnings}</span>
+                  </h3>
+                  <div className="min-h-0 flex-1 overflow-auto">
+                    <DataTable
+                      dense
+                      rows={parsed.diagnostics}
+                      rowKey={(d, i) => `${d.line}-${i}`}
+                      onRowClick={(d) => goToLine(d.line)}
+                      empty={<span className="text-xs text-slate-300">No problems found.</span>}
+                      columns={[
+                        { key: 'severity', label: 'Type', width: 64, render: (d) => <span className={d.severity === 'error' ? 'text-rose-300' : 'text-amber-300'}>{d.severity}</span> },
+                        { key: 'line', label: 'Line', width: 44, align: 'right' },
+                        { key: 'message', label: 'Message', render: (d) => <span className="text-slate-100">{d.message}</span> },
+                      ]}
+                    />
+                  </div>
+                </section>
               </div>
-            </div>
-          </div>
+            )}
+            right={(
+              <div className="flex min-h-0 flex-col overflow-hidden border-slate-800 @md:h-full @md:border-l">
+                <div role="tablist" aria-label="Output" className="flex shrink-0 flex-wrap border-b border-slate-800 bg-slate-900">
+                  {TABS.map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === id}
+                      onClick={() => setTab(id)}
+                      className={`border-b-2 px-2.5 py-1.5 text-xs font-bold ${tab === id ? 'border-pink-400 bg-slate-950 text-pink-300' : 'border-transparent text-slate-300 hover:text-slate-50'}`}
+                    >
+                      {label}
+                      {exported[id]?.skipped.length > 0 && (
+                        <span title={`${plural(exported[id].skipped.length, 'line')} skipped`} className="ml-1 rounded bg-rose-500/20 px-1 text-rose-300">!{exported[id].skipped.length}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
 
-          {/* Exported Target Code Deck */}
-          <div className="bg-[#171920] border border-[#2b303c] rounded-2xl p-4 space-y-3 flex flex-col flex-1">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span className="font-bold uppercase tracking-wider text-[11px] text-slate-200">
-                COMPILED {selectedFormat.toUpperCase()} TARGET
-              </span>
-              <button
-                onClick={copyCode}
-                className="px-2 py-1 bg-[#1e212b] hover:bg-[#282d3b] text-slate-300 rounded-lg border border-[#2b303c] transition flex items-center gap-1 text-[11px]"
-              >
-                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-400" />}
-                <span>{copied ? 'Copied' : 'Copy'}</span>
-              </button>
-            </div>
+                {tab === 'sim' ? (
+                  <DuckySimulator
+                    timeline={timeline}
+                    state={sim}
+                    time={time}
+                    speed={speed}
+                    onSpeed={setSpeed}
+                    onSeek={seek}
+                    onStep={stepOnce}
+                    onReset={() => seek(0)}
+                    emptyAction={<ToolbarButton icon={BookOpen} label="Load an example" onClick={() => setExamplesOpen(true)} />}
+                  />
+                ) : (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-slate-800 px-2 py-1.5">
+                      <ToolbarButton icon={Download} label={`Download .${FILES[tab]}${skippedText ? ` - ${skippedText}` : ''}`} onClick={download} />
+                      <ToolbarButton icon={copied ? Check : Copy} label={copied ? 'Copied' : 'Copy'} onClick={copy} />
+                      <span className="ml-auto">
+                        {tab === 'flipper'
+                          ? <Chip>script as written</Chip>
+                          : <Chip accent={out.skipped.length ? 'rose' : 'emerald'}>{out.translated} of {out.total} commands translated</Chip>}
+                      </span>
+                    </div>
 
-            <textarea
-              readOnly
-              rows={13}
-              value={generatedCode()}
-              className="w-full bg-[#12141a] border border-[#282d3a] rounded-xl p-3 text-xs text-slate-300 font-mono focus:outline-none transition leading-relaxed resize-y"
-            />
-          </div>
+                    {tab === 'flipper' && (
+                      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-800 px-2 py-1.5 text-xs">
+                        <label className="flex items-center gap-1.5 text-slate-300">
+                          {FLIPPER_DIR}/
+                          <input value={fileName} onChange={(e) => setFileName(e.target.value)} aria-label="File name on the Flipper" aria-invalid={!flipperFileName(fileName)} className="w-44 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100" />
+                        </label>
+                        <ToolbarButton icon={Bot} label="Send to Flipper" onClick={upload} disabled={!flipperReady || uploading || !flipperFileName(fileName)} />
+                        <span className={flipperReady ? 'text-emerald-300' : 'text-slate-300'}>
+                          {!flipperFileName(fileName) ? 'Use letters, numbers, spaces, . - _ in the name.'
+                            : flipperReady ? 'Flipper connected. You are asked before anything is written.'
+                              : 'No Flipper connected. Connect one in Flipper Zero Suite, then come back.'}
+                        </span>
+                      </div>
+                    )}
+
+                    {out.skipped.length > 0 && (
+                      <ul aria-label="Skipped lines" className="max-h-24 shrink-0 overflow-auto border-b border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300">
+                        {out.skipped.map((s) => <li key={s.line}>Line {s.line}: {s.reason}</li>)}
+                      </ul>
+                    )}
+
+                    <div className="min-h-[14rem] flex-1 overflow-auto bg-slate-950 py-2">
+                      <pre className="m-0 w-max min-w-full font-mono text-xs leading-5">
+                        {out.code.split('\n').map((line, i) => (
+                          <div key={i} className="flex h-5">
+                            <span aria-hidden="true" className="w-10 shrink-0 select-none pr-3 text-right text-slate-400">{i + 1}</span>
+                            <span className={`whitespace-pre pr-3 ${/^\s*(\/\/|#(?!include)|REM\b)/.test(line) ? 'text-slate-400' : 'text-slate-100'}`}>{line}</span>
+                          </div>
+                        ))}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          />
         </div>
       </div>
-    </div>
+
+      <details className="shrink-0 rounded-lg border border-slate-800 bg-cyber-card @lg:hidden">
+        <summary className="cursor-pointer px-3 py-1.5 text-xs font-bold uppercase tracking-widest text-slate-200">Command reference</summary>
+        <div className="max-h-52 overflow-auto pb-2"><Reference onInsert={insert} /></div>
+      </details>
+    </ProductShell>
   );
 }

@@ -266,7 +266,7 @@ describe('UI Workbench Render Sanity Check', () => {
   it('renders PortapackWorkbench with RocketGod Mayhem Mobile port window', () => {
     const html = renderToString(
       <SerialProvider>
-        <PortapackWorkbench />
+        <PortapackWorkbench initialPage="app" />
       </SerialProvider>
     );
 

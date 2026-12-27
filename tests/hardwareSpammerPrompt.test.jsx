@@ -86,10 +86,10 @@ describe('U-Boot spammer prompt catching', () => {
 describe('HardwareControlsTab', () => {
   it('renders the reset profile panel with all platforms and no console errors', () => {
     const html = renderToString(<SerialProvider><HardwareControlsTab /></SerialProvider>);
-    expect(html).toContain('RESET &amp; BOOTLOADER PROFILES');
+    expect(html).toContain('Reset &amp; bootloader profiles');
     expect(html).toContain('Arduino');
     expect(html).toContain('STM32');
     expect(html).toContain('1200-baud touch');
-    expect(html).toContain('TRIGGER ESP32 BOOTLOADER MODE');
+    expect(html).toContain('Enter bootloader');
   });
 });

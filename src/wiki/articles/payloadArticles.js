@@ -196,136 +196,175 @@ Bruce is **external firmware** for M5Stack / ESP32 devices (Cardputer, StickC, e
     id: 'ducky',
     toolId: 'ducky',
     category: 'pentesting',
-    title: 'BadUSB & DuckyScript Studio — Keystroke Injection & CyberChef',
-    summary: 'Compile DuckyScript 1.0/2.0 payloads, simulate USB HID keystroke injection, generate multi-OS dropper one-liners, and obfuscate scripts with CyberChef.',
-    tags: ['BadUSB', 'DuckyScript', 'HID Injection', 'CyberChef', 'Obfuscation', 'PowerShell', 'Rubber Ducky'],
-    readTime: '24 min read',
+    title: 'BadUSB & Payload Studio: DuckyScript Editor, Checker and Simulator',
+    summary: 'Write DuckyScript with line-by-line checking, watch it play on an on-screen keyboard, and export it to Flipper Zero, Arduino or CircuitPython.',
+    tags: ['BadUSB', 'DuckyScript', 'HID Injection', 'Rubber Ducky', 'Flipper Zero', 'Arduino', 'CircuitPython', 'Simulator', 'Validator'],
+    readTime: '10 min read',
     content: `
-# BadUSB & DuckyScript Studio — Keystroke Injection & CyberChef
+# BadUSB & Payload Studio
 
-The **BadUSB & DuckyScript Studio** is an in-browser development, compilation, and obfuscation environment for automated keystroke injection payloads. It combines a live DuckyScript syntax editor, a real-time virtual typing simulator, a multi-stage **CyberChef** obfuscation pipeline, and direct deployment to physical hardware (Hak5 USB Rubber Ducky, Flipper Zero, and ESP32-S2/S3 native USB boards).
+The studio is a small script IDE for **DuckyScript**, the keystroke language made popular by the Hak5 USB Rubber Ducky and also used by the Flipper Zero BadUSB app. It checks each line, plays the script on a drawn keyboard without typing anything, and translates it for two do-it-yourself boards.
 
----
+A BadUSB device works because a computer trusts anything that says it is a keyboard. **Run scripts only on computers you own or have written permission to test.** A script acts with the rights of whoever is logged in.
 
-### 1. What Is BadUSB & Why Is It So Dangerous?
-
-Operating systems (Windows, macOS, Linux, ChromeOS) inherently trust USB Human Interface Devices (HID) such as keyboards. When you plug in a keyboard, the OS immediately accepts its keystrokes without requiring administrative approval, antivirus driver scanning, or user confirmation.
-
-**BadUSB** exploits this fundamental trust model:
-- A microcontroller enumerates as a generic USB keyboard (e.g. Standard 101/104-Key USB Keyboard).
-- It injects synthesized keystrokes at **1,000 words per minute** (10 milliseconds per keystroke).
-- In under 3 seconds, it can open a hidden terminal shell, download a payload, execute it in RAM, and close all visible windows before a user can react.
+![The studio: command reference, editor with Problems panel, and the simulator](/wiki/shots/ducky-overview.png)
 
 ---
 
-### 2. Under the Hood: USB HID Keyboard Reports & Scancodes
+## What you need
 
-When a physical keyboard is pressed, it does not send ASCII letters like \`'A'\` or \`'Z'\`. Instead, it transmits standardized **8-byte USB HID Input Reports** defined by the USB-IF:
-
-\`\`\`text
-+--------------+----------+----------+----------+----------+----------+----------+----------+
-| Byte 0       | Byte 1   | Byte 2   | Byte 3   | Byte 4   | Byte 5   | Byte 6   | Byte 7   |
-| Modifier     | Reserved | Keycode  | Keycode  | Keycode  | Keycode  | Keycode  | Keycode  |
-| Bitmask      | (0x00)   | Slot 1   | Slot 2   | Slot 3   | Slot 4   | Slot 5   | Slot 6   |
-+--------------+----------+----------+----------+----------+----------+----------+----------+
-\`\`\`
-
-<details>
-<summary>Deep-Dive: Modifier Bitmask & USB HID Usage Tables (Scancodes)</summary>
-
-#### Byte 0: Modifier Key Bitfields:
-- **Bit 0**: Left Control (\`0x01\`)
-- **Bit 1**: Left Shift (\`0x02\`)
-- **Bit 2**: Left Alt (\`0x04\`)
-- **Bit 3**: Left GUI / Windows / Command (\`0x08\`)
-- **Bit 4**: Right Control (\`0x10\`)
-- **Bit 5**: Right Shift (\`0x20\`)
-- **Bit 6**: Right Alt / AltGr (\`0x40\`)
-- **Bit 7**: Right GUI (\`0x80\`)
-
-#### Master USB HID Scancode Reference:
-| Key | Scancode (Hex) | Key | Scancode (Hex) | Key | Scancode (Hex) |
-| :--- | :---: | :--- | :---: | :--- | :---: |
-| **\`A\` - \`Z\`** | \`0x04\` - \`0x1D\` | **\`1\` - \`9\`, \`0\`** | \`0x1E\` - \`0x27\` | **\`ENTER\`** | \`0x28\` |
-| **\`ESCAPE\`** | \`0x29\` | **\`BACKSPACE\`** | \`0x2A\` | **\`TAB\`** | \`0x2B\` |
-| **\`SPACE\`** | \`0x2C\` | **\`CAPS LOCK\`** | \`0x39\` | **\`F1\` - \`F12\`** | \`0x3A\` - \`0x45\` |
-| **\`RIGHT ARROW\`**| \`0x4F\` | **\`LEFT ARROW\`** | \`0x50\` | **\`DOWN ARROW\`** | \`0x51\` |
-
-#### Key Release Requirement:
-To release a key, the host must receive an all-zero report: \`00 00 00 00 00 00 00 00\`. If the all-zero release frame is omitted, the operating system repeats the key indefinitely, crashing the payload!
-</details>
-
-<details>
-<summary>Deep-Dive: Complete DuckyScript 1.0 & 2.0 Command Reference</summary>
-
-DuckyScript is the industry-standard macro language created by Hak5 for keystroke injection:
-
-| Command | Parameter / Syntax | Operational Behavior |
-| :--- | :--- | :--- |
-| **\`REM\`** | \`REM Comment text\` | Remark: Ignored during compilation. |
-| **\`DEFAULTDELAY\`**| \`DEFAULTDELAY 50\` | Sets default millisecond delay between all subsequent keystrokes. |
-| **\`DELAY\`** | \`DELAY 1000\` | Pauses execution for specified milliseconds (e.g. waiting for Run dialog). |
-| **\`STRING\`** | \`STRING powershell\` | Types ASCII text string. Automatically calculates Shift key states. |
-| **\`ENTER\`** | None | Presses the Enter / Return key. |
-| **\`GUI\`** / **\`WINDOWS\`** | \`GUI r\` | Presses Windows/Super key combined with character (e.g. opens Run dialog). |
-| **\`CTRL\`** / **\`ALT\`** | \`CTRL ALT DELETE\` | Chained modifier key combinations. |
-| **\`REPLAY\`** | \`REPLAY 5\` | Repeats the previous instruction 5 times. |
-
-</details>
-
-<details>
-<summary>Deep-Dive: CyberChef Obfuscation Pipelines for PowerShell Payloads</summary>
-
-Modern endpoint protection systems (Windows Defender, AMSI, EDR) inspect command-line arguments passed to \`powershell.exe\`. The integrated **CyberChef** module provides multi-layer obfuscation recipes:
-
-1. **Base64 Unicode Encoding (UTF-16LE)**:
-   - Windows PowerShell natively accepts UTF-16LE encoded commands via \`-EncodedCommand\`:
-     \`\`\`bash
-     powershell -nop -w hidden -enc JABjAGwAaQBlAG4AdAA...
-     \`\`\`
-2. **String Concatenation & Backtick Injection**:
-   - Breaks signature keywords across string boundaries:
-     \`\`\`powershell
-     & ("In"+"vo"+"ke-Exp"+"ression")
-     \`\`\`
-3. **Environment Variable Expansion**:
-   - Reconstructs cmdlets using system variable indices without writing words to disk:
-     \`\`\`powershell
-     $cmd = $env:ComSpec[4,15,25] -join ''
-     \`\`\`
-
-</details>
+- **To write, check, simulate and export:** a current browser. No hardware, no drivers.
+- **To send to a Flipper Zero:** Chrome or Edge on desktop (Web Serial), a Flipper with a microSD card, connected first in the Flipper Zero Suite. Close qFlipper.
+- **Arduino export:** a board with native USB (Leonardo, Pro Micro) and the Arduino \`Keyboard\` library.
+- **CircuitPython export:** a board with native USB running CircuitPython, with the \`adafruit_hid\` library in its \`lib\` folder.
 
 ---
 
-### 3. Step-by-Step Usage & Hardware Export
+## How to load or write a script
 
-1. Write or paste your DuckyScript into the editor.
-2. Click **Run Simulation**:
-   - The virtual typing simulator visualizes keystroke execution speed and timing delays in real time.
-3. Switch to the **CyberChef Obfuscation** tab to encode strings and evade heuristic detections.
-4. **Deploy to Hardware**:
-   - **Hak5 Rubber Ducky**: Click **Download payload.txt**.
-   - **Flipper Zero**: Click **Export for Flipper** (saves formatted file ready for \`/ext/badusb/\`).
-   - **ESP32-S2 / S3**: Click **Generate C++ Header** to compile directly into native USB Arduino code!
+1. Press **Examples** to see the four built-in scripts.
+
+![The Examples list](/wiki/shots/ducky-examples.png)
+
+2. Click one to put it in the editor. If the editor holds your own text, you are asked before it is replaced.
+
+![The Notepad example loaded](/wiki/shots/ducky-example-loaded.png)
+
+3. Or press **Open .txt** and choose a script file from your computer (up to 256 KB).
+
+![A script opened from a file](/wiki/shots/ducky-open-file.png)
+
+4. To add a line, place the cursor and click a command in the reference rail. In a narrow window the rail is under **Command reference** at the bottom.
+
+![A REM line inserted from the reference rail](/wiki/shots/ducky-reference.png)
+
+The script is saved in this browser as you type and returns after a reload. It is not sent anywhere.
 
 ---
 
-### Implementation & Architecture
+## How to find and fix mistakes
 
-- **Component:** [\`components/tools/DuckyScriptStudio.jsx\`](https://github.com/olosnoks/usb-tool/blob/main/src/components/tools/DuckyScriptStudio.jsx) (inside the BadUSB & Payload Studio) is a **pure client-side transpiler** — it needs no connected device to compose and build payloads.
-- **Compilation:** it parses DuckyScript (\`STRING\`, \`DELAY\`, \`GUI\`, \`CTRL\`, key combos, loops) and emits ready-to-flash HID keyboard code for two targets — **Arduino** (\`Keyboard.h\`) and **CircuitPython** (\`adafruit_hid\`) — plus export to Flipper Zero BadUSB.
-- **Keymap & presets:** DuckyScript tokens map to USB HID keycodes and modifier bitmasks; \`DUCKY_PRESETS\` seeds common payloads, and the suite's integrated CyberChef tab can obfuscate the generated strings before deployment.
+1. Look at the status lamp. It reads **Script OK**, a warning count or an error count.
+2. In the editor, a red dot marks an error and a yellow triangle a warning. The **Problems** panel explains each one with its line number.
+3. Click a problem to select that line, then correct it.
+
+![A problem selected, with its line highlighted](/wiki/shots/ducky-problem-selected.png)
 
 ---
 
-### 4. Upstream Project & Engineering Attribution
+## How to preview a script
 
-| Project / Framework | Author(s) / Organization | Repository & Reference | License |
+1. Press **Step**. One action runs: its keys light up and the source line is highlighted.
+
+![First step: GUI and R lit](/wiki/shots/ducky-sim-step.png)
+
+2. Keep stepping. Typed text appears in the output pane; key combinations show as labelled tags.
+
+![Typing the word notepad](/wiki/shots/ducky-sim-typing.png)
+
+3. Press **Run simulation** to play it in time. Choose 0.25x to 16x speed, drag the slider, or click a timeline row to jump. **Stop** pauses and **Reset** rewinds.
+
+![Playback in progress](/wiki/shots/ducky-sim-run.png)
+
+\`DELAY\` and default-delay times are taken from the script. Typing time is an estimate of 10 ms per key, so real hardware will differ.
+
+---
+
+## How to export for Arduino
+
+1. Open the **Arduino** tab. The badge shows how many commands were translated.
+
+![Arduino sketch](/wiki/shots/ducky-arduino.png)
+
+2. If any line cannot be translated, the tab shows a count, the lines are listed, and the sketch holds a \`skipped line\` comment in each place. Download and Copy ask you to confirm first.
+
+![A script with four skipped lines](/wiki/shots/ducky-skipped.png)
+
+3. Press **Download .ino** (or **Copy**), open it in the Arduino IDE, select your board and upload. The sketch waits one second, runs once from \`setup()\`, then stops.
+
+## How to export for CircuitPython
+
+1. Open the **CircuitPython** tab and check the badge.
+
+![CircuitPython script](/wiki/shots/ducky-circuitpython.png)
+
+2. Press **Download .py**, rename it to \`code.py\` and copy it to the board. It runs as soon as the board restarts, so do this only when the target is ready.
+
+## How to save to a Flipper Zero
+
+1. Connect the Flipper in **Flipper Zero Suite**, then come back to the studio.
+2. Open **Flipper .txt**. The script is sent exactly as written, including commands the studio cannot simulate.
+3. Set the file name. **Send to Flipper** stays disabled until a Flipper is connected. The screenshot shows that state, since it was made without hardware.
+
+![Flipper tab with no device connected](/wiki/shots/ducky-flipper.png)
+
+4. Press **Send to Flipper** and confirm. You are told if a file of that name already exists in \`/ext/badusb\`. Uploads are recorded in the Session Log.
+5. On the Flipper, open **Bad USB**, choose the file and run it.
+
+**Download .txt** gives the same file for a Rubber Ducky encoder or for copying to the SD card by hand.
+
+---
+
+## Supported commands
+
+| Command | What it does |
+| :--- | :--- |
+| \`REM text\` | Comment |
+| \`STRING text\` | Types the text, keeping its spaces |
+| \`STRINGLN text\` | Types the text, then Enter |
+| \`DELAY ms\` | Waits |
+| \`DEFAULT_DELAY ms\`, \`DEFAULTDELAY ms\` | Waits after every later command |
+| \`REPEAT n\` | Runs the previous command n more times (1 to 10000) |
+| \`CTRL\`, \`ALT\`, \`SHIFT\`, \`GUI\`, \`WINDOWS\` | Modifiers, alone or before one key: \`CTRL ALT DELETE\`, \`CTRL-SHIFT ESC\` |
+| \`ENTER TAB ESC SPACE BACKSPACE DELETE INSERT HOME END PAGEUP PAGEDOWN\` | Named keys |
+| \`UP DOWN LEFT RIGHT\` (or \`UPARROW\` etc.) | Arrows |
+| \`CAPSLOCK NUMLOCK SCROLLLOCK PRINTSCREEN PAUSE BREAK MENU APP F1\`-\`F12\` | Other keys |
+
+Commands and key names are upper case. A letter in a combination means the unshifted key (\`CTRL ALT T\` and \`CTRL ALT t\` are the same); add \`SHIFT\` if you want Shift.
+
+---
+
+## The screen
+
+| Part | Purpose |
+| :--- | :--- |
+| Toolbar | Run or Stop, Examples, Open .txt, command count, estimated run time |
+| Reference rail | Click to insert a command |
+| Editor and Problems | Numbered lines, colouring, diagnostics |
+| Simulator | Keyboard, typed output, speed, slider, timeline |
+| Export tabs | Flipper .txt, Arduino, CircuitPython |
+| Status bar | Cursor line, counts, keyboard layout reminder |
+
+---
+
+## Limits
+
+- The simulator is a drawing. It does not run your commands, so it cannot show what a program on the target would do, or whether a window was ready in time.
+- Exports and the simulator assume a **US keyboard layout**. On another layout some symbols will come out wrong. Characters not on a US keyboard are warned about and skipped in the code exports.
+- Flipper and DuckyScript 3 extras (\`HOLD\`, \`RELEASE\`, \`ID\`, \`ALTCHAR\`, \`STRING_DELAY\`, variables, loops and so on) are flagged, not simulated or translated.
+- The simulated timeline stops at 4000 events.
+- The studio does not encode \`inject.bin\` for an original Rubber Ducky and does not flash boards.
+- The exported code has not been compiled by the studio. Build it once and test on your own machine.
+
+## Troubleshooting
+
+- **First keys are lost on the target:** add a longer \`DELAY\` at the start; some computers need a few seconds to set up a new keyboard.
+- **Text lands in the wrong window:** lengthen the delay after \`GUI r\` or after starting a program.
+- **Wrong symbols typed:** the target is not on a US layout. Change the layout on the target or the Flipper.
+- **Send to Flipper is greyed out:** connect in Flipper Zero Suite first, and check the file name.
+- **Upload failed:** check that the SD card is mounted and qFlipper is closed.
+- **Arduino reports an unknown \`KEY_\` name:** update the \`Keyboard\` library.
+
+---
+
+## Attribution
+
+| Project / Standard | Author(s) | Reference | License |
 | :--- | :--- | :--- | :--- |
-| **USB Rubber Ducky & DuckyScript Specification** | Darren Kitchen, Sebkinne, and Hak5 LLC | [hak5.org](https://hak5.org) / [docs.hak5.org](https://docs.hak5.org/hak5-usb-rubber-ducky/) | Proprietary Spec / Open Language |
-| **CyberChef (The Cyber Swiss Army Knife)** | GCHQ (Government Communications Headquarters, UK) | [github.com/gchq/CyberChef](https://github.com/gchq/CyberChef) | Apache-2.0 |
-| **USB Implementers Forum HID Class Spec** | USB-IF Device Working Group (USB HID Usage Tables v1.22) | [usb.org/hid](https://www.usb.org/hid) | Open Industry Standard |
+| **USB Rubber Ducky and DuckyScript** | Hak5 LLC | [docs.hak5.org](https://docs.hak5.org/hak5-usb-rubber-ducky/) | Proprietary spec |
+| **Flipper Zero BadUSB format** | Flipper Devices | [docs.flipper.net](https://docs.flipper.net/zero/bad-usb) | GPL-3.0 (firmware) |
+| **Arduino Keyboard library** | Arduino | [github.com/arduino-libraries/Keyboard](https://github.com/arduino-libraries/Keyboard) | LGPL-3.0 |
+| **Adafruit HID** | Adafruit | [github.com/adafruit/Adafruit_CircuitPython_HID](https://github.com/adafruit/Adafruit_CircuitPython_HID) | MIT |
 `
   }
 ];

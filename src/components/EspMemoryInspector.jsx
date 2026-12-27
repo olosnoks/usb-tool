@@ -1,349 +1,423 @@
-import React, { useState, useRef } from 'react';
-import { Cpu, Download, Search } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Cpu, Download, FileUp, FlaskConical, Search, ShieldCheck, TableProperties } from 'lucide-react';
 import {
+  downloadBin,
   dumpFlashViaStub,
   identifyEsp,
   readPartitionTable,
+  verifyFlashRegion,
   isWebSerialSupported,
   fullFlashLength,
   formatBytes,
   ESP_BAUD_RATES
 } from '../utils/espFlashDump';
+import { decodeEfuses, securityState } from '../utils/espEfuse';
+import { SAMPLE_CHIP, SAMPLE_TABLE, SAMPLE_VIEW_LIMIT, sampleFlash } from '../data/samples/esp-dumpSample';
+import { useSessionError } from '../utils/sessionLog';
+import { ProductShell, Toolbar, ToolbarButton, ToolbarSeparator, SplitPane, EmptyState } from './common/product';
+import { DemoBanner } from './common/DemoNotice';
+import {
+  BUTTON, PRIMARY, FIELD, ChipCard, Decoded, EfuseTable, FlashMap, HexViewer, SaveButton, SectionTitle, flashRegions, hex
+} from './espDump/views';
 
-const DUMP_PRESETS = [
-  {
-    name: 'Bootloader Partition',
-    offset: '0x00001000',
-    length: 28672, // 28 KB
-    description: 'First stage 2nd bootloader binary'
-  },
-  {
-    name: 'Partition Table',
-    offset: '0x00008000',
-    length: 4096, // 4 KB
-    description: 'Flash partition layout (app, ota, nvs)'
-  },
-  {
-    name: 'NVS Storage (Credentials)',
-    offset: '0x00009000',
-    length: 20480, // 20 KB
-    description: 'Non-Volatile Storage (WiFi creds, BLE keys)'
-  }
-];
+const MAX_FILE = 32 * 1024 * 1024;
 
-function Cell({ label, children }) {
-  return (
-    <div className="bg-[#030712] border border-slate-800 rounded-lg p-3">
-      <span className="text-[10px] text-slate-500 uppercase font-bold block mb-1">{label}</span>
-      <div className="text-xs font-bold text-slate-200 break-words">{children}</div>
-    </div>
-  );
+async function sha256Hex(bytes) {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export default function EspMemoryInspector({ onLogMessage }) {
-  // Identify / dump / partition reads go through esptool-js, which opens and
-  // owns its own port (the Terminal's read loop would deadlock a shared one).
-  // The port chosen once is reused so the picker isn't shown for every action.
-  const chosenPort = useRef(null);
-  const [siliconInfo, setSiliconInfo] = useState(null);
-  const [partitions, setPartitions] = useState(null);
-  const [baud, setBaud] = useState(115200);
-  const [isInspecting, setIsInspecting] = useState(false);
-  const [isReadingTable, setIsReadingTable] = useState(false);
-  const [isDumping, setIsDumping] = useState(false);
-  const [targetOffset, setTargetOffset] = useState('0x00009000');
-  const [dumpLength, setDumpLength] = useState(20480);
-  const [progress, setProgress] = useState({ percent: 0, bytesRead: 0, totalBytes: 0 });
-  const [dumpStage, setDumpStage] = useState('');
-  const webSerial = isWebSerialSupported();
-  const flash = siliconInfo?.flash || null;
-  const busy = isInspecting || isDumping || isReadingTable;
+/** "20480", "0x5000", "20K" or "4M" -> bytes; NaN for anything else. */
+export function parseSize(text) {
+  const s = String(text).trim();
+  if (/^0x[0-9a-f]+$/i.test(s)) return parseInt(s, 16);
+  const m = /^(\d+)\s*([km]?)b?$/i.exec(s);
+  if (!m) return NaN;
+  return Number(m[1]) * ({ '': 1, k: 1024, m: 1048576 }[m[2].toLowerCase()]);
+}
 
-  const report = ({ stage, pct, bytesRead, totalBytes }) => {
-    if (stage != null) setDumpStage(stage);
-    if (pct != null) {
-      setProgress({ percent: Math.round(pct), bytesRead: bytesRead || 0, totalBytes: totalBytes || 0 });
-    }
+const parseOffset = (text) => (/^\s*(0x)?[0-9a-f]+\s*$/i.test(text) ? parseInt(text, 16) : NaN);
+const offsetText = (n) => hex(n, 8);
+
+const presetsFor = (chip, table) => {
+  const boot = chip?.bootloaderOffset ?? 0x1000;
+  const nvs = table?.partitions.find((p) => p.typeName === 'data' && p.subtypeName === 'nvs');
+  return [
+    { name: 'Bootloader Partition', offset: boot, length: 0x8000 - boot },
+    { name: 'Partition Table', offset: 0x8000, length: 0x1000 },
+    { name: 'NVS Storage (Credentials)', offset: nvs?.offset ?? 0x9000, length: nvs?.size ?? 0x5000 }
+  ];
+};
+
+const TABS = [['efuse', 'eFuses'], ['hex', 'Hex'], ['decoded', 'Decoded']];
+
+export default function EspMemoryInspector({ onLogMessage }) {
+  // Every chip action goes through esptool-js, which opens and owns its own
+  // port (the Terminal's read loop would deadlock a shared one). The port chosen
+  // once is reused so the picker isn't shown for every action.
+  const chosenPort = useRef(null);
+  const fileInput = useRef(null);
+  const startedAt = useRef(0);
+  const [sample, setSample] = useState(false);
+  const [info, setInfo] = useState(null);
+  const [table, setTable] = useState(null);
+  const [tableError, setTableError] = useState('');
+  const [loaded, setLoaded] = useState(null); // { bytes, offset, source: 'chip'|'file'|'sample', label, sha, cut }
+  const [verify, setVerify] = useState(null);
+  const [baud, setBaud] = useState(115200);
+  const [busy, setBusy] = useState(''); // '' | 'identify' | 'table' | 'dump' | 'verify'
+  const [offsetInput, setOffsetInput] = useState('0x00009000');
+  const [sizeInput, setSizeInput] = useState('20480');
+  const [progress, setProgress] = useState({ percent: 0, bytesRead: 0, totalBytes: 0, rate: 0 });
+  const [stage, setStage] = useState('');
+  const [tab, setTab] = useState('efuse');
+  const [unplugged, setUnplugged] = useState(false);
+  const [error, setError] = useSessionError('Silicon Dump');
+  const webSerial = isWebSerialSupported();
+  const flash = info?.flash || null;
+
+  useEffect(() => {
+    const serial = typeof navigator !== 'undefined' ? navigator.serial : null;
+    if (!serial?.addEventListener) return undefined;
+    const gone = (e) => {
+      const port = e.port || e.target;
+      if (!chosenPort.current || port !== chosenPort.current) return;
+      chosenPort.current = null;
+      setUnplugged(true);
+      onLogMessage?.('[ESP RE] The serial port was unplugged.', 'sys');
+    };
+    serial.addEventListener('disconnect', gone);
+    return () => serial.removeEventListener('disconnect', gone);
+  }, [onLogMessage]);
+
+  const report = ({ stage: text, pct, bytesRead, totalBytes }) => {
+    if (text != null) setStage(text);
+    if (pct == null) return;
+    if (!bytesRead) startedAt.current = Date.now();
+    const seconds = (Date.now() - startedAt.current) / 1000;
+    setProgress((p) => ({
+      percent: Math.round(pct),
+      bytesRead: bytesRead ?? p.bytesRead,
+      totalBytes: totalBytes ?? p.totalBytes,
+      rate: bytesRead && seconds > 0 ? bytesRead / seconds : p.rate
+    }));
   };
   const common = () => ({ port: chosenPort.current || undefined, baudrate: baud, report, onLog: onLogMessage });
-  const remember = (res) => { if (res?.port) chosenPort.current = res.port; };
-  const failMessage = (err) => {
-    const msg = err && err.message ? err.message : String(err);
-    const portBusy = /failed to open|already open|in use/i.test(msg);
-    const retry = baud > 115200 ? ' You can retry at 115200 baud.' : '';
-    const hint = portBusy ? ' The port is in use. Disconnect it in the Terminal (and close other serial tabs), then try again.' : '';
-    return { msg, full: `${msg}${hint}${retry}` };
-  };
-  const noSerial = () => alert('Web Serial isn’t available in this browser. Use desktop Chrome, Edge or Brave.');
 
-  const handleInspectSilicon = async () => {
-    if (!webSerial) return noSerial();
+  /** Run one chip session; handles the port picker, errors and the busy state. */
+  const session = async (kind, label, fn) => {
+    setBusy(kind); setStage(''); setError(''); setUnplugged(false);
     try {
-      setIsInspecting(true);
-      setDumpStage('');
-      const res = await identifyEsp(common());
-      if (res?.cancelled) { onLogMessage?.('[ESP RE] Cancelled: no port selected.', 'sys'); return; }
-      remember(res);
-      setSiliconInfo(res.info);
+      const res = await fn(common());
+      if (res?.cancelled) { onLogMessage?.('[ESP RE] Cancelled: no port selected.', 'sys'); return null; }
+      if (res?.port) chosenPort.current = res.port;
+      return res;
     } catch (err) {
-      const { msg, full } = failMessage(err);
-      onLogMessage?.(`[ESP RE] Identify failed: ${msg}`, 'sys');
-      alert(`Identify Error: ${full}`);
+      const msg = err?.message || String(err);
+      const hint = /failed to open|already open|in use/i.test(msg)
+        ? ' The port is in use. Disconnect it in the Terminal (and close other serial tabs), then try again.' : '';
+      const retry = baud > 115200 ? ' You can retry at 115200 baud.' : '';
+      onLogMessage?.(`[ESP RE] ${label} failed: ${msg}`, 'sys');
+      setError(`${label} failed: ${msg}${hint}${retry}`);
+      return null;
     } finally {
-      setIsInspecting(false);
+      setBusy('');
     }
   };
 
-  const handleReadTable = async () => {
-    if (!webSerial) return noSerial();
-    try {
-      setIsReadingTable(true);
-      const res = await readPartitionTable(common());
-      if (res?.cancelled) { onLogMessage?.('[ESP RE] Cancelled: no port selected.', 'sys'); return; }
-      remember(res);
-      setPartitions(res.table);
-      const md5 = res.table.md5;
-      onLogMessage?.(`[ESP RE] Partition table: ${res.table.partitions.length} entries${md5.present ? (md5.valid ? ', MD5 valid' : ', MD5 MISMATCH') : ''}.`, 'sys');
-    } catch (err) {
-      const { msg, full } = failMessage(err);
-      setPartitions(null);
-      onLogMessage?.(`[ESP RE] Partition table read failed: ${msg}`, 'sys');
-      alert(`Partition Table Error: ${full}`);
-    } finally {
-      setIsReadingTable(false);
-    }
+  const readChip = async () => {
+    const res = await session('identify', 'Identify', (o) => identifyEsp({ ...o, readTable: true }));
+    if (!res) return;
+    setInfo(res.info);
+    setTable(res.table || null);
+    setTableError(res.tableError || '');
+    setLoaded(null); setVerify(null); setTab('efuse');
   };
 
-  const runDump = async (offsetNum, length) => {
-    if (!webSerial) return noSerial();
-    if (!Number.isFinite(offsetNum) || !(length > 0)) {
-      alert('Enter a valid hex offset and a size greater than zero.');
+  const rereadTable = async () => {
+    const res = await session('table', 'Partition table read', (o) => readPartitionTable(o));
+    if (!res) return;
+    setTable(res.table);
+    setTableError('');
+    onLogMessage?.(`[ESP RE] Partition table: ${res.table.partitions.length} entries.`, 'sys');
+  };
+
+  const show = async (bytes, offset, source, label, cut = false) => {
+    const next = { bytes, offset, source, label, sha: null, cut };
+    setLoaded(next); setVerify(null); setTab('hex');
+    const sha = await sha256Hex(bytes);
+    setLoaded((current) => (current === next ? { ...next, sha } : current));
+  };
+
+  const runDump = async (offset, length) => {
+    if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(length) || length <= 0) {
+      setError('Enter a hex start offset (0x9000) and a size above zero (20480, 0x5000, 20K or 4M).');
       return;
     }
+    if (flash?.sizeBytes && offset + length > flash.sizeBytes) {
+      setError(`Range ${hex(offset)} + ${length} bytes runs past the detected ${formatBytes(flash.sizeBytes)} flash.`);
+      return;
+    }
+    setProgress({ percent: 0, bytesRead: 0, totalBytes: length, rate: 0 });
+    const res = await session('dump', 'Dump', (o) => dumpFlashViaStub({ startOffset: offset, length, ...o }));
+    if (res) await show(res.data, offset, 'chip', `${formatBytes(res.data.length)} from ${hex(offset)}`);
+  };
+
+  const setRange = (offset, length) => {
+    setOffsetInput(offsetText(offset));
+    setSizeInput(String(length));
+    setError('');
+  };
+
+  const viewSample = (region) => {
+    setRange(region.offset, region.size);
+    const bytes = sampleFlash(region.offset, region.size);
+    show(bytes, region.offset, 'sample', `sample ${region.name}`, region.size > SAMPLE_VIEW_LIMIT);
+  };
+
+  const dumpRegion = (region) => {
+    setRange(region.offset, region.size);
+    runDump(region.offset, region.size);
+  };
+
+  const fullBackup = () => {
     try {
-      setIsDumping(true);
-      setDumpStage('');
-      setProgress({ percent: 0, bytesRead: 0, totalBytes: 0 });
-      const result = await dumpFlashViaStub({ startOffset: offsetNum, length, ...common() });
-      if (result?.cancelled) onLogMessage?.('[DUMP] Cancelled: no port selected.', 'sys');
-      else remember(result);
+      const length = fullFlashLength(flash);
+      setRange(0, length);
+      runDump(0, length);
     } catch (err) {
-      const { msg, full } = failMessage(err);
-      onLogMessage?.(`[DUMP ERROR] ${msg}`, 'sys');
-      alert(`Dump Error: ${full}`);
-    } finally {
-      setIsDumping(false);
+      setError(err.message);
     }
   };
 
-  const handleStartDump = () => runDump(parseInt(targetOffset, 16), Number(dumpLength));
+  const clearResults = () => {
+    setInfo(null); setTable(null); setTableError(''); setLoaded(null); setVerify(null);
+    setError(''); setUnplugged(false); setTab('efuse'); setStage('');
+    setProgress({ percent: 0, bytesRead: 0, totalBytes: 0, rate: 0 });
+  };
 
-  const handleFullBackup = () => {
-    try {
-      const len = fullFlashLength(flash);
-      setTargetOffset('0x00000000');
-      setDumpLength(len);
-      runDump(0, len);
-    } catch (err) {
-      alert(err.message);
+  const loadSample = () => {
+    clearResults();
+    setSample(true);
+    setInfo(SAMPLE_CHIP);
+    setTable(SAMPLE_TABLE);
+  };
+  const exitSample = () => {
+    clearResults();
+    setSample(false);
+    setOffsetInput('0x00009000'); setSizeInput('20480');
+  };
+
+  const openFile = async (file) => {
+    if (!file) return;
+    if (fileInput.current) fileInput.current.value = '';
+    if (!file.size || file.size > MAX_FILE) {
+      setError(file.size ? 'That file is larger than 32 MB.' : 'That file is empty.');
+      return;
     }
+    if (sample) exitSample();
+    setError('');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // Dumps saved by this tool carry their offset in the name.
+    const named = /_0x([0-9a-f]+)_\d+B/i.exec(file.name);
+    const offset = named ? parseInt(named[1], 16) : 0;
+    setRange(offset, bytes.length);
+    await show(bytes, offset, 'file', file.name);
   };
 
-  const dumpPartition = (p) => {
-    setTargetOffset(`0x${p.offset.toString(16).toUpperCase().padStart(8, '0')}`);
-    setDumpLength(p.size);
-    runDump(p.offset, p.size);
+  const runVerify = async () => {
+    const target = loaded;
+    const res = await session('verify', 'Verify', (o) => verifyFlashRegion({ data: target.bytes, offset: target.offset, ...o }));
+    if (res) setVerify({ match: res.match, chipMd5: res.chipMd5, localMd5: res.localMd5, offset: target.offset });
   };
 
-  const applyPreset = (preset) => {
-    setTargetOffset(preset.offset);
-    setDumpLength(preset.length);
-  };
+  const working = !!busy;
+  const hardwareOff = sample ? 'Exit the sample chip to use hardware' : !webSerial ? 'Web Serial is not available in this browser' : '';
+  const hardwareDisabled = working || !!hardwareOff;
+  const status = sample ? { state: 'idle', label: 'SAMPLE' }
+    : busy === 'dump' ? { state: 'busy', label: `Dumping ${progress.percent}%` }
+      : busy ? { state: 'busy', label: busy === 'verify' ? 'Verifying' : 'Reading chip' }
+        : unplugged ? { state: 'offline', label: 'Unplugged' }
+          : error ? { state: 'error', label: 'Error' }
+            : info ? { state: 'ready', label: 'Chip read' }
+              : { state: 'offline', label: webSerial ? 'No chip' : 'No Web Serial' };
+
+  const security = info ? securityState(info.family, info.efuse, info.securityInfo) : null;
+  const efuseRows = info ? decodeEfuses(info.family, info.efuse) : [];
+  const regions = table ? flashRegions(table, info?.bootloaderOffset) : null;
+  const offsetNum = parseOffset(offsetInput);
+  const sizeNum = parseSize(sizeInput);
+  const eta = busy === 'dump' && progress.rate ? Math.ceil((progress.totalBytes - progress.bytesRead) / progress.rate) : null;
+
+  const readButton = (
+    <button type="button" className={info ? BUTTON : PRIMARY} onClick={readChip} disabled={hardwareDisabled}
+      title={hardwareOff || 'Connects through esptool-js (its own port prompt) and reads identity, eFuses and the partition table'}>
+      <Search className="h-3.5 w-3.5" />{busy === 'identify' ? 'Reading chip...' : 'Read chip'}
+    </button>
+  );
 
   return (
-    <div className="bg-cyber-darkest border border-cyber-border rounded-xl shadow-xl p-4 flex flex-col gap-3 font-mono text-xs">
-      {/* Title */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-cyber-border">
-        <div className="flex items-center gap-2">
-          <Cpu className="w-4 h-4 text-cyber-amber" />
-          <h2 className="font-bold text-slate-100 tracking-wider">ESP32 SILICON INSPECTION & FLASH MEMORY DUMP</h2>
-        </div>
+    <ProductShell
+      title="Silicon Memory Dump"
+      subtitle="ESP chip identity, eFuses, flash map and read-only dumps"
+      icon={Cpu}
+      accent="rose"
+      surface="scanline"
+      brand="SILICON"
+      status={status}
+      actions={readButton}
+      toolbar={(
+        <Toolbar>
+          <label className="flex items-center gap-1.5 text-xs text-slate-300">
+            Baud
+            <select value={baud} onChange={(e) => setBaud(Number(e.target.value))} disabled={working} className={FIELD}>
+              {ESP_BAUD_RATES.map((b) => <option key={b} value={b}>{b}</option>)}
+            </select>
+          </label>
+          <ToolbarSeparator />
+          <ToolbarButton icon={FlaskConical} label={sample ? 'Exit sample' : 'Sample device'} onClick={sample ? exitSample : loadSample} disabled={working} active={sample} />
+          <ToolbarButton icon={FileUp} label="Open .bin" onClick={() => fileInput.current?.click()} disabled={working} title="Look at a dump you saved earlier" />
+          <input ref={fileInput} type="file" accept=".bin,application/octet-stream" className="hidden" data-testid="dump-file-input"
+            onChange={(e) => openFile(e.target.files?.[0])} />
+          <ToolbarSeparator />
+          <ToolbarButton icon={TableProperties} label="Read partition table" onClick={rereadTable} disabled={hardwareDisabled} title={hardwareOff || 'Read the table at 0x8000 again'} />
+        </Toolbar>
+      )}
+      footer={(
+        <>
+          <span>Read-only: no eFuse burning, no flash writes</span>
+          <span className="ml-auto">Faster baud falls back to 115200 if it fails</span>
+        </>
+      )}
+    >
+      {sample && <DemoBanner className="shrink-0">Sample chip: the MAC, eFuses, partition table and bytes are made up. Hardware actions are off.</DemoBanner>}
+      {!webSerial && !sample && <p className="shrink-0 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">Web Serial is not available here. Use desktop Chrome, Edge or Brave to reach a chip. Sample device and Open .bin still work.</p>}
+      {unplugged && <p className="shrink-0 rounded-md border border-slate-600 bg-slate-900 px-3 py-1.5 text-xs text-slate-200">The serial port was unplugged. What is on screen was read earlier; plug the board in and pick the port again.</p>}
+      {error && <p role="alert" className="shrink-0 rounded-md border border-rose-500/50 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-200">{error}</p>}
 
-        <button
-          onClick={handleInspectSilicon}
-          disabled={!webSerial || busy}
-          title="Connects through esptool-js (its own port prompt) and reads chip, MAC and flash identity"
-          className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyber-card hover:bg-slate-800 text-cyber-cyan border border-cyber-cyan/30 text-xs font-bold transition-all disabled:opacity-40"
-        >
-          <Search className="w-3.5 h-3.5" />
-          <span>{isInspecting ? 'IDENTIFYING...' : 'IDENTIFY CHIP'}</span>
-        </button>
-      </div>
-
-      {/* Silicon Metadata Grid */}
-      <div className="grid grid-cols-2 @sm:grid-cols-4 gap-2.5">
-        <Cell label="Chip">{siliconInfo?.chip || '--'}</Cell>
-        <Cell label="MAC Address">{siliconInfo ? (siliconInfo.mac || 'not readable') : 'Click "Identify Chip"'}</Cell>
-        <Cell label="Features / Crystal">
-          {siliconInfo
-            ? `${siliconInfo.features ? siliconInfo.features.join(', ') : '--'}${siliconInfo.crystalMHz ? ` · ${siliconInfo.crystalMHz} MHz` : ''}`
-            : '--'}
-        </Cell>
-        <Cell label="Flash">
-          {siliconInfo
-            ? (flash
-              ? `${flash.manufacturerName} ${flash.device} · ${flash.sizeBytes ? formatBytes(flash.sizeBytes) : 'size unknown'}`
-              : 'not detected')
-            : '--'}
-        </Cell>
-      </div>
-
-      {/* Baud */}
-      <div className="flex flex-wrap items-center gap-2 text-[11px]">
-        <span className="text-[10px] text-slate-500 uppercase font-bold">Baud:</span>
-        <select
-          value={baud}
-          onChange={(e) => setBaud(Number(e.target.value))}
-          disabled={busy}
-          className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200 outline-none"
-        >
-          {ESP_BAUD_RATES.map((b) => <option key={b} value={b}>{b}</option>)}
-        </select>
-        <span className="text-slate-500">Falls back to 115200 if the faster rate fails.</span>
-      </div>
-
-      {/* Flash Backup Presets */}
-      <div className="space-y-1.5 pt-1">
-        <span className="text-[10px] text-slate-500 uppercase tracking-wider block font-bold">
-          Quick Backup Targets:
-        </span>
-        <div className="grid grid-cols-2 @sm:grid-cols-4 gap-2">
-          {DUMP_PRESETS.map((p, idx) => (
-            <button
-              key={idx}
-              onClick={() => applyPreset(p)}
-              className="text-left p-2.5 rounded-lg bg-slate-950 hover:bg-slate-900 border border-slate-800 hover:border-cyber-amber transition-all group"
-            >
-              <div className="font-bold text-slate-200 group-hover:text-cyber-amber text-[11px] truncate">
-                {p.name}
-              </div>
-              <div className="text-[9px] text-slate-500">{p.offset} &bull; {(p.length / 1024).toFixed(0)} KB</div>
-            </button>
-          ))}
-          <button
-            onClick={handleFullBackup}
-            disabled={!flash?.sizeBytes || busy}
-            title={flash?.sizeBytes ? 'Dump the whole detected flash' : 'Run "Identify chip" first so the flash size is known'}
-            className="text-left p-2.5 rounded-lg bg-slate-950 hover:bg-slate-900 border border-slate-800 hover:border-cyber-amber transition-all group disabled:opacity-40"
-          >
-            <div className="font-bold text-slate-200 group-hover:text-cyber-amber text-[11px] truncate">Full Flash Backup</div>
-            <div className="text-[9px] text-slate-500">
-              {flash?.sizeBytes ? `0x0 • ${formatBytes(flash.sizeBytes)} (detected)` : 'identify chip first'}
-            </div>
-          </button>
-        </div>
-      </div>
-
-      {/* Partition table */}
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[10px] text-slate-500 uppercase tracking-wider font-bold">Partition table (0x8000)</span>
-          <button
-            onClick={handleReadTable}
-            disabled={!webSerial || busy}
-            className="px-3 py-1 rounded-lg bg-cyber-card hover:bg-slate-800 text-cyber-cyan border border-cyber-cyan/30 text-[11px] font-bold disabled:opacity-40"
-          >
-            {isReadingTable ? 'READING...' : 'READ PARTITION TABLE'}
-          </button>
-        </div>
-        {partitions && (
-          <div className="bg-[#030712] border border-slate-800 rounded-lg overflow-x-auto">
-            <table className="w-full text-[10px]">
-              <thead className="text-slate-500 text-left">
-                <tr><th className="p-1.5">Name</th><th>Type</th><th>Subtype</th><th>Offset</th><th>Size</th><th>Flags</th><th /></tr>
-              </thead>
-              <tbody>
-                {partitions.partitions.map((p) => (
-                  <tr key={`${p.name}-${p.offset}`} className="border-t border-slate-800 text-slate-300">
-                    <td className="p-1.5 font-bold">{p.name || '(unnamed)'}</td>
-                    <td>{p.typeName}</td>
-                    <td>{p.subtypeName}</td>
-                    <td>0x{p.offset.toString(16)}</td>
-                    <td>{formatBytes(p.size)}</td>
-                    <td>{[p.encrypted && 'encrypted', p.readonly && 'readonly'].filter(Boolean).join(', ') || '-'}</td>
-                    <td>
-                      <button
-                        onClick={() => dumpPartition(p)}
-                        disabled={busy}
-                        className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 disabled:opacity-40"
-                      >
-                        Dump
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="p-1.5 text-[10px] text-slate-500">
-              MD5 entry: {partitions.md5.present ? (partitions.md5.valid ? 'present, valid' : 'present, DOES NOT MATCH') : 'not present'}
-              {partitions.warnings.map((w) => <div key={w} className="text-amber-400">{w}</div>)}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Custom Range & Dump Execution */}
-      <div className="bg-[#030712] border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <div>
-            <label className="text-[10px] text-slate-500 uppercase font-bold block mb-0.5">Start Offset (Hex)</label>
-            <input
-              type="text"
-              value={targetOffset}
-              onChange={(e) => setTargetOffset(e.target.value)}
-              className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 outline-none focus:border-amber-500 font-mono text-xs w-32"
-            />
-          </div>
-
-          <div>
-            <label className="text-[10px] text-slate-500 uppercase font-bold block mb-0.5">Dump Size (Bytes)</label>
-            <input
-              type="number"
-              value={dumpLength}
-              onChange={(e) => setDumpLength(Number(e.target.value))}
-              className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 outline-none focus:border-amber-500 font-mono text-xs w-32"
-            />
-          </div>
-        </div>
-
-        <button
-          onClick={handleStartDump}
-          disabled={busy || !webSerial}
-          title={webSerial ? 'Uploads esptool’s stub and reads flash, works on any modern ESP' : 'Web Serial isn’t available in this browser'}
-          className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold hover:brightness-110 shadow-amber-glow transition-all disabled:opacity-40"
-        >
-          <Download className="w-4 h-4" />
-          <span>{isDumping ? `READING FLASH (${progress.percent}%)...` : 'DUMP FLASH TO .BIN'}</span>
-        </button>
-      </div>
-
-      {/* Progress Bar when Dumping */}
-      {(isDumping || isInspecting || isReadingTable) && (
-        <div className="space-y-1">
-          <div className="flex justify-between text-[10px] text-slate-400">
-            <span>{dumpStage || 'Working...'}</span>
-            {isDumping && <span>{progress.bytesRead} / {progress.totalBytes} Bytes ({progress.percent}%)</span>}
-          </div>
-          {isDumping && (
-            <div className="w-full h-2 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
-              <div
-                className="h-full bg-gradient-to-r from-amber-500 to-cyber-amber transition-all duration-150"
-                style={{ width: `${progress.percent}%` }}
-              ></div>
-            </div>
-          )}
+      {info && <ChipCard info={info} security={security} />}
+      {!info && !loaded && (
+        <div className="flex shrink-0 flex-col">
+          <EmptyState icon={Cpu} title="No chip read yet"
+            body="Plug an ESP board in by USB and press Read chip. If it does not answer, hold BOOT while you tap RESET. No board? Open the sample device."
+            action={<button type="button" className={BUTTON} onClick={loadSample}><FlaskConical className="h-3.5 w-3.5" />Load sample chip</button>} />
         </div>
       )}
-    </div>
+
+      <div className="flex min-h-[30rem] flex-1 flex-col">
+        <SplitPane
+          initial={0.47}
+          min={300}
+          left={(
+            <>
+              <section aria-label="Dump job" className="shrink-0 overflow-hidden rounded-lg border border-slate-700 bg-slate-950/80">
+                <SectionTitle>Dump job</SectionTitle>
+                <div className="flex flex-col gap-2 p-2.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {presetsFor(info, table).map((p) => (
+                      <button key={p.name} type="button" className={BUTTON} onClick={() => setRange(p.offset, p.length)} title={`${hex(p.offset)}, ${formatBytes(p.length)}`}>{p.name}</button>
+                    ))}
+                    <button type="button" className={BUTTON} onClick={fullBackup} disabled={!flash?.sizeBytes || hardwareDisabled}
+                      title={hardwareOff || (flash?.sizeBytes ? `0x0 to ${formatBytes(flash.sizeBytes)} (detected)` : 'Read the chip first so the flash size is known')}>
+                      Full Flash Backup
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label className="text-xs text-slate-300">Start offset (hex)
+                      <input className={`${FIELD} mt-0.5 block w-32`} value={offsetInput} onChange={(e) => setOffsetInput(e.target.value)} />
+                    </label>
+                    <label className="text-xs text-slate-300">Size (bytes)
+                      <input className={`${FIELD} mt-0.5 block w-32`} value={sizeInput} onChange={(e) => setSizeInput(e.target.value)} />
+                    </label>
+                    <button type="button" className={info ? PRIMARY : BUTTON} onClick={() => runDump(offsetNum, sizeNum)} disabled={hardwareDisabled}
+                      title={hardwareOff || 'Uploads esptool’s RAM stub, reads the flash and downloads a .bin'}>
+                      <Download className="h-3.5 w-3.5" />{busy === 'dump' ? `Reading (${progress.percent}%)` : 'Dump to .bin'}
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    {Number.isFinite(offsetNum) && sizeNum > 0 ? `Range ${hex(offsetNum)} to ${hex(offsetNum + sizeNum - 1)} (${formatBytes(sizeNum)})` : 'Range is not valid'}
+                    {hardwareOff && ` · ${hardwareOff}`}
+                  </p>
+                  {(working || progress.bytesRead > 0) && (
+                    <div data-testid="dump-progress">
+                      <div className="h-2 overflow-hidden rounded bg-slate-800" role="progressbar" aria-valuenow={progress.percent} aria-valuemin={0} aria-valuemax={100} aria-label="Dump progress">
+                        <div className="h-full bg-rose-400" style={{ width: `${progress.percent}%` }} />
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap justify-between gap-2 text-xs text-slate-200">
+                        <span>{stage || (working ? 'Working...' : 'Done')}</span>
+                        <span>{progress.bytesRead.toLocaleString()} / {progress.totalBytes.toLocaleString()} bytes
+                          {progress.rate ? ` · ${(progress.rate / 1024).toFixed(1)} KB/s` : ''}{eta ? ` · ${eta} s left` : ''}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              <section aria-label="Flash map" className="shrink-0 overflow-hidden rounded-lg border border-slate-700 bg-slate-950/80">
+                <SectionTitle aside={table && <span className={`text-xs ${table.md5.present && !table.md5.valid ? 'text-rose-300' : 'text-slate-300'}`}>
+                  MD5 entry: {table.md5.present ? (table.md5.valid ? 'valid' : 'DOES NOT MATCH') : 'not present'}</span>}>
+                  Flash map
+                </SectionTitle>
+                {regions ? (
+                  <FlashMap regions={regions} flashSize={flash?.sizeBytes} selectedOffset={loaded?.offset}
+                    action={sample ? 'View' : 'Dump'} onAction={sample ? viewSample : dumpRegion}
+                    actionDisabled={!sample && hardwareDisabled} disabledReason={!sample ? hardwareOff : ''} />
+                ) : (
+                  <p className="p-3 text-xs text-slate-300">{tableError ? `No partition table: ${tableError}` : 'The partition table at 0x8000 appears here after Read chip.'}</p>
+                )}
+                {table?.warnings.map((w) => <p key={w} className="px-2.5 py-1 text-xs text-amber-300">{w}</p>)}
+              </section>
+            </>
+          )}
+          right={(
+            <section aria-label="Inspector" className="flex min-h-[26rem] flex-1 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-950/80">
+              <div role="tablist" aria-label="Inspector views" className="flex shrink-0 border-b border-slate-700 bg-slate-900">
+                {TABS.map(([id, label]) => (
+                  <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+                    className={`border-b-2 px-4 py-1.5 text-xs font-bold ${tab === id ? 'border-rose-400 text-rose-200' : 'border-transparent text-slate-300 hover:text-slate-50'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {tab !== 'efuse' && loaded && (
+                <div className="shrink-0 border-b border-slate-800 px-2 py-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-bold text-slate-100">{loaded.label}</span>
+                    <span className="text-slate-300">{loaded.bytes.length.toLocaleString()} bytes{loaded.cut ? ' (first 64 KB of the region)' : ''}</span>
+                    <span className="ml-auto flex gap-1.5">
+                      <button type="button" className={BUTTON} onClick={runVerify} disabled={hardwareDisabled || loaded.source === 'sample'}
+                        title={hardwareOff || `Compare these bytes with the flash at ${hex(loaded.offset)} (MD5, read-only)`}>
+                        <ShieldCheck className="h-3.5 w-3.5" />Verify on chip
+                      </button>
+                      <SaveButton disabled={loaded.source === 'sample'} title={loaded.source === 'sample' ? 'Sample bytes are not saved' : 'Download these bytes'}
+                        onClick={() => downloadBin(loaded.bytes, loaded.offset)} />
+                    </span>
+                  </div>
+                  <div className="mt-0.5 break-all text-xs text-slate-300">SHA-256 <span className="text-slate-100" data-testid="dump-sha">{loaded.sha || 'computing...'}</span></div>
+                  {verify && (
+                    <div role="status" className={`mt-0.5 text-xs font-bold ${verify.match ? 'text-emerald-300' : 'text-rose-300'}`}>
+                      {verify.match ? `Verified: the flash at ${hex(verify.offset)} matches (MD5 ${verify.chipMd5}).`
+                        : `Different: chip MD5 ${verify.chipMd5}, these bytes ${verify.localMd5}.`}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+                {tab === 'efuse' && (efuseRows.length ? <EfuseTable rows={efuseRows} /> : (
+                  <p className="p-3 text-xs text-slate-300">
+                    {info ? `No eFuse map for ${info.family || info.chip}: maps cover ESP32, ESP32-S3 and ESP32-C3. The lamps use the ROM security info where the chip offers it.`
+                      : 'The decoded eFuse table appears here after Read chip.'}
+                  </p>
+                ))}
+                {tab !== 'efuse' && !loaded && <p className="p-3 text-xs text-slate-300">No bytes yet. {sample ? 'Press View on a partition in the flash map.' : 'Dump a range or press Open .bin.'}</p>}
+                {tab === 'hex' && loaded && <HexViewer bytes={loaded.bytes} base={loaded.offset} />}
+                {tab === 'decoded' && loaded && <Decoded bytes={loaded.bytes} />}
+              </div>
+            </section>
+          )}
+        />
+      </div>
+    </ProductShell>
   );
 }

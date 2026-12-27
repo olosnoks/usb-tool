@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { parseTelemetryLine, parseNumberToken } from '../src/utils/rxLines.js';
-import { samplePairs, applySamples, buildTelemetryCsv, resetChannelStats } from '../src/utils/telemetryModel.js';
+import {
+  samplePairs, applySamples, buildTelemetryCsv, resetChannelStats, levelOf, scaleOf, fractionOf, gaugeTypeOf,
+  emptyStore, ingestLines, parseLayout, serializeLayout
+} from '../src/utils/telemetryModel.js';
+import { SAMPLE_CONFIG, buildSampleLines } from '../src/data/samples/telemetrySample.js';
 
 describe('parseNumberToken', () => {
   it('handles decimal, scientific and hex', () => {
@@ -93,5 +97,71 @@ describe('telemetry ingestion from raw chunks', () => {
       ch = applySamples(ch, batch, 20);
     }
     expect(ch.temp.history).toEqual([24.5, 24.5, 25.5]);
+  });
+});
+
+const feed = (store, texts, config = {}) => ingestLines(store, texts.map((text) => ({ text })), { config, historyLen: 20 });
+
+describe('thresholds and scales', () => {
+  const cfg = { warnLow: 20, alarmLow: 10, warnHigh: 80, alarmHigh: 90 };
+
+  it('grades a value, inclusive at the limit', () => {
+    expect([5, 10, 15, 50, 80, 90].map((v) => levelOf(v, cfg))).toEqual(['alarm', 'alarm', 'warn', 'ok', 'warn', 'alarm']);
+    expect(levelOf(1e9, {})).toBe('ok');
+  });
+
+  it('has no scale without data or a configured range', () => {
+    expect(scaleOf(undefined, {})).toBeNull();
+    expect(scaleOf(undefined, { min: 0, max: 8 })).toEqual({ min: 0, max: 8 });
+  });
+
+  it('rounds an automatic scale around the values seen and honours overrides', () => {
+    expect(scaleOf({ min: 812, max: 6570 }, {})).toEqual({ min: 0, max: 8000 });
+    expect(scaleOf({ min: -12, max: 14 }, {})).toEqual({ min: -20, max: 20 });
+    expect(scaleOf({ min: 5, max: 5 }, { min: 40, max: 130 })).toEqual({ min: 40, max: 130 });
+    expect(fractionOf(200, { min: 0, max: 100 })).toBe(1);
+  });
+
+  it('picks a widget from the mapping, the layout preset, or arrival order', () => {
+    expect(gaugeTypeOf('a', 0, {}, 'cluster')).toBe('dial');
+    expect(gaugeTypeOf('a', 5, {}, 'cluster')).toBe('bar');
+    expect(gaugeTypeOf('a', 9, {}, 'cluster')).toBe('number');
+    expect(gaugeTypeOf('a', 0, { gauge: 'bar' }, 'cluster')).toBe('bar');
+    expect(gaugeTypeOf('a', 0, { gauge: 'bar' }, 'dial')).toBe('dial');
+    expect(gaugeTypeOf('a', 0, { gauge: 'off' }, 'dial')).toBe('off');
+  });
+});
+
+describe('ingestLines', () => {
+  it('logs one event per level change and numbers lines that have no time', () => {
+    const s = feed(emptyStore(), ['t=50', 't=85', 't=86', 't=95', 'hello', 't=10'], { t: { warnHigh: 80, alarmHigh: 90 } });
+    expect(s.events.map((e) => [e.n, e.level])).toEqual([[2, 'warn'], [4, 'alarm'], [6, 'ok']]);
+    expect(s.lines).toBe(6);
+    expect(s.raw[4]).toMatchObject({ text: 'hello', count: 0 });
+    expect(buildTelemetryCsv(s.log).split('\n').slice(0, 3)).toEqual(['line,t', '1,50', '2,85']);
+  });
+});
+
+describe('layout files', () => {
+  it('round-trips a layout', () => {
+    const layout = { config: { rpm: { label: 'Engine', gauge: 'dial', max: 8000 } }, layout: 'bar', historyLen: 100 };
+    expect(parseLayout(serializeLayout(layout))).toEqual({ ok: true, ...layout });
+  });
+
+  it('says what is wrong instead of throwing', () => {
+    expect(parseLayout('{oops').error).toMatch(/Not valid JSON/);
+    expect(parseLayout('{}').error).toMatch(/Not a telemetry layout/);
+    expect(parseLayout(JSON.stringify({ app: 'telemetry-layout', channels: { rpm: { max: 'fast' } } })).error)
+      .toBe('Channel "rpm", field "max": expected a number.');
+  });
+});
+
+describe('sample stream', () => {
+  it('is deterministic, parses into the configured channels and reaches an alarm', () => {
+    expect(buildSampleLines()).toEqual(buildSampleLines());
+    const s = feed(emptyStore(), buildSampleLines(), SAMPLE_CONFIG);
+    expect(Object.keys(s.channels).sort()).toEqual(Object.keys(SAMPLE_CONFIG).sort());
+    expect(s.events.some((e) => e.level === 'alarm')).toBe(true);
+    expect(s.raw.length).toBeGreaterThan(0);
   });
 });

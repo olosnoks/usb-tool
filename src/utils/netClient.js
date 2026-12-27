@@ -90,3 +90,23 @@ export function getSetCookie(resp) {
 export function getRedirectChain(resp) {
   return parseProxyJson(resp, 'x-proxy-redirects');
 }
+
+/**
+ * The target's response headers as far as they can be known. The bundled proxy
+ * (x-proxy-version) replaces CORS headers and drops CSP, and copies the real
+ * values aside; this puts them back and removes the x-proxy-* bookkeeping.
+ * `bundled` is false for a direct fetch, an older copy of the proxy or a third
+ * party one, where CSP and Access-Control-Allow-Origin may not be the target's.
+ */
+export function upstreamHeaders(resp) {
+  const bundled = !!resp.headers.get('x-proxy-version');
+  const headers = new Headers();
+  resp.headers.forEach((v, k) => { if (!k.startsWith('x-proxy-')) headers.append(k, v); });
+  if (bundled) {
+    for (const [from, to] of [['x-proxy-csp', 'content-security-policy'], ['x-proxy-acao', 'access-control-allow-origin']]) {
+      const v = resp.headers.get(from);
+      if (v) headers.set(to, v); else headers.delete(to);
+    }
+  }
+  return { headers, bundled };
+}

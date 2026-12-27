@@ -1,28 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { requestPortFor, releasePort, closeSerialPort } from '../utils/portManager';
-import { 
-  Compass, 
-  MapPin, 
-  Wifi, 
-  Navigation, 
-  Radio, 
-  Download, 
-  Trash2, 
-  Copy, 
-  Check, 
-  Sparkles, 
-  Crosshair, 
-  Lock, 
-  Activity,
-  Layers,
-  Search,
-  Usb,
-  Play,
-  Square,
-  Cpu,
-  Upload
+import {
+  Crosshair, Download, FileUp, FlaskConical, MapPin, Navigation, Play, Radio, Satellite, Square,
+  Trash2, Unplug, Upload, Usb, Wifi
 } from 'lucide-react';
-import { parseNmeaSentence, parseWardriveLine, parseWigleCsvFile } from '../utils/nmeaParser';
+import { requestPortFor, releasePort, closeSerialPort } from '../utils/portManager';
+import { parseWigleCsvFile } from '../utils/nmeaParser';
 import { exportWigleCsvDetailed, isValidFix } from '../utils/wardrivingExporter';
 import {
   connectAlfaDevice,
@@ -31,65 +13,75 @@ import {
   unpackRealtekUsbTransfer
 } from '../utils/alfaWifiDriver';
 import { parse80211Frame } from '../utils/wifiParser';
+import {
+  addTrackPoint, createGnssSplitter, createReceiver, emptyFix, ingest, lampStatus, mergeAps,
+  satellites, trackToGpx, trackToKml, FRESH_MS
+} from '../utils/wardriveGnss';
+import { replaySample, sampleReceiver, SAMPLE_EPOCHS, SAMPLE_PRIMED } from '../data/samples/wardriveSample';
+import { useOptionalSerial } from '../context/SerialContext';
+import { confirmAction, useSessionError } from '../utils/sessionLog';
+import { DemoBanner } from './common/DemoNotice';
+import { EmptyState, Panel, ProductShell, Toolbar, ToolbarButton } from './common/product';
+import { FixStrip, MapPane, NetworkTable, NmeaConsole, Radar, SignalBars, SkyPlot } from './tools/wardrive/GnssViews';
+import UbxConfigDeck from './UbxConfigDeck';
+import WardriveGeneratorWorkbench from './tools/WardriveGeneratorWorkbench';
 
 const WARDRIVE_CHANNELS_DUALBAND = [1, 6, 11, 36, 40, 44, 48, 149, 153, 157, 161];
+const TABS = [['wardrive', 'Receiver'], ['nmea', 'NMEA console'], ['ubx', 'UBX messages & config'], ['generator', 'Demo generator']];
+const SOURCES = [
+  ['pau09', 'Panda PAU09 (RT5572)', 'Panda Wireless PAU09 (RT5572 Dual-Band WebUSB)'],
+  ['alfa', 'Alfa RTL8812AU', 'Alfa AWUS036ACH (RTL8812AU WebUSB)'],
+  ['warhog-cyd', 'Warhog CYD (Freenove S3)', 'Warhog CYD (Freenove ESP32-S3, 2.8" touch)'],
+  ['piglet', 'Piglet (ESP32-C5/S3)', 'Piglet Wardriver (Seeed XIAO ESP32-C5 / S3 Dual-Band + ATGM336H)'],
+  ['serial', 'GNSS / serial UART', 'Serial UART NMEA / ESP32 Stream']
+];
+const RIG_HINT = {
+  'warhog-cyd': '115200 UART (CH340/CP2102) · 2.4 GHz + BLE · logs in /wardriving/*.wigle.csv',
+  piglet: '115200 USB-JTAG (303a:1001) · 2.4/5 GHz · WiGLE CSV 1.6 + ATGM336H NMEA'
+};
+const DEVICE_TAGS = { 'warhog-cyd': 'Warhog-CYD', piglet: 'Piglet-ESP32C5', pau09: 'Panda-PAU09-RT5572' };
+const SAMPLE_REASON = 'Sample receiver is on. Leave it to use hardware or export.';
+const FIELD = 'rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-slate-100';
 
-// Merge a fresh observation into the stored AP: keep the real first-seen time
-// and a real position if the new line carries none.
-function mergeAp(old, next) {
-  if (!old) return next;
-  const hasNewFix = isValidFix(next.lat, next.lon);
-  return {
-    ...old,
-    ...next,
-    firstSeenTimestamp: old.firstSeenTimestamp ?? next.firstSeenTimestamp,
-    lat: hasNewFix ? next.lat : old.lat,
-    lon: hasNewFix ? next.lon : old.lon,
-    altitude: hasNewFix ? next.altitude : old.altitude,
-    accuracy: hasNewFix ? next.accuracy : old.accuracy
-  };
+function download(name, text, mime) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
+/** initialSample exists for tests and deep links. */
 export default function GpsWardriverDeck({
+  initialTab = 'wardrive',
+  initialSample = false,
   latestTextStream = '',
-  isConnected,
-  onLogMessage
+  isConnected = false,
+  onLogMessage,
+  onSendRawBytes
 }) {
-  // GPS Telemetry State
-  const [gpsData, setGpsData] = useState({
-    lat: 37.774929,
-    lon: -122.419416,
-    altitude: 16.4,
-    speedKmh: 0,
-    speedMph: 0,
-    heading: 45,
-    satellites: 8,
-    fixLabel: 'GPS Fix (SPS)',
-    valid: false,
-    time: ''
-  });
+  const serial = useOptionalSerial();
+  const [tab, setTab] = useState(TABS.some(([id]) => id === initialTab) ? initialTab : 'wardrive');
+  useEffect(() => { if (TABS.some(([id]) => id === initialTab)) setTab(initialTab); }, [initialTab]);
 
-  // Latest GPS state for use inside long-lived callbacks. Only a live fix
-  // (valid === true) may be stamped onto an AP; the initial placeholder
-  // position is never exported.
-  const gpsRef = useRef(null);
-  gpsRef.current = gpsData;
-  const stampFix = (ap) => {
-    const g = gpsRef.current;
-    const out = { firstSeenTimestamp: Date.now(), ...ap };
-    if (!isValidFix(out.lat, out.lon) && g?.valid && isValidFix(g.lat, g.lon)) {
-      out.lat = g.lat;
-      out.lon = g.lon;
-      out.altitude = g.altitude ?? null;
-      out.accuracy = g.accuracy ?? null;
-    }
-    return out;
-  };
-  const [trackHistory, setTrackHistory] = useState([]); // Array of { lat, lon }
-  const [capturedAps, setCapturedAps] = useState([]); // Array of { bssid, ssid, rssi, channel, auth, seenTime }
+  const [live, setLive] = useState(createReceiver);
+  const [demo, setDemo] = useState(() => (initialSample ? sampleReceiver() : null));
+  const [playing, setPlaying] = useState(true);
+  const epochRef = useRef(SAMPLE_PRIMED);
+  const sample = demo !== null;
+  const rx = sample ? demo : live;
+
+  const [gate, setGate] = useState({ maxHdop: 0, minSats: 0 });
+  const gateRef = useRef(gate);
+  gateRef.current = gate;
+
   const [apSearch, setApSearch] = useState('');
   const [copiedCoords, setCopiedCoords] = useState(false);
+  const [mapMode, setMapMode] = useState('map'); // 'map' | 'radar'
+  const [tiles, setTiles] = useState(false);
   const [radarZoom, setRadarZoom] = useState(1);
+  const [now, setNow] = useState(() => Date.now());
 
   // Wardriver Wi-Fi Hardware Source Toggle ('pau09' | 'alfa' | 'warhog-cyd' | 'piglet' | 'serial')
   const [wardriveSource, setWardriveSource] = useState(() => {
@@ -105,97 +97,87 @@ export default function GpsWardriverDeck({
   const [isSerialRigConnected, setIsSerialRigConnected] = useState(false);
   const [isBrowserGps, setIsBrowserGps] = useState(false);
   const [scanChannel, setScanChannel] = useState(6);
+  const [lost, setLost] = useState(false);
   const [statusNotice, setStatusNotice] = useState(null);
+  const [error, setError] = useSessionError('GPS');
 
-  const canvasRef = useRef(null);
   const fileInputRef = useRef(null);
+  const nmeaInputRef = useRef(null);
   const lastProcessedTextRef = useRef('');
-  const isScanningRef = useRef(false);
   const usbDeviceRef = useRef(null);
+  const scanChannelRef = useRef(6);
   const serialPortRef = useRef(null);
   const serialReadLoopRef = useRef(null);
   // Port ownership: another tool asking for this device makes us disconnect cleanly.
   const disconnectRigRef = useRef(null);
   const gpsPortOwnerRef = useRef({ name: 'GPS & Wardrive Suite', release: () => (disconnectRigRef.current ? disconnectRigRef.current() : undefined) });
   const serialReaderRef = useRef(null);
+  const headerSplitterRef = useRef(null);
+  if (!headerSplitterRef.current) headerSplitterRef.current = createGnssSplitter();
 
-  const processIncomingTextLines = useCallback((rawText) => {
-    if (!rawText) return;
-    const lines = rawText.split(/\r?\n/);
-    for (const line of lines) {
-      if (!line.trim()) continue;
-
-      // Check NMEA ($GPGGA, $GNGGA, $GPRMC, $GNRMC)
-      if (line.includes('$GP') || line.includes('$GN')) {
-        const parsedGps = parseNmeaSentence(line);
-        if (parsedGps) {
-          setGpsData(prev => {
-            const next = { ...prev, ...parsedGps, accuracy: null };
-            if (parsedGps.lat && parsedGps.lon) {
-              setTrackHistory(track => {
-                const last = track[track.length - 1];
-                if (!last || Math.abs(last.lat - parsedGps.lat) > 0.00005 || Math.abs(last.lon - parsedGps.lon) > 0.00005) {
-                  return [...track.slice(-200), { lat: parsedGps.lat, lon: parsedGps.lon }];
-                }
-                return track;
-              });
-            }
-            return next;
-          });
-        }
-      }
-
-      // Check WiFi / BLE Wardriving lines (Warhog CYD, Piglet, WiGLE CSV v1.6/v1.4, Marauder)
-      const parsedAp = parseWardriveLine(line);
-      if (parsedAp) {
-        const stamped = stampFix(parsedAp);
-        setCapturedAps(prev => {
-          const map = new Map(prev.map(ap => [ap.bssid, ap]));
-          map.set(stamped.bssid, mergeAp(map.get(stamped.bssid), stamped));
-          return Array.from(map.values()).slice(-200);
-        });
-        // If Warhog CYD or Piglet line includes embedded GPS coordinates, update GPS & radar trail
-        if (parsedAp.lat && parsedAp.lon) {
-          setGpsData(prev => ({
-            ...prev,
-            lat: parsedAp.lat,
-            lon: parsedAp.lon,
-            altitude: parsedAp.altitude ?? prev.altitude,
-            fixLabel: parsedAp.sourceDevice === 'warhog-cyd'
-              ? 'Warhog CYD GPS Lock'
-              : parsedAp.sourceDevice === 'piglet'
-              ? 'Piglet ATGM336H Lock'
-              : 'Wardriver GPS Lock',
-            valid: true,
-            time: new Date().toISOString().slice(11, 19) + ' UTC'
-          }));
-          setTrackHistory(track => {
-            const last = track[track.length - 1];
-            if (!last || Math.abs(last.lat - parsedAp.lat) > 0.00005 || Math.abs(last.lon - parsedAp.lon) > 0.00005) {
-              return [...track.slice(-200), { lat: parsedAp.lat, lon: parsedAp.lon }];
-            }
-            return track;
-          });
-        }
-      }
-    }
+  const feed = useCallback((items, ctx = {}) => {
+    if (!items.length) return;
+    setLost(false);
+    setNow(Date.now());
+    setLive((prev) => ingest(prev, items, { now: Date.now(), gate: gateRef.current, ...ctx }));
   }, []);
+
+  // The header's serial port: every raw chunk, so no sentence is lost at a chunk edge.
+  const subscribeRx = serial?.subscribeRx;
+  const activeBoardRef = useRef(serial?.activeBoardId);
+  activeBoardRef.current = serial?.activeBoardId;
+  useEffect(() => {
+    if (!subscribeRx) return undefined;
+    return subscribeRx((bytes, board) => {
+      if (board && activeBoardRef.current && board !== activeBoardRef.current) return;
+      feed(headerSplitterRef.current.push(bytes));
+    });
+  }, [subscribeRx, feed]);
+
+  // Without the serial context (embedding, tests) fall back to the text stream prop.
+  useEffect(() => {
+    if (subscribeRx || !latestTextStream) return;
+    if (latestTextStream === lastProcessedTextRef.current) return;
+    lastProcessedTextRef.current = latestTextStream;
+    feed(headerSplitterRef.current.push(`${latestTextStream}\n`));
+  }, [subscribeRx, latestTextStream, feed]);
+
+  // Keeps the lamp honest when the data stops.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Sample receiver: replay the remaining canned seconds, one per second.
+  useEffect(() => {
+    if (!sample || !playing) return undefined;
+    const timer = setInterval(() => {
+      if (epochRef.current >= SAMPLE_EPOCHS) return;
+      const i = epochRef.current;
+      epochRef.current += 1;
+      setDemo((prev) => (prev ? replaySample(prev, i) : prev));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [sample, playing]);
+
+  const toggleSample = () => {
+    setStatusNotice(null);
+    setError('');
+    if (sample) {
+      setDemo(null);
+      return;
+    }
+    epochRef.current = SAMPLE_PRIMED;
+    setPlaying(true);
+    setDemo(sampleReceiver());
+  };
 
   const handleSelectWardriveSource = useCallback((source) => {
     setWardriveSource(source);
     try {
       localStorage.setItem('wardriver_hardware_source', source);
     } catch {}
-    const label =
-      source === 'pau09'
-        ? 'Panda Wireless PAU09 (RT5572 Dual-Band WebUSB)'
-        : source === 'alfa'
-        ? 'Alfa AWUS036ACH (RTL8812AU WebUSB)'
-        : source === 'warhog-cyd'
-        ? 'Warhog CYD (ESP32-2432S028R)'
-        : source === 'piglet'
-        ? 'Piglet Wardriver (Seeed XIAO ESP32-C5 / S3 Dual-Band + ATGM336H)'
-        : 'Serial UART NMEA / ESP32 Stream';
+    const label = SOURCES.find(([id]) => id === source)?.[2] || source;
     setStatusNotice(`Active Wardriver Source: ${label}`);
     onLogMessage?.(`[Wardriver] Switched adapter mode to ${label}`);
   }, [onLogMessage]);
@@ -215,7 +197,7 @@ export default function GpsWardriverDeck({
               { usbVendorId: 0x10c4, usbProductId: 0xea60 }
             ]
           : [
-              { usbVendorId: 0x1a86, usbProductId: 0x7523 }, // ESP32-2432S028R CYD CH340C
+              { usbVendorId: 0x1a86, usbProductId: 0x7523 }, // CH340 USB-serial bridge
               { usbVendorId: 0x1a86, usbProductId: 0x55d4 }, // CH9102F
               { usbVendorId: 0x10c4, usbProductId: 0xea60 }, // CP2102
               { usbVendorId: 0x303a }
@@ -225,12 +207,13 @@ export default function GpsWardriverDeck({
       catch (e) { releasePort(port, gpsPortOwnerRef.current); throw e; }
       serialPortRef.current = port;
       setIsSerialRigConnected(true);
+      setLost(false);
+      setError('');
       const rigName = wardriveSource === 'warhog-cyd' ? 'Warhog CYD (SGT WARHOG)' : 'Piglet (ESP32-C5)';
       setStatusNotice(`Connected ${rigName} over WebSerial @ 115200 baud`);
       onLogMessage?.(`[Wardriver] Connected ${rigName} @ 115200 baud`);
 
-      const decoder = new TextDecoder();
-      let lineBuffer = '';
+      const splitter = createGnssSplitter();
       const reader = port.readable.getReader();
       serialReaderRef.current = reader;
       serialReadLoopRef.current = (async () => {
@@ -238,20 +221,23 @@ export default function GpsWardriverDeck({
           while (true) {
             const { value, done } = await reader.read();
             if (done) break;
-            if (value) {
-              lineBuffer += decoder.decode(value, { stream: true });
-              const newlineIdx = lineBuffer.lastIndexOf('\n');
-              if (newlineIdx !== -1) {
-                const completeChunk = lineBuffer.slice(0, newlineIdx + 1);
-                lineBuffer = lineBuffer.slice(newlineIdx + 1);
-                processIncomingTextLines(completeChunk);
-              }
-            }
+            if (value) feed(splitter.push(value));
           }
         } catch {
-          // Port closed or disconnected
+          // Port closed or unplugged: handled below
         } finally {
           try { reader.releaseLock(); } catch { /* already released */ }
+          // Still marked as ours means nobody asked to disconnect: the link dropped.
+          if (serialPortRef.current === port) {
+            serialPortRef.current = null;
+            serialReaderRef.current = null;
+            serialReadLoopRef.current = null;
+            try { await port.close(); } catch { /* gone */ }
+            releasePort(port, gpsPortOwnerRef.current);
+            setIsSerialRigConnected(false);
+            setLost(true);
+            setError(`Connection to the ${rigName} was lost.`);
+          }
         }
       })();
     } catch (err) {
@@ -271,7 +257,7 @@ export default function GpsWardriverDeck({
       releasePort(port, gpsPortOwnerRef.current);
     }
     setIsSerialRigConnected(false);
-    setStatusNotice('Disconnected Serial Wardriver rig');
+    if (port) setStatusNotice('Disconnected Serial Wardriver rig');
   };
 
   disconnectRigRef.current = handleDisconnectSerialRig;
@@ -282,30 +268,42 @@ export default function GpsWardriverDeck({
     try {
       const text = await file.text();
       const { metadata, aps, track } = parseWigleCsvFile(text);
-      if (aps.length > 0) {
-        setCapturedAps(prev => {
-          const map = new Map(prev.map(ap => [ap.bssid, ap]));
-          for (const ap of aps) map.set(ap.bssid, mergeAp(map.get(ap.bssid), ap));
-          return Array.from(map.values()).slice(-500);
-        });
+      if (!aps.length) {
+        setError(`${file.name}: no WiGLE rows found. Expected a MAC,SSID,AuthMode,FirstSeen,... file.`);
+        return;
       }
-      if (track.length > 0) {
-        const lastPt = track[track.length - 1];
-        setTrackHistory(prev => [...prev, ...track].slice(-300));
-        setGpsData(prev => ({
-          ...prev,
-          lat: lastPt.lat,
-          lon: lastPt.lon,
-          fixLabel: `${metadata.device || 'SD Card'} Log (${aps.length} APs)`,
-          valid: true
-        }));
-      }
+      setError('');
+      setLive((prev) => ({
+        ...prev,
+        aps: mergeAps(prev.aps, aps),
+        track: track.reduce((t, p) => addTrackPoint(t, { ...p, altitude: null, time: null }), prev.track)
+      }));
       setStatusNotice(
         `Imported ${aps.length} networks & ${track.length} GPS track points from ${file.name} (${metadata.format})`
       );
       onLogMessage?.(`[Wardriver] Imported ${aps.length} APs from ${file.name}`);
     } catch (err) {
-      setStatusNotice(`Failed to import CSV: ${err?.message || 'Invalid file'}`);
+      setError(`Failed to import CSV: ${err?.message || 'Invalid file'}`);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleOpenNmeaLog = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 8 * 1024 * 1024) throw new Error('file is larger than 8 MB');
+      const splitter = createGnssSplitter();
+      const items = [...splitter.push(new Uint8Array(await file.arrayBuffer())), ...splitter.push('\n')];
+      const loaded = ingest(createReceiver(), items, { fromFile: true, gate: gateRef.current });
+      if (!loaded.counts.sentences && !loaded.counts.frames) throw new Error('no NMEA sentences or UBX frames found');
+      setError('');
+      setLost(false);
+      setLive((prev) => ({ ...loaded, aps: mergeAps(prev.aps, loaded.aps) }));
+      setStatusNotice(`${file.name}: ${loaded.counts.sentences} sentences (${loaded.counts.bad} bad checksum), ${loaded.track.length} track points`);
+    } catch (err) {
+      setError(`Could not open ${file.name}: ${err.message}`);
     } finally {
       e.target.value = '';
     }
@@ -321,16 +319,17 @@ export default function GpsWardriverDeck({
       usbDeviceRef.current = conn.device;
       setUsbAdapter(conn);
       setIsUsbConnected(true);
+      setLost(false);
+      setError('');
       await startMonitorMode(conn.device, scanChannel, { channelWidth: 20 });
       setStatusNotice(`Connected ${conn.modelName} (${conn.chipset}) in 802.11 Monitor Mode`);
       onLogMessage?.(`[Wardriver] WebUSB connected: ${conn.modelName} (${conn.vidPid})`);
     } catch (err) {
-      setStatusNotice(`WebUSB connection failed: ${err?.message || 'Device not selected'}`);
+      setError(`WebUSB connection failed: ${err?.message || 'Device not selected'}`);
     }
   };
 
   const handleDisconnectUsbAdapter = async () => {
-    isScanningRef.current = false;
     setIsUsbScanning(false);
     try {
       if (usbDeviceRef.current?.opened) {
@@ -347,13 +346,13 @@ export default function GpsWardriverDeck({
   useEffect(() => {
     if (!isUsbScanning || !isUsbConnected || !usbDeviceRef.current) return;
     let active = true;
-    isScanningRef.current = true;
     let hopIdx = 0;
 
     const hopTimer = setInterval(async () => {
       if (!active || !usbDeviceRef.current) return;
       hopIdx = (hopIdx + 1) % WARDRIVE_CHANNELS_DUALBAND.length;
       const nextCh = WARDRIVE_CHANNELS_DUALBAND[hopIdx];
+      scanChannelRef.current = nextCh;
       setScanChannel(nextCh);
       try {
         await retuneChannel(usbDeviceRef.current, nextCh, { channelWidth: 20 });
@@ -362,7 +361,7 @@ export default function GpsWardriverDeck({
 
     const readLoop = async () => {
       const endpointNumber = usbAdapter?.bulkInEndpoint || 1;
-      while (active && isScanningRef.current && usbDeviceRef.current?.opened) {
+      while (active && usbDeviceRef.current?.opened) {
         try {
           const result = await usbDeviceRef.current.transferIn(endpointNumber, 4096);
           if (result?.status === 'ok' && result?.data?.byteLength > 0) {
@@ -384,16 +383,11 @@ export default function GpsWardriverDeck({
                     bssid,
                     ssid: parsed.ssid || '<Hidden SSID>',
                     rssi: f.rssi ?? parsed.signalDbm ?? null,
-                    channel: f.channel || parsed.channel || scanChannel,
+                    channel: f.channel || parsed.channel || scanChannelRef.current,
                     auth: parsed.security || null,
                     seenTime: new Date().toLocaleTimeString()
                   };
-                  const stampedEntry = stampFix(apEntry);
-                  setCapturedAps(prev => {
-                    const map = new Map(prev.map(ap => [ap.bssid, ap]));
-                    map.set(stampedEntry.bssid, mergeAp(map.get(stampedEntry.bssid), stampedEntry));
-                    return Array.from(map.values()).slice(-200);
-                  });
+                  feed([{ kind: 'ap', ap: apEntry }]);
                 }
               }
             }
@@ -407,610 +401,290 @@ export default function GpsWardriverDeck({
     readLoop();
     return () => {
       active = false;
-      isScanningRef.current = false;
       clearInterval(hopTimer);
     };
-  }, [isUsbScanning, isUsbConnected, usbAdapter, scanChannel]);
+  // The channel is read through a ref: restarting on every hop would restart the hop order.
+  }, [isUsbScanning, isUsbConnected, usbAdapter, feed]);
+
+  // Unplugging the Wi-Fi adapter drops the link.
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.usb?.addEventListener) return undefined;
+    const gone = (e) => {
+      if (!usbDeviceRef.current || e.device !== usbDeviceRef.current) return;
+      usbDeviceRef.current = null;
+      setUsbAdapter(null);
+      setIsUsbConnected(false);
+      setIsUsbScanning(false);
+      setLost(true);
+      setError('The Wi-Fi adapter was unplugged.');
+    };
+    navigator.usb.addEventListener('disconnect', gone);
+    return () => navigator.usb.removeEventListener('disconnect', gone);
+  }, [setError]);
+
+  // Leaving the tool releases the hardware.
+  useEffect(() => () => {
+    disconnectRigRef.current?.();
+    if (usbDeviceRef.current?.opened) usbDeviceRef.current.close().catch(() => {});
+  }, []);
 
   // Browser Geolocation API GPS Lock
   useEffect(() => {
-    if (!isBrowserGps || typeof navigator === 'undefined' || !navigator.geolocation) return;
+    if (!isBrowserGps || typeof navigator === 'undefined' || !navigator.geolocation) return undefined;
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         const { latitude, longitude, altitude, speed, heading, accuracy } = pos.coords;
-        const speedKmh = speed != null ? Number((speed * 3.6).toFixed(1)) : 0;
-        const speedMph = speed != null ? Number((speed * 2.23694).toFixed(1)) : 0;
-        setGpsData(prev => ({
-          ...prev,
-          lat: latitude,
-          lon: longitude,
-          altitude: altitude != null ? Number(altitude.toFixed(1)) : prev.altitude,
-          accuracy: Number.isFinite(accuracy) ? accuracy : null,
-          speedKmh,
-          speedMph,
-          heading: heading != null && !Number.isNaN(heading) ? Math.round(heading) : prev.heading,
-          fixLabel: 'Browser Geolocation Lock',
-          valid: true,
-          time: new Date().toISOString().slice(11, 19) + ' UTC'
-        }));
-        setTrackHistory(track => [...track.slice(-200), { lat: latitude, lon: longitude }]);
+        const at = Date.now();
+        setNow(at);
+        setLost(false);
+        setLive((prev) => {
+          const fix = {
+            ...emptyFix(),
+            valid: isValidFix(latitude, longitude),
+            quality: 'Browser Geolocation',
+            lat: latitude,
+            lon: longitude,
+            altitude: altitude != null ? Number(altitude.toFixed(1)) : null,
+            accuracy: Number.isFinite(accuracy) ? accuracy : null,
+            speedKmh: speed != null ? Number((speed * 3.6).toFixed(1)) : null,
+            heading: heading != null && !Number.isNaN(heading) ? Math.round(heading) : null,
+            time: `${new Date(at).toISOString().slice(11, 19)} UTC`,
+            epochMs: at,
+            at
+          };
+          return { ...prev, fix, lastAt: at, track: fix.valid ? addTrackPoint(prev.track, { lat: latitude, lon: longitude, altitude: fix.altitude, time: at }) : prev.track };
+        });
       },
       () => {
-        setStatusNotice('Browser GPS permission denied or unavailable.');
+        setIsBrowserGps(false);
+        setError('Browser GPS permission denied or unavailable.');
       },
       { enableHighAccuracy: true, maximumAge: 2000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [isBrowserGps]);
+  }, [isBrowserGps, setError]);
 
+  const sats = useMemo(() => satellites(rx), [rx]);
+  const linked = isConnected || isSerialRigConnected || isUsbConnected || isBrowserGps;
+  const status = lampStatus({ sample, lost, linked, rx, now });
+  const stale = !sample && !rx.fix.fromFile && now - rx.lastAt > FRESH_MS;
+  const position = rx.fix.valid && isValidFix(rx.fix.lat, rx.fix.lon) ? rx.fix : null;
+  const hasData = rx.counts.sentences > 0 || rx.counts.frames > 0 || rx.aps.length > 0 || rx.track.length > 0 || rx.fix.quality !== '';
+  const unfixed = rx.aps.filter((ap) => !isValidFix(ap.lat, ap.lon)).length;
 
-  // Process incoming text stream for NMEA or WiFi lines
-  useEffect(() => {
-    if (!latestTextStream) return;
-    if (latestTextStream === lastProcessedTextRef.current) return;
-    lastProcessedTextRef.current = latestTextStream;
-    processIncomingTextLines(latestTextStream);
-  }, [latestTextStream, processIncomingTextLines]);
-
-  // Radar / Track Canvas Renderer
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-    ctx.scale(dpr, dpr);
-
-    const width = rect.width;
-    const height = rect.height;
-    const centerX = width / 2;
-    const centerY = height / 2;
-
-    // Dark cyber radar background
-    ctx.fillStyle = '#030712';
-    ctx.fillRect(0, 0, width, height);
-
-    // Radar Concentric Circles
-    ctx.strokeStyle = '#0e1d33';
-    ctx.lineWidth = 1;
-    const maxR = Math.min(width, height) * 0.45;
-    [0.25, 0.5, 0.75, 1.0].forEach(factor => {
-      ctx.beginPath();
-      ctx.arc(centerX, centerY, maxR * factor, 0, Math.PI * 2);
-      ctx.stroke();
-    });
-
-    // Crosshairs
-    ctx.beginPath();
-    ctx.moveTo(centerX, 0);
-    ctx.lineTo(centerX, height);
-    ctx.moveTo(0, centerY);
-    ctx.lineTo(width, centerY);
-    ctx.stroke();
-
-    // Cardinal Directions
-    ctx.fillStyle = '#475569';
-    ctx.font = '10px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('N', centerX, 16);
-    ctx.fillText('S', centerX, height - 8);
-    ctx.fillText('W', 14, centerY + 3);
-    ctx.fillText('E', width - 14, centerY + 3);
-
-    // Draw GPS Track Trail
-    if (trackHistory.length > 1) {
-      ctx.strokeStyle = '#0284c7';
-      ctx.lineWidth = 2;
-      ctx.shadowColor = '#0284c7';
-      ctx.shadowBlur = 6;
-      ctx.beginPath();
-
-      const baseLat = gpsData.lat || 37.7749;
-      const baseLon = gpsData.lon || -122.4194;
-      const scale = 25000 * radarZoom;
-
-      trackHistory.forEach((pt, i) => {
-        const dx = (pt.lon - baseLon) * scale;
-        const dy = -(pt.lat - baseLat) * scale;
-        const px = centerX + dx;
-        const py = centerY + dy;
-
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.stroke();
-      ctx.shadowBlur = 0;
+  const wardriveStats = useMemo(() => {
+    let wifi24 = 0;
+    let wifi5 = 0;
+    let ble = 0;
+    for (const ap of rx.aps) {
+      if (ap.deviceType === 'BLE') ble += 1;
+      else if (Number(ap.channel) > 14) wifi5 += 1;
+      else wifi24 += 1;
     }
+    return { wifi24, wifi5, ble };
+  }, [rx.aps]);
 
-    // Draw Current Position Target
-    ctx.fillStyle = '#34d399';
-    ctx.shadowColor = '#34d399';
-    ctx.shadowBlur = 12;
-    ctx.beginPath();
-    ctx.arc(centerX, centerY, 5, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Radar ping ring animation
-    ctx.strokeStyle = '#34d399';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    const pingR = 12 + ((Date.now() / 30) % 20);
-    ctx.arc(centerX, centerY, pingR, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.shadowBlur = 0;
-
-    // Heading Arrow
-    if (gpsData.heading !== undefined) {
-      const rad = (gpsData.heading - 90) * (Math.PI / 180);
-      const arrowX = centerX + Math.cos(rad) * 24;
-      const arrowY = centerY + Math.sin(rad) * 24;
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(centerX, centerY);
-      ctx.lineTo(arrowX, arrowY);
-      ctx.stroke();
-    }
-
-  }, [gpsData, trackHistory, radarZoom]);
+  const filteredAps = useMemo(() => {
+    const q = apSearch.trim().toLowerCase();
+    if (!q) return rx.aps;
+    return rx.aps.filter((ap) => String(ap.ssid).toLowerCase().includes(q) || ap.bssid.toLowerCase().includes(q));
+  }, [rx.aps, apSearch]);
 
   const copyCoordinates = () => {
-    if (!gpsData.lat || !gpsData.lon) return;
-    const str = `${gpsData.lat.toFixed(6)}, ${gpsData.lon.toFixed(6)}`;
-    navigator.clipboard.writeText(str);
+    if (!position) return;
+    navigator.clipboard?.writeText(`${position.lat.toFixed(6)}, ${position.lon.toFixed(6)}`);
     setCopiedCoords(true);
     setTimeout(() => setCopiedCoords(false), 2000);
   };
 
   const handleExportWigleCsv = () => {
-    if (capturedAps.length === 0) return;
-    const deviceTag =
-      wardriveSource === 'warhog-cyd'
-        ? 'Warhog-CYD'
-        : wardriveSource === 'piglet'
-        ? 'Piglet-ESP32C5'
-        : wardriveSource === 'pau09'
-        ? 'Panda-PAU09-RT5572'
-        : 'Skons-Wardriver';
+    if (sample || rx.aps.length === 0) return;
+    const deviceTag = DEVICE_TAGS[wardriveSource] || 'Skons-Wardriver';
     // Shared writer: UTC first-seen, real accuracy only, no 0,0 positions,
     // APs without a GPS fix are skipped and reported.
-    const { csv, written, skippedNoFix } = exportWigleCsvDetailed(capturedAps, { device: deviceTag });
+    const { csv, written, skippedNoFix } = exportWigleCsvDetailed(rx.aps, { device: deviceTag });
     if (written === 0) {
       setStatusNotice(`Nothing exported: ${skippedNoFix} skipped, no GPS fix. Connect GPS and capture again.`);
       return;
     }
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${deviceTag.toLowerCase()}-${Date.now()}.wigle.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+    download(`${deviceTag.toLowerCase()}-${Date.now()}.wigle.csv`, csv, 'text/csv');
     setStatusNotice(
       `Exported ${written} network${written === 1 ? '' : 's'}` +
       (skippedNoFix > 0 ? `, ${skippedNoFix} skipped, no GPS fix` : '')
     );
   };
 
-  const wardriveStats = useMemo(() => {
-    let wifi24 = 0;
-    let wifi5 = 0;
-    let ble = 0;
-    for (const ap of capturedAps) {
-      if (ap.deviceType === 'BLE') ble += 1;
-      else if (Number(ap.channel) > 14) wifi5 += 1;
-      else wifi24 += 1;
-    }
-    return { wifi24, wifi5, ble };
-  }, [capturedAps]);
+  const exportTrack = (kind) => {
+    if (sample || !rx.track.length) return;
+    const gpx = kind === 'gpx';
+    download(`track-${Date.now()}.${kind}`, gpx ? trackToGpx(rx.track) : trackToKml(rx.track), gpx ? 'application/gpx+xml' : 'application/vnd.google-earth.kml+xml');
+    setStatusNotice(`Saved ${rx.track.length} track points as ${kind.toUpperCase()}`);
+  };
 
-  const filteredAps = useMemo(() => {
-    if (!apSearch.trim()) return capturedAps;
-    return capturedAps.filter(ap => 
-      ap.ssid.toLowerCase().includes(apSearch.toLowerCase()) || 
-      ap.bssid.toLowerCase().includes(apSearch.toLowerCase())
-    );
-  }, [capturedAps, apSearch]);
+  const saveNmea = () => download(`nmea-${Date.now()}.nmea`, `${rx.nmea.map((l) => l.text).join('\r\n')}\r\n`, 'text/plain');
+
+  const clearLog = () => {
+    if (!confirmAction(`Clear ${rx.aps.length} networks, the track and the console? Export first to keep them.`, 'GPS')) return;
+    setLive(createReceiver());
+    setStatusNotice('Log cleared');
+  };
+
+  // Exactly one primary action for the current state.
+  const isWifiSource = wardriveSource === 'pau09' || wardriveSource === 'alfa';
+  const isRigSource = wardriveSource === 'warhog-cyd' || wardriveSource === 'piglet';
+  let primary = null;
+  if (sample) primary = <ToolbarButton variant="primary" icon={FlaskConical} label="Exit sample" onClick={toggleSample} />;
+  else if (isWifiSource && !isUsbConnected) primary = <ToolbarButton variant="primary" icon={Wifi} label={wardriveSource === 'pau09' ? 'Connect PAU09 (WebUSB)' : 'Connect Alfa (WebUSB)'} onClick={handleConnectUsbAdapter} />;
+  else if (isWifiSource) primary = <ToolbarButton variant="primary" icon={isUsbScanning ? Square : Play} label={isUsbScanning ? `Hopping CH ${scanChannel}` : 'Start Monitor Hop'} onClick={() => setIsUsbScanning((v) => !v)} />;
+  else if (isRigSource && !isSerialRigConnected) primary = <ToolbarButton variant="primary" icon={Usb} label={wardriveSource === 'warhog-cyd' ? 'Connect Warhog CYD (Serial)' : 'Connect Piglet (Serial)'} onClick={handleConnectSerialRig} />;
+  else if (rx.aps.length) primary = <ToolbarButton variant="primary" icon={Download} label="Export WiGLE CSV" onClick={handleExportWigleCsv} />;
+  else if (!linked) primary = <ToolbarButton variant="primary" icon={FlaskConical} label="Sample receiver" onClick={toggleSample} />;
+  const primaryIsExport = !sample && rx.aps.length > 0 && !(isWifiSource) && !(isRigSource && !isSerialRigConnected);
+  const primaryIsSample = !sample && !isWifiSource && !isRigSource && !rx.aps.length && !linked;
+  const ownLink = isUsbConnected || isSerialRigConnected || isBrowserGps;
+
+  const actions = (
+    <>
+      {primary}
+      {isUsbConnected && !sample && <ToolbarButton variant="danger" icon={Unplug} label="Disconnect" onClick={handleDisconnectUsbAdapter} />}
+      {isSerialRigConnected && !sample && <ToolbarButton variant="danger" icon={Unplug} label={`Disconnect ${wardriveSource === 'piglet' ? 'Piglet' : 'Warhog CYD'}`} onClick={handleDisconnectSerialRig} />}
+    </>
+  );
+
+  const toolbar = (
+    <Toolbar>
+      <div role="group" aria-label="Wardriver Wi-Fi Adapter Source Toggle" className="flex items-center gap-1.5">
+        <span className="text-xs font-bold uppercase text-slate-300">Source</span>
+        <select value={wardriveSource} onChange={(e) => handleSelectWardriveSource(e.target.value)} disabled={ownLink} className={FIELD}>
+          {SOURCES.map(([id, short]) => <option key={id} value={id}>{short}</option>)}
+        </select>
+      </div>
+      <ToolbarButton icon={Crosshair} label={isBrowserGps ? 'Browser GPS on' : 'Browser GPS'} active={isBrowserGps} disabled={sample}
+        title={sample ? SAMPLE_REASON : 'Take the position from the browser (this computer or phone)'} onClick={() => setIsBrowserGps((v) => !v)} />
+      <input ref={fileInputRef} type="file" accept=".csv,.wigle.csv,.txt" onChange={handleImportWigleCsv} className="hidden" data-testid="gnss-csv-file" />
+      <input ref={nmeaInputRef} type="file" accept=".nmea,.ubx,.log,.txt" onChange={handleOpenNmeaLog} className="hidden" data-testid="gnss-nmea-file" />
+      <ToolbarButton icon={Upload} label="Import SD .wigle.csv" disabled={sample} title={sample ? SAMPLE_REASON : 'Networks and track from a Warhog, Piglet or WiGLE CSV'} onClick={() => fileInputRef.current?.click()} />
+      <ToolbarButton icon={FileUp} label="Open log" disabled={sample || linked} title={sample ? SAMPLE_REASON : linked ? 'Disconnect the live source first' : 'Replay a saved .nmea or .ubx file'} onClick={() => nmeaInputRef.current?.click()} />
+      {!primaryIsExport && <ToolbarButton icon={Download} label="Export WiGLE CSV" disabled={sample || !rx.aps.length} title={sample ? SAMPLE_REASON : 'WigleWifi-1.6'} onClick={handleExportWigleCsv} />}
+      <ToolbarButton icon={Navigation} label="GPX" disabled={sample || !rx.track.length} title={sample ? SAMPLE_REASON : 'Save the track as GPX'} onClick={() => exportTrack('gpx')} />
+      <ToolbarButton icon={MapPin} label="KML" disabled={sample || !rx.track.length} title={sample ? SAMPLE_REASON : 'Save the track as KML'} onClick={() => exportTrack('kml')} />
+      <ToolbarButton icon={Trash2} label="Clear" disabled={sample || !hasData} title={sample ? SAMPLE_REASON : 'Clear the log'} onClick={clearLog} />
+      {!sample && !primaryIsSample && <ToolbarButton icon={FlaskConical} label="Sample receiver" disabled={ownLink || isConnected} title={ownLink || isConnected ? 'Disconnect first' : 'Explore with made-up data'} onClick={toggleSample} />}
+      {sample && <ToolbarButton icon={playing ? Square : Play} label={playing ? 'Pause replay' : 'Resume replay'} onClick={() => setPlaying((v) => !v)} />}
+    </Toolbar>
+  );
+
+  const mapButtons = (
+    <>
+      <ToolbarButton label="Map" active={mapMode === 'map'} onClick={() => setMapMode('map')} />
+      <ToolbarButton label="Radar" active={mapMode === 'radar'} onClick={() => setMapMode('radar')} />
+      {mapMode === 'map'
+        ? <ToolbarButton label="Online tiles" active={tiles} title="Loads OpenStreetMap tiles: the tile server learns the area you are viewing" onClick={() => setTiles((v) => !v)} />
+        : (
+          <>
+            <ToolbarButton label="-" title="Zoom radar out" onClick={() => setRadarZoom((z) => Math.max(0.2, z - 0.2))} />
+            <span className="text-xs text-slate-300">{radarZoom.toFixed(1)}x</span>
+            <ToolbarButton label="+" title="Zoom radar in" onClick={() => setRadarZoom((z) => Math.min(3, z + 0.2))} />
+          </>
+        )}
+    </>
+  );
 
   return (
-    <div className="bg-cyber-darkest border border-cyber-border rounded-xl shadow-xl p-4 flex flex-col gap-3 font-mono text-xs">
-      {/* Title */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-cyber-border">
-        <div className="flex items-center gap-2">
-          <Compass className="w-4 h-4 text-cyber-emerald" />
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-            {wardriveSource === 'pau09'
-              ? 'Panda PAU09 (RT5572)'
-              : wardriveSource === 'alfa'
-              ? 'Alfa (RTL8812AU)'
-              : wardriveSource === 'warhog-cyd'
-              ? 'Warhog CYD'
-              : wardriveSource === 'piglet'
-              ? 'Piglet (ESP32-C5/S3)'
-              : 'Serial UART'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,.wigle.csv,.txt"
-            onChange={handleImportWigleCsv}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1 text-[11px] bg-slate-900 hover:bg-slate-800 text-amber-300 px-2.5 py-1 rounded-lg border border-amber-500/30"
-            title="Import .wigle.csv or .csv SD card logs from Warhog CYD (/wardriving/) or Piglet"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Import SD .wigle.csv</span>
-          </button>
-
-          <button
-            onClick={handleExportWigleCsv}
-            disabled={capturedAps.length === 0}
-            className="flex items-center gap-1 text-[11px] bg-slate-900 hover:bg-slate-800 text-slate-300 px-2.5 py-1 rounded-lg border border-slate-800 disabled:opacity-40"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export Wigle CSV</span>
-          </button>
-
-          <button
-            onClick={() => setCapturedAps([])}
-            className="p-1 rounded bg-slate-900 text-slate-400 hover:text-rose-400 border border-slate-800"
-            title="Clear APs"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Wardriver Wi-Fi Adapter Toggle & WebUSB / GPS Control Bar */}
-      <div className="bg-[#030712] border border-slate-800 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div
-          className="flex items-center gap-2 bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-1.5 shadow-sm"
-          role="group"
-          aria-label="Wardriver Wi-Fi Adapter Source Toggle"
-        >
-          <Usb className="w-3.5 h-3.5 text-cyber-emerald shrink-0" />
-          <span className="text-[10px] uppercase font-bold text-slate-400">Radio:</span>
-          <select
-            value={wardriveSource}
-            onChange={(e) => handleSelectWardriveSource(e.target.value)}
-            className="bg-transparent text-xs font-bold text-emerald-400 outline-none cursor-pointer"
-          >
-            <option value="pau09" className="bg-slate-900 text-slate-100">
-              Panda PAU09 (RT5572)
-            </option>
-            <option value="alfa" className="bg-slate-900 text-slate-100">
-              Alfa RTL8812AU
-            </option>
-            <option value="warhog-cyd" className="bg-slate-900 text-slate-100">
-              Warhog CYD (2432S028R)
-            </option>
-            <option value="piglet" className="bg-slate-900 text-slate-100">
-              Piglet (ESP32-C5/S3)
-            </option>
-            <option value="serial" className="bg-slate-900 text-slate-100">
-              Serial UART Rig
-            </option>
-          </select>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {(wardriveSource === 'pau09' || wardriveSource === 'alfa') && (
-            <>
-              {!isUsbConnected ? (
-                <button
-                  type="button"
-                  onClick={handleConnectUsbAdapter}
-                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 font-bold text-[11px] transition"
-                >
-                  <Wifi className="w-3.5 h-3.5" />
-                  <span>
-                    {wardriveSource === 'pau09' ? 'Connect PAU09 (WebUSB)' : 'Connect Alfa (WebUSB)'}
-                  </span>
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setIsUsbScanning(s => !s)}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold text-[11px] border transition ${
-                      isUsbScanning
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                        : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
-                    }`}
-                  >
-                    {isUsbScanning ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                    <span>{isUsbScanning ? `Hopping CH ${scanChannel}` : 'Start Monitor Hop'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDisconnectUsbAdapter}
-                    className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[11px]"
-                  >
-                    Disconnect
-                  </button>
-                </>
-              )}
-            </>
-          )}
-
-          {(wardriveSource === 'warhog-cyd' || wardriveSource === 'piglet') && (
-            <>
-              {!isSerialRigConnected ? (
-                <button
-                  type="button"
-                  onClick={handleConnectSerialRig}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold text-[11px] border transition ${
-                    wardriveSource === 'warhog-cyd'
-                      ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-500/40'
-                      : 'bg-pink-500/20 hover:bg-pink-500/30 text-pink-300 border-pink-500/40'
-                  }`}
-                >
-                  <Usb className="w-3.5 h-3.5" />
-                  <span>
-                    {wardriveSource === 'warhog-cyd'
-                      ? 'Connect Warhog CYD (Serial)'
-                      : 'Connect Piglet (Serial)'}
-                  </span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleDisconnectSerialRig}
-                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[11px] font-bold"
-                >
-                  Disconnect {wardriveSource === 'warhog-cyd' ? 'Warhog CYD' : 'Piglet'}
-                </button>
-              )}
-            </>
-          )}
-
-          {/* Browser Geolocation GPS Lock Toggle */}
-          <button
-            type="button"
-            onClick={() => setIsBrowserGps(g => !g)}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
-              isBrowserGps
-                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
-                : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
-            }`}
-            title="Lock GPS coordinates using Browser Geolocation API while wardriving"
-          >
-            <Crosshair className="w-3.5 h-3.5" />
-            <span>{isBrowserGps ? 'Browser GPS Active' : 'Browser GPS Lock'}</span>
-          </button>
-
-        </div>
-      </div>
-
-      {/* Warhog CYD & Piglet Hardware Rig Profile Strip */}
-      {(wardriveSource === 'warhog-cyd' || wardriveSource === 'piglet') && (
-        <div
-          className={`rounded-lg px-3 py-2 border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
-            wardriveSource === 'warhog-cyd'
-              ? 'bg-amber-950/20 border-amber-500/30 text-amber-200'
-              : 'bg-pink-950/20 border-pink-500/30 text-pink-200'
-          }`}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold uppercase tracking-wider">
-              {wardriveSource === 'warhog-cyd'
-                ? '🐗 Warhog CYD (ESP32-2432S028R)'
-                : '🐷 Piglet Wardriver (Seeed XIAO ESP32-C5 / S3 + ATGM336H)'}
-            </span>
-            <span className="text-slate-400">|</span>
-            <span className="text-slate-300">
-              {wardriveSource === 'warhog-cyd'
-                ? '115200 UART (CH340/CP2102) • 2.4GHz + BLE Sweep • /wardriving/*.wigle.csv'
-                : '115200 USB-JTAG (303a:1001) • Dual-Band 2.4/5GHz • WiGLE CSV v1.6 + ATGM336H NMEA'}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 text-[10px] font-bold">
-            <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-cyan-300">
-              2.4GHz: {wardriveStats.wifi24}
-            </span>
-            <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-emerald-300">
-              5GHz: {wardriveStats.wifi5}
-            </span>
-            <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-purple-300">
-              BLE: {wardriveStats.ble}
-            </span>
-          </div>
-        </div>
+    <ProductShell
+      title="GPS & Wardrive Suite"
+      subtitle="GNSS receiver console and wardrive logger"
+      icon={Satellite}
+      accent="emerald"
+      surface="carbon"
+      brand="GNSS-NAV"
+      status={status}
+      actions={actions}
+      toolbar={toolbar}
+      footer={(
+        <>
+          <span>{rx.aps.length} networks ({wardriveStats.wifi24} at 2.4 GHz, {wardriveStats.wifi5} at 5 GHz, {wardriveStats.ble} BLE)</span>
+          <span className={unfixed ? 'text-amber-300' : ''}>{unfixed} without a fix (not exported)</span>
+          <span>{rx.track.length} track points</span>
+          <span>{rx.counts.sentences} NMEA · {rx.counts.frames} UBX · {rx.counts.lines} rig lines</span>
+        </>
       )}
-
+    >
+      {sample && <DemoBanner className="shrink-0">Sample receiver: a canned, made-up track in the open South Pacific with invented satellites and networks. Nothing is sent to or read from hardware, and exports are off.</DemoBanner>}
+      {error && <p role="alert" className="shrink-0 rounded border border-rose-500/50 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-200">{error}</p>}
       {statusNotice && (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-1.5 flex items-center justify-between text-[11px] text-slate-300">
-          <div className="flex items-center gap-2">
-            <Cpu className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>{statusNotice}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setStatusNotice(null)}
-            className="text-slate-500 hover:text-slate-300 text-[10px]"
-          >
-            Dismiss
-          </button>
+        <div role="status" className="flex shrink-0 items-center justify-between gap-2 rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100">
+          <span>{statusNotice}</span>
+          <button type="button" onClick={() => setStatusNotice(null)} className="font-bold text-slate-300 hover:text-slate-50">Dismiss</button>
         </div>
       )}
 
-      {/* Top Grid: Live GPS Telemetry Dashboard & Radar Canvas */}
-      <div className="grid grid-cols-1 @md:grid-cols-3 gap-3">
-        {/* GPS Sensor Meters */}
-        <div className="@md:col-span-2 grid grid-cols-2 @sm:grid-cols-3 gap-2.5">
-          {/* Coordinates Card */}
-          <div className="col-span-2 bg-[#030712] border border-slate-800 rounded-lg p-3 flex flex-col justify-between">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500 text-[10px] uppercase font-bold flex items-center gap-1">
-                <MapPin className="w-3.5 h-3.5 text-cyber-emerald" />
-                GPS Position Coordinates
-              </span>
-              <button
-                onClick={copyCoordinates}
-                className="flex items-center gap-1 text-[10px] text-cyber-cyan hover:underline"
-              >
-                {copiedCoords ? <Check className="w-3 h-3 text-cyber-emerald" /> : <Copy className="w-3 h-3" />}
-                <span>{copiedCoords ? 'Copied!' : 'Copy lat,lon'}</span>
-              </button>
-            </div>
-
-            <div className="my-1.5 font-bold text-sm @sm:text-base text-slate-100 flex items-center gap-2">
-              <span className="text-cyber-emerald">{gpsData.lat ? gpsData.lat.toFixed(6) : '37.774929'}° N</span>
-              <span className="text-slate-600">/</span>
-              <span className="text-cyber-cyan">{gpsData.lon ? gpsData.lon.toFixed(6) : '-122.419416'}° W</span>
-            </div>
-
-            <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-900">
-              <span>Fix: <strong className="text-cyber-emerald">{gpsData.fixLabel}</strong></span>
-              <span>Time: <strong className="text-slate-300">{gpsData.time || '12:00:00 UTC'}</strong></span>
-            </div>
-          </div>
-
-          {/* Speed Card */}
-          <div className="bg-[#030712] border border-slate-800 rounded-lg p-2.5 flex flex-col justify-between">
-            <span className="text-slate-500 text-[10px] uppercase font-bold flex items-center gap-1">
-              <Activity className="w-3.5 h-3.5 text-cyber-amber" />
-              Ground Speed
-            </span>
-            <div className="text-lg font-bold text-cyber-amber my-1">
-              {gpsData.speedKmh} <span className="text-xs text-slate-400 font-normal">km/h</span>
-            </div>
-            <span className="text-[10px] text-slate-500">{gpsData.speedMph} mph</span>
-          </div>
-
-          {/* Altitude Card */}
-          <div className="bg-[#030712] border border-slate-800 rounded-lg p-2.5 flex flex-col justify-between">
-            <span className="text-slate-500 text-[10px] uppercase font-bold">Altitude (MSL)</span>
-            <div className="text-base font-bold text-slate-100 my-1">
-              {gpsData.altitude} <span className="text-xs text-slate-400 font-normal">meters</span>
-            </div>
-            <span className="text-[10px] text-slate-500">{(gpsData.altitude * 3.28084).toFixed(1)} feet</span>
-          </div>
-
-          {/* Satellites Card */}
-          <div className="bg-[#030712] border border-slate-800 rounded-lg p-2.5 flex flex-col justify-between">
-            <span className="text-slate-500 text-[10px] uppercase font-bold flex items-center gap-1">
-              <Radio className="w-3.5 h-3.5 text-cyber-cyan" />
-              Constellation
-            </span>
-            <div className="text-base font-bold text-cyber-cyan my-1">
-              {gpsData.satellites} <span className="text-xs text-slate-400 font-normal">Sats</span>
-            </div>
-            <span className="text-[10px] text-emerald-400">Lock Strong</span>
-          </div>
-
-          {/* Heading / Compass */}
-          <div className="bg-[#030712] border border-slate-800 rounded-lg p-2.5 flex flex-col justify-between">
-            <span className="text-slate-500 text-[10px] uppercase font-bold flex items-center gap-1">
-              <Navigation className="w-3.5 h-3.5 text-purple-400" />
-              Track Heading
-            </span>
-            <div className="text-base font-bold text-purple-300 my-1">
-              {gpsData.heading}°
-            </div>
-            <span className="text-[10px] text-slate-500">Course Over Ground</span>
-          </div>
-        </div>
-
-        {/* Live GPS Radar & Track Viewport */}
-        <div className="relative bg-[#030712] border border-slate-800 rounded-lg overflow-hidden h-44 flex items-center justify-center">
-          <canvas ref={canvasRef} className="w-full h-full block" />
-          <div className="absolute bottom-2 right-2 flex items-center gap-1 bg-slate-900/80 px-1.5 py-0.5 rounded border border-slate-800 text-[10px]">
-            <button onClick={() => setRadarZoom(z => Math.max(0.2, z - 0.2))} className="px-1 text-slate-300 hover:text-white">-</button>
-            <span className="text-slate-400">{radarZoom.toFixed(1)}x</span>
-            <button onClick={() => setRadarZoom(z => Math.min(3, z + 0.2))} className="px-1 text-slate-300 hover:text-white">+</button>
-          </div>
-        </div>
+      <div role="tablist" aria-label="Receiver views" className="flex shrink-0 flex-wrap border-b border-slate-700">
+        {TABS.map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+            className={`-mb-px border-b-2 px-3 py-1.5 text-xs font-bold uppercase tracking-wide ${tab === id ? 'border-emerald-400 text-emerald-300' : 'border-transparent text-slate-300 hover:text-slate-50'}`}>
+            {label}
+          </button>
+        ))}
       </div>
 
-      {/* Captured WiFi Access Points Table */}
-      <div className="border border-slate-800 rounded-lg p-2.5 space-y-2 bg-[#030712]">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Wifi className="w-4 h-4 text-cyber-cyan" />
-            <span className="font-bold text-slate-200">
-              SNIFFED ACCESS POINTS ({capturedAps.length})
-            </span>
-          </div>
-
-          <div className="relative">
-            <Search className="w-3 h-3 text-slate-500 absolute left-2 top-2" />
-            <input
-              type="text"
-              placeholder="Search SSID or BSSID..."
-              value={apSearch}
-              onChange={(e) => setApSearch(e.target.value)}
-              className="bg-slate-950 border border-slate-800 rounded pl-6 pr-2 py-0.5 text-[11px] text-slate-200 outline-none w-44"
-            />
-          </div>
-        </div>
-
-        <div className="max-h-48 overflow-y-auto border border-slate-800 rounded">
-          <table className="w-full text-left text-[11px]">
-            <thead className="bg-slate-900 text-slate-500 uppercase text-[10px]">
-              <tr>
-                <th className="py-1 px-2.5">Signal</th>
-                <th className="py-1 px-2.5">SSID</th>
-                <th className="py-1 px-2.5">BSSID (MAC)</th>
-                <th className="py-1 px-2.5">Channel</th>
-                <th className="py-1 px-2.5">Security</th>
-                <th className="py-1 px-2.5 text-right">Time</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/80">
-              {filteredAps.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-6 text-center text-slate-600">
-                    No WiFi beacons captured yet. Connect your wardriver to capture beacons.
-                  </td>
-                </tr>
-              ) : (
-                filteredAps.map((ap, i) => {
-                  const hasRssi = typeof ap.rssi === 'number';
-                  const rssiColor = !hasRssi ? 'text-slate-500' : ap.rssi >= -65 ? 'text-cyber-emerald' : ap.rssi >= -78 ? 'text-cyber-amber' : 'text-rose-400';
-                  return (
-                    <tr key={i} className="hover:bg-slate-900/50 font-mono">
-                      <td className={`py-1 px-2.5 font-bold ${rssiColor}`}>
-                        {hasRssi ? `${ap.rssi} dBm` : '-'}
-                      </td>
-                      <td className="py-1 px-2.5 text-slate-100 font-semibold">
-                        {ap.ssid}
-                      </td>
-                      <td className="py-1 px-2.5 text-slate-400 font-mono">
-                        {ap.bssid}
-                      </td>
-                      <td className="py-1 px-2.5 text-cyber-cyan">
-                        CH {ap.channel ?? '-'}
-                      </td>
-                      <td className="py-1 px-2.5">
-                        <span className={`px-1 rounded text-[10px] font-bold ${
-                          (ap.auth || '').includes('OPEN') ? 'bg-rose-950 text-rose-400 border border-rose-800' : 'bg-slate-800 text-slate-300'
-                        }`}>
-                          {ap.auth || 'unknown'}
-                        </span>
-                      </td>
-                      <td className="py-1 px-2.5 text-slate-500 text-right">
-                        {ap.seenTime}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+      {tab === 'wardrive' && (
+        <>
+          {isRigSource && <p className="shrink-0 text-xs text-slate-300">{RIG_HINT[wardriveSource]}</p>}
+          <FixStrip fix={rx.fix} sats={sats} stale={stale} onCopy={copyCoordinates} copied={copiedCoords} />
+          {!hasData ? (
+            <div className="flex shrink-0 flex-col">
+              <EmptyState
+                icon={Satellite}
+                title="No receiver data yet"
+                body={<>Plug in a GNSS receiver (NEO-6M, M8, M10, ATGM336H) and press the header CONNECT button at its baud rate, or pick a Warhog, Piglet or Wi-Fi adapter source above. You can also open a saved NMEA log or a WiGLE CSV, or try the sample receiver.</>}
+                action={<ToolbarButton icon={FileUp} label="Open a saved log" disabled={linked} onClick={() => nmeaInputRef.current?.click()} />}
+              />
+            </div>
+          ) : (
+            <div className="grid shrink-0 grid-cols-1 gap-3 @4xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+              <Panel title={`Sky view · ${sats.length} satellites`} icon={Radio}>
+                {sats.length ? <><SkyPlot sats={sats} /><SignalBars sats={sats} /></>
+                  : <p className="py-10 text-center text-xs text-slate-300">No satellite detail. It needs GSV (or UBX NAV-SAT) messages from the receiver.</p>}
+              </Panel>
+              <Panel title="Track" icon={MapPin} actions={mapButtons} padded={false}>
+                <div className="relative isolate h-[26rem] @4xl:h-full @4xl:min-h-[26rem]">
+                  {mapMode === 'map'
+                    ? <MapPane track={rx.track} position={position} aps={rx.aps} tiles={tiles} />
+                    : <Radar track={rx.track} position={position} heading={rx.fix.heading} zoom={radarZoom} />}
+                </div>
+              </Panel>
+            </div>
+          )}
+          <Panel
+            className="shrink-0"
+            padded={false}
+            icon={Wifi}
+            title={`Wardrive log · ${rx.aps.length} networks`}
+            actions={(
+              <>
+                <label className="flex items-center gap-1 text-xs text-slate-300">Max HDOP
+                  <select className={FIELD} value={gate.maxHdop} onChange={(e) => setGate((g) => ({ ...g, maxHdop: Number(e.target.value) }))}>
+                    {[0, 1.5, 2.5, 5].map((v) => <option key={v} value={v}>{v || 'any'}</option>)}
+                  </select>
+                </label>
+                <label className="flex items-center gap-1 text-xs text-slate-300">Min sats
+                  <select className={FIELD} value={gate.minSats} onChange={(e) => setGate((g) => ({ ...g, minSats: Number(e.target.value) }))}>
+                    {[0, 4, 6, 8].map((v) => <option key={v} value={v}>{v || 'any'}</option>)}
+                  </select>
+                </label>
+                <input aria-label="Search SSID or BSSID" placeholder="Search SSID or BSSID" value={apSearch} onChange={(e) => setApSearch(e.target.value)} className={`${FIELD} w-44 font-normal`} />
+              </>
+            )}
+          >
+            {rx.heldByGate > 0 && <p className="px-3 py-1 text-xs text-amber-300">{rx.heldByGate} position updates held back by the fix-quality gate.</p>}
+            <NetworkTable aps={filteredAps} empty={apSearch ? 'No network matches the search.' : 'No networks logged yet. A Warhog, Piglet or monitor-mode adapter adds them.'} />
+          </Panel>
+        </>
+      )}
+      {tab === 'nmea' && <NmeaConsole lines={rx.nmea} counts={rx.counts} onSave={saveNmea} saveBlocked={sample ? SAMPLE_REASON : ''} />}
+      {tab === 'ubx' && <UbxConfigDeck isConnected={isConnected} onSendRawBytes={onSendRawBytes} onLogMessage={onLogMessage} frames={rx.ubx} sample={sample} />}
+      {tab === 'generator' && <div className="shrink-0"><WardriveGeneratorWorkbench onLogMessage={onLogMessage || (() => {})} /></div>}
+    </ProductShell>
   );
 }

@@ -1,158 +1,135 @@
 import React, { useState } from 'react';
-import { 
-  Navigation, 
-  Send, 
-  Save, 
-  Sliders, 
-  CheckCircle2, 
-  Radio, 
-  Zap, 
-  Compass,
-  Cpu
-} from 'lucide-react';
-import { 
-  buildCfgRate, 
-  buildCfgPrtUart, 
-  buildCfgSave, 
-  buildCfgNav5, 
-  buildCfgNmeaMsg 
+import { Save, Send } from 'lucide-react';
+import { DataTable, Toolbar, ToolbarButton } from './common/product';
+import {
+  buildUbxPacket,
+  buildCfgRate,
+  buildCfgPrtUart,
+  buildCfgSave,
+  buildCfgNav5,
+  buildCfgNmeaMsg,
+  UBX_CLASSES
 } from '../utils/ubxProtocol';
+import { toHex } from '../utils/wardriveGnss';
+import { confirmAction } from '../utils/sessionLog';
 
+const RATES = [['1 Hz', 1000], ['5 Hz', 200], ['10 Hz', 100]];
+const BAUDS = [9600, 38400, 115200];
+const MODELS = [['Portable', 0], ['Stationary', 2], ['Pedestrian', 3], ['Automotive', 4]];
+const SENTENCES = [['GGA', 0], ['GSA', 2], ['GSV', 3], ['RMC', 4]];
+
+function Row({ label, hint, children }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-800 py-1.5">
+      <div className="w-44 shrink-0">
+        <div className="text-xs font-bold text-slate-100">{label}</div>
+        <div className="text-xs text-slate-400">{hint}</div>
+      </div>
+      <Toolbar>{children}</Toolbar>
+    </div>
+  );
+}
+
+/** UBX message view and receiver configuration (u-blox binary protocol). */
 export default function UbxConfigDeck({
   isConnected,
   onSendRawBytes,
-  onLogMessage
+  onLogMessage,
+  frames = [],
+  sample = false
 }) {
-  const [lastSentHex, setLastSentHex] = useState('');
-  const [selectedBaud, setSelectedBaud] = useState(115200);
+  const [lastSent, setLastSent] = useState(null);
+  const [error, setError] = useState('');
+  const [selected, setSelected] = useState(null);
 
-  const sendUbxCommand = async (ubxBytes, description) => {
-    if (!isConnected) {
-      alert('Please connect to a GPS serial port first.');
-      return;
+  const blocked = sample
+    ? 'Sample receiver: nothing is sent to hardware.'
+    : !isConnected
+      ? 'Connect the receiver with the header CONNECT button to send commands.'
+      : '';
+
+  const send = async (bytes, description, question) => {
+    if (blocked) return;
+    if (question && !confirmAction(question, 'GPS')) return;
+    setError('');
+    try {
+      await onSendRawBytes?.(bytes);
+      setLastSent({ description, hex: toHex(bytes) });
+      onLogMessage?.(`[UBX TX] ${description} (${bytes.length} bytes): ${toHex(bytes)}`, 'tx', bytes);
+    } catch (e) {
+      setError(`Sending failed: ${e.message}`);
     }
-
-    const hexStr = Array.from(ubxBytes).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
-    setLastSentHex(hexStr);
-
-    onLogMessage?.(`[UBX TX] ${description} (${ubxBytes.length} bytes): ${hexStr}`, 'tx', ubxBytes);
-    await onSendRawBytes(ubxBytes);
   };
 
+  const Key = ({ label, onClick, icon, variant }) => (
+    <ToolbarButton label={label} icon={icon} variant={variant} onClick={onClick} disabled={!!blocked} title={blocked || undefined} />
+  );
+
+  const rows = frames.slice(-100).reverse();
+  const current = rows.find((f) => f.n === selected) || rows[0];
+
   return (
-    <div className="bg-cyber-darkest border border-cyber-border rounded-xl shadow-xl p-4 flex flex-col gap-3 font-mono text-xs">
-      {/* Title */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-cyber-border">
-        <div className="flex items-center gap-2">
-          <Navigation className="w-4 h-4 text-cyber-cyan" />
-          <h2 className="font-bold text-slate-100 tracking-wider">u-blox GPS BINARY CONFIGURATOR (UBX PROTOCOL)</h2>
-        </div>
-        <span className="text-[10px] text-slate-500 font-mono">
-          SUPPORTS NEO-6M / 7M / 8M / 9M / M10
-        </span>
-      </div>
-
-      {/* Preset Action Grid */}
-      <div className="grid grid-cols-1 @md:grid-cols-3 gap-3">
-        {/* Update Rate Card */}
-        <div className="bg-[#030712] border border-slate-800 rounded-xl p-3 flex flex-col justify-between gap-2.5">
-          <div>
-            <span className="text-[10px] text-slate-500 uppercase font-bold block mb-1">
-              Navigation Update Rate (UBX-CFG-RATE)
+    <div className="flex min-w-0 flex-col gap-3" data-testid="gnss-ubx">
+      <section aria-label="u-blox configuration">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-100">Receiver configuration · u-blox M6 to M8 message set</h3>
+        {blocked && <p className="text-xs text-amber-300">{blocked}</p>}
+        <Row label="Update rate" hint="CFG-RATE">
+          {RATES.map(([name, ms]) => <Key key={ms} label={name} onClick={() => send(buildCfgRate(ms), `Set update rate ${name}`)} />)}
+        </Row>
+        <Row label="UART1 baud" hint="CFG-PRT">
+          {BAUDS.map((b) => (
+            <Key key={b} label={String(b)} onClick={() => send(buildCfgPrtUart(b), `Set UART1 to ${b} baud`,
+              `Change the receiver to ${b} baud? The link stops being readable until you reconnect in the header at ${b}.`)} />
+          ))}
+        </Row>
+        <Row label="Dynamic model" hint="CFG-NAV5">
+          {MODELS.map(([name, m]) => <Key key={m} label={name} onClick={() => send(buildCfgNav5(m), `Set dynamic model ${name}`)} />)}
+        </Row>
+        <Row label="NMEA sentences" hint="CFG-MSG on / off">
+          {SENTENCES.map(([name, id]) => (
+            <span key={id} className="inline-flex">
+              <Key label={`${name} on`} onClick={() => send(buildCfgNmeaMsg(id, 1), `Enable ${name}`)} />
+              <Key label="off" onClick={() => send(buildCfgNmeaMsg(id, 0), `Disable ${name}`)} />
             </span>
-            <p className="text-[11px] text-slate-400 leading-tight">
-              Boost GPS fix refresh rate from 1 Hz up to 10 Hz for high-speed tracking.
-            </p>
-          </div>
+          ))}
+        </Row>
+        <Row label="Receiver" hint="MON-VER · CFG-CFG">
+          <Key icon={Send} label="Poll version" onClick={() => send(buildUbxPacket(UBX_CLASSES.MON, 0x04), 'Poll MON-VER')} />
+          <Key icon={Save} variant="danger" label="Save to flash" onClick={() => send(buildCfgSave(), 'Save settings to flash',
+            'Write the current settings into the receiver\'s flash / EEPROM? They stay after power off.')} />
+        </Row>
+        {error && <p role="alert" className="py-1 text-xs text-rose-300">{error}</p>}
+        {lastSent && (
+          <p className="break-all py-1 text-xs text-slate-300">
+            <span className="font-bold text-slate-100">Sent: {lastSent.description}</span> · <code className="text-emerald-300">{lastSent.hex}</code>
+          </p>
+        )}
+      </section>
 
-          <div className="grid grid-cols-3 gap-1.5 pt-1">
-            <button
-              onClick={() => sendUbxCommand(buildCfgRate(100), 'Set 10 Hz Update Rate (100ms)')}
-              className="px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-cyber-cyan font-bold border border-slate-700 hover:border-cyan-500 text-xs transition-all"
-            >
-              10 Hz (Fast)
-            </button>
-            <button
-              onClick={() => sendUbxCommand(buildCfgRate(200), 'Set 5 Hz Update Rate (200ms)')}
-              className="px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-cyber-amber font-bold border border-slate-700 hover:border-amber-500 text-xs transition-all"
-            >
-              5 Hz
-            </button>
-            <button
-              onClick={() => sendUbxCommand(buildCfgRate(1000), 'Set 1 Hz Update Rate (1000ms)')}
-              className="px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 font-bold border border-slate-700 text-xs transition-all"
-            >
-              1 Hz (Default)
-            </button>
+      <section aria-label="Received UBX messages">
+        <h3 className="mb-1 text-xs font-bold uppercase tracking-wider text-slate-100">Received UBX messages ({frames.length})</h3>
+        <DataTable
+          dense
+          maxHeight={220}
+          rowKey="n"
+          rows={rows}
+          selectedKey={current?.n}
+          onRowClick={(f) => setSelected(f.n)}
+          empty="No UBX frames received. Receivers send NMEA by default; an ACK or a version reply appears here after a command."
+          columns={[
+            { key: 'name', label: 'Message', render: (f) => <span className="font-bold text-emerald-300">{f.name}</span> },
+            { key: 'length', label: 'Len', align: 'right' },
+            { key: 'ok', label: 'Checksum', render: (f) => <span className={f.ok ? 'text-emerald-300' : 'font-bold text-rose-300'}>{f.ok ? 'OK' : 'BAD'}</span> },
+            { key: 'summary', label: 'Decoded' }
+          ]}
+        />
+        {current && (
+          <div className="mt-2 rounded border border-slate-800 bg-slate-950 p-2 text-xs">
+            {current.data?.extensions?.length > 0 && <p className="text-slate-200">{current.data.extensions.filter(Boolean).join(' · ')}</p>}
+            <code className="block max-h-24 overflow-auto break-all text-slate-300">{current.hex}</code>
           </div>
-        </div>
-
-        {/* Baud Rate Config */}
-        <div className="bg-[#030712] border border-slate-800 rounded-xl p-3 flex flex-col justify-between gap-2.5">
-          <div>
-            <span className="text-[10px] text-slate-500 uppercase font-bold block mb-1">
-              UART Baud Rate (UBX-CFG-PRT)
-            </span>
-            <p className="text-[11px] text-slate-400 leading-tight">
-              Reconfigure receiver baud rate to 115200 to prevent buffer overrun at 10 Hz.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 pt-1">
-            <button
-              onClick={() => sendUbxCommand(buildCfgPrtUart(115200), 'Set UART1 Baud to 115200 bps')}
-              className="px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-cyber-emerald font-bold border border-slate-700 hover:border-emerald-500 text-xs transition-all"
-            >
-              115,200 bps
-            </button>
-            <button
-              onClick={() => sendUbxCommand(buildCfgPrtUart(9600), 'Set UART1 Baud to 9600 bps')}
-              className="px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 font-bold border border-slate-700 text-xs transition-all"
-            >
-              9,600 bps (Default)
-            </button>
-          </div>
-        </div>
-
-        {/* Dynamic Platform & Save */}
-        <div className="bg-[#030712] border border-slate-800 rounded-xl p-3 flex flex-col justify-between gap-2.5">
-          <div>
-            <span className="text-[10px] text-slate-500 uppercase font-bold block mb-1">
-              Platform & Non-Volatile Memory
-            </span>
-            <p className="text-[11px] text-slate-400 leading-tight">
-              Set Kalman filter dynamics and save changes permanently to EEPROM.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 pt-1">
-            <button
-              onClick={() => sendUbxCommand(buildCfgNav5(4), 'Set Dynamic Model to Automotive (4)')}
-              className="px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs font-bold transition-all"
-            >
-              Automotive Mode
-            </button>
-            <button
-              onClick={() => sendUbxCommand(buildCfgSave(), 'Save Settings to Flash / EEPROM')}
-              className="flex items-center justify-center gap-1 px-2 py-1.5 rounded bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold hover:brightness-110 shadow-amber-glow text-xs transition-all"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>SAVE TO FLASH</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Frame Preview Footer */}
-      {lastSentHex && (
-        <div className="bg-[#030712] border border-slate-800 rounded-lg p-2.5 flex items-center justify-between text-xs">
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] text-slate-500 uppercase font-bold">LAST TRANSMITTED UBX FRAME:</span>
-            <code className="text-cyber-cyan font-mono text-[11px]">{lastSentHex}</code>
-          </div>
-          <span className="text-[10px] text-emerald-400 font-bold">✓ CHECKSUM COMPUTED</span>
-        </div>
-      )}
+        )}
+      </section>
     </div>
   );
 }

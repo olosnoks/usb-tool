@@ -340,3 +340,39 @@ export async function flashFactory(plan, { fb, reconnect, wipe = false, skip = [
   }
   onStep('Done. Reboot when ready.');
 }
+
+// ---------------------------------------------------------------------------
+// fastbootd: logical partitions
+// ---------------------------------------------------------------------------
+
+/** "4096", "512K", "64M", "2G" -> bytes. Throws with the offending text otherwise. */
+export function parseSize(text) {
+  const m = String(text).trim().match(/^(\d+)\s*([KMG])?(?:i?B)?$/i);
+  if (!m) throw new Error(`"${text}" is not a size: use bytes, or a number followed by K, M or G (for example 512M).`);
+  return Number(m[1]) * 1024 ** ({ k: 1, m: 2, g: 3 }[m[2]?.toLowerCase()] || 0);
+}
+
+/**
+ * The fastboot command for one userspace-fastboot operation.
+ * op: 'create' | 'resize' | 'delete' | 'snapshot-cancel' | 'snapshot-merge'.
+ */
+export function logicalCommand(op, name = '', size = '') {
+  if (op === 'snapshot-cancel') return 'snapshot-update:cancel';
+  if (op === 'snapshot-merge') return 'snapshot-update:merge';
+  const n = String(name).trim();
+  if (!/^[\w-]+$/.test(n)) throw new Error('Enter a partition name (letters, digits, "_" or "-").');
+  if (op === 'delete') return `delete-logical-partition:${n}`;
+  if (op === 'create') return `create-logical-partition:${n}:${parseSize(size)}`;
+  if (op === 'resize') return `resize-logical-partition:${n}:${parseSize(size)}`;
+  throw new Error(`Unknown operation "${op}".`);
+}
+
+/** Run a logical-partition operation; refuses outside fastbootd, where it cannot work. */
+export async function runLogical(fb, op, name, size) {
+  const command = logicalCommand(op, name, size);
+  if ((await fb.getVar('is-userspace').catch(() => 'no')) !== 'yes') {
+    throw new Error('Logical partitions can only be changed in fastbootd. Use Reboot > Fastbootd first.');
+  }
+  await fb.command(command);
+  return command;
+}

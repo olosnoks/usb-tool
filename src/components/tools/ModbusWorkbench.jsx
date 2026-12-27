@@ -1,95 +1,112 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Play,
-  Square,
-  RotateCcw,
-  Layers,
-  AlertTriangle,
-  Edit3,
-  Radio,
-  Check,
-  Search
+  Activity, Cable, Download, FlaskConical, Play, Plug, RefreshCw, Search, Square, Trash2, Unplug, Upload, Wand2
 } from 'lucide-react';
+import { ProductShell, SplitPane, EmptyState, ToolbarButton, ToolbarSeparator } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
 import {
-  ModbusClient,
-  createRxTransceive
+  ModbusClient, createRxTransceive, createAsciiTransceive, detectLineSettings, lineCombos
 } from '../../utils/modbusDriver';
 import {
-  READ_TABLES,
-  DATA_TYPES,
-  WORD_ORDERS,
-  EXAMPLE_SOLAR_INVERTER_MAP,
-  buildRegisterRows,
-  encodeValue,
-  typeWordCount,
-  parseRegisterMap,
-  serializeRegisterMap,
-  normalizeRange,
-  modiconNumber,
-  pollLogToCsv
+  READ_TABLES, DATA_TYPES, WORD_ORDERS, EXAMPLE_SOLAR_INVERTER_MAP, buildRegisterRows, typeWordCount,
+  parseRegisterMap, serializeRegisterMap, normalizeRange, modiconNumber, pollLogToCsv,
+  upsertRange, loadSavedMaps, saveMap, deleteMap
 } from '../../utils/modbusTypes';
+import {
+  SAMPLE_MAP, SAMPLE_SLAVE_ID, SAMPLE_SECOND_ID, createSampleTransceive, sampleRead
+} from '../../data/samples/modbus-rtuSample';
 import { useSerial } from '../../context/SerialContext';
+import { record } from '../../utils/sessionLog';
+import { FIELD, LABEL, Field, RegisterGrid, BitGrid, TrafficLog, RegisterDetail, WriteDialog, hexBytes } from './ModbusViews';
 
 export function formatWriteFeedback(result, addr, val) {
   if (result && result.ok) return `Wrote ${val} to ${40001 + addr} successfully.`;
   return `Write to ${40001 + addr} FAILED: ${(result && result.message) || 'unknown error'}`;
 }
 
-const BAUDS = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400];
-const LOG_CAP = 5000;
-const inputCls = 'bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200 text-xs font-bold font-mono outline-none';
-const btnCls = 'flex items-center gap-1 px-3 py-1 rounded bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-slate-800 text-xs font-bold disabled:opacity-40';
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function Field({ label, children }) {
-  return (
-    <div className="flex items-center gap-1.5">
-      <span className="text-[10px] text-slate-500 uppercase font-bold">{label}</span>
-      {children}
-    </div>
-  );
+/** The status lamp for the current state. SAMPLE wins over everything. */
+export function modbusLamp({ sample, lost, portOpen, linked, working, polling, error }) {
+  if (sample) return { state: 'idle', label: 'SAMPLE' };
+  if (lost) return { state: 'offline', label: 'Adapter lost' };
+  if (!linked) return portOpen ? { state: 'idle', label: 'Port open' } : { state: 'offline', label: 'No port' };
+  if (working) return { state: 'busy', label: working };
+  if (error) return { state: 'error', label: 'No valid reply' };
+  if (polling) return { state: 'busy', label: 'Polling' };
+  return { state: 'ready', label: 'Linked' };
 }
 
-export default function ModbusWorkbench() {
+const BAUDS = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400];
+const CSV_CAP = 5000;
+const TRAFFIC_CAP = 200;
+const HISTORY_CAP = 120;
+const SAMPLE_REASON = 'Sample device: exit the sample to use hardware.';
+const EMPTY_MAP = { name: 'Untitled map', ranges: [] };
+const READ_KEYS = [['coils', '01', 'Coils'], ['discrete', '02', 'Inputs'], ['holding', '03', 'Holding'], ['input', '04', 'Input reg']];
+const WRITE_KEYS = [[5, '05'], [6, '06'], [15, '15'], [16, '16']];
+const TABS = [['traffic', 'Traffic'], ['detail', 'Trend & bits'], ['maps', 'Maps'], ['bus', 'Bus tools']];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const parityLetter = (p) => ({ none: 'N', even: 'E', odd: 'O' }[p]);
+
+/** The sample's first read, so sample mode opens populated. */
+const sampleData = () => ({ table: 'holding', addr: 0, ...sampleRead('holding', 0, 16, 0), at: 0 });
+
+/** initialSample / initialTab exist for tests and deep links. */
+export default function ModbusWorkbench({ initialSample = false, initialTab = 'traffic' }) {
   const {
-    isConnected: portConnected,
-    transceive,
-    sendRawBytes,
-    subscribeRx,
-    reconfigureActivePort,
-    connect: connectPort,
-    addLog
+    isConnected: portConnected, activeBoardId, transceive, sendRawBytes, subscribeRx,
+    reconfigureActivePort, connect: connectPort, addLog
   } = useSerial();
 
-  // Route driver TX/RX frame logs into the app's live terminal
+  // The live terminal gets the live driver's frame log; the sample never writes there.
   const loggerRef = useRef(addLog);
-  useEffect(() => { loggerRef.current = addLog; }, [addLog]);
+  const sendRef = useRef(sendRawBytes);
+  useEffect(() => { loggerRef.current = addLog; sendRef.current = sendRawBytes; });
 
   const [client] = useState(() => new ModbusClient((msg) => loggerRef.current?.(msg, 'sys')));
-  const [isConnected, setIsConnected] = useState(false);
+  const [sampleClient] = useState(() => new ModbusClient(() => {}));
+
+  const [sample, setSample] = useState(initialSample);
+  const [linkedBoard, setLinkedBoard] = useState(null);
+  const [lost, setLost] = useState('');
+  const isLinked = linkedBoard !== null;
+  const ready = sample || isLinked;
+  const active = sample ? sampleClient : client;
 
   // Line / bus settings
   const [slaveId, setSlaveId] = useState(1);
   const [baudRate, setBaudRate] = useState(9600);
   const [parity, setParity] = useState('none');
   const [stopBits, setStopBits] = useState(1);
+  const [framing, setFraming] = useState('rtu');
+  const [dataBits, setDataBits] = useState(7); // ASCII only; RTU is always 8
   const [timeoutMs, setTimeoutMs] = useState(800);
   const [retries, setRetries] = useState(0);
   const [pollMs, setPollMs] = useState(1000);
+  const ascii = framing === 'ascii';
+  const bits = ascii ? dataBits : 8;
+  const lineText = `${baudRate} ${bits}-${parityLetter(parity)}-${stopBits}`;
 
-  // What to read
+  // What to read and what came back
   const [table, setTable] = useState('holding');
   const [startAddr, setStartAddr] = useState(0);
-  const [quantity, setQuantity] = useState(8);
-
-  const [isAutoPolling, setIsAutoPolling] = useState(false);
-  const [rows, setRows] = useState([]);
-  const [bitRows, setBitRows] = useState([]);
+  const [quantity, setQuantity] = useState(initialSample ? 16 : 8);
+  const [data, setData] = useState(() => (initialSample ? sampleData() : null));
+  const [history, setHistory] = useState({});
+  const [changed, setChanged] = useState(() => new Set());
+  const [selected, setSelected] = useState(initialSample ? 0 : null);
+  const [polling, setPolling] = useState(false);
+  const [working, setWorking] = useState(''); // '' | 'Scanning' | 'Detecting'
   const [pollError, setPollError] = useState('');
-  const [stats, setStats] = useState(client.stats);
+  const [notice, setNotice] = useState('');
+  const [, setStatsTick] = useState(0);
+  const [traffic, setTraffic] = useState([]);
+  const trafficSeq = useRef(0);
+  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [tab, setTab] = useState(initialTab);
 
   // Register map (user-defined; empty = generic rows)
-  const [map, setMap] = useState({ name: 'Untitled map', ranges: [] });
+  const [map, setMap] = useState(initialSample ? SAMPLE_MAP : EMPTY_MAP);
+  const [savedMaps, setSavedMaps] = useState(() => loadSavedMaps());
   const [mapJson, setMapJson] = useState('');
   const [mapError, setMapError] = useState('');
 
@@ -98,195 +115,280 @@ export default function ModbusWorkbench() {
   const logRef = useRef([]);
   const [logCount, setLogCount] = useState(0);
 
-  // Writes
-  const [writeAddr, setWriteAddr] = useState('0');
-  const [writeValue, setWriteValue] = useState('0');
-  const [writeKind, setWriteKind] = useState('fc06'); // fc06 | fc05 | fc16 | fc15
-  const [writeType, setWriteType] = useState('u16');
-  const [writeOrder, setWriteOrder] = useState('ABCD');
+  // Writes, device info, scan
+  const [dialog, setDialog] = useState(null);
   const [writeFeedback, setWriteFeedback] = useState('');
-
-  // Device info + scan
   const [info, setInfo] = useState('');
   const [scanFrom, setScanFrom] = useState(1);
   const [scanTo, setScanTo] = useState(247);
-  const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState('');
   const [scanFound, setScanFound] = useState([]);
-  const scanSignal = useRef({ aborted: false });
+  const [detectText, setDetectText] = useState('');
+  const signal = useRef({ aborted: false });
 
-  // Latest settings for the non-overlapping poll loop
+  // Only ranges that validate are applied (live edits may be partial).
+  const viewMap = {
+    ...map,
+    ranges: map.ranges.flatMap((r) => { try { return [normalizeRange(r)]; } catch { return []; } })
+  };
+  const withOrder = (rows) => rows.map((r) => ({ ...r, wordOrder: (r.mapped && viewMap.ranges.find((x) => x.start === r.address)?.wordOrder) || 'ABCD' }));
+  const dataInfo = data ? READ_TABLES[data.table] : null;
+  const rows = data?.words ? withOrder(buildRegisterRows(data.addr, data.words, viewMap, data.table)) : [];
+  const selectedRow = rows.find((r) => r.address === selected) || null;
+
+  // Latest settings for the poll loop, which outlives the render that started it.
   const cfgRef = useRef({});
-  cfgRef.current = { table, startAddr, quantity, map, logging, slaveId };
+  cfgRef.current = { client: active, table, startAddr, quantity, map: viewMap, logging, slaveId };
+
+  const prevRef = useRef(null);
+  const resetData = () => {
+    setData(null); setHistory({}); setChanged(new Set()); setSelected(null); setPollError('');
+    prevRef.current = null;
+  };
+
+  useEffect(() => {
+    for (const c of [client, sampleClient]) {
+      c.onTransaction = (t) => {
+        trafficSeq.current += 1;
+        const n = trafficSeq.current;
+        setTraffic((list) => [{ ...t, n }, ...list].slice(0, TRAFFIC_CAP));
+      };
+    }
+    return () => { client.onTransaction = null; sampleClient.onTransaction = null; };
+  }, [client, sampleClient]);
 
   useEffect(() => {
     client.timeoutMs = timeoutMs;
     client.retries = retries;
   }, [client, timeoutMs, retries]);
 
-  const tableInfo = READ_TABLES[table];
-  const clampQty = (q) => Math.max(1, Math.min(tableInfo.max, Math.floor(Number(q) || 1)));
+  useEffect(() => { active.slaveId = slaveId; }, [active, slaveId]);
+
+  // A sample opened from the start still needs its client bound.
+  useEffect(() => {
+    if (initialSample) sampleClient.connectLive(createSampleTransceive(), SAMPLE_SLAVE_ID, 9600);
+  }, [initialSample, sampleClient]);
+
+  const stopWork = () => { signal.current.aborted = true; setPolling(false); };
+
+  const unlink = () => {
+    stopWork();
+    client.disconnect();
+    setLinkedBoard(null);
+    setDialog(null);
+    resetData();
+  };
+
+  // The port went away (unplugged, closed) or another board was selected.
+  useEffect(() => {
+    if (linkedBoard === null) return;
+    if (!portConnected || (activeBoardId && activeBoardId !== linkedBoard)) {
+      unlink();
+      setLost(!portConnected ? 'The serial port closed. Plug the adapter back in, open the port and connect again.' : 'Another board became active. Select the adapter again and reconnect.');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [portConnected, activeBoardId, linkedBoard]);
+
+  useEffect(() => () => { signal.current.aborted = true; }, []);
 
   const pollOnce = async () => {
     const c = cfgRef.current;
     const t = READ_TABLES[c.table];
     const qty = Math.max(1, Math.min(t.max, Math.floor(Number(c.quantity) || 1)));
     const addr = Math.max(0, Math.min(65535, Math.floor(Number(c.startAddr) || 0)));
-    const res = await client.request(t.fc, addr, qty);
-    setStats({ ...client.stats });
+    const res = await c.client.request(t.fc, addr, qty);
+    setStatsTick((n) => n + 1);
+    if (!c.client.isConnected) return res;
     if (!res.ok) {
       setPollError(`FC${String(t.fc).padStart(2, '0')} @ ${addr}: ${res.message}`);
-      return;
+      return res;
     }
     setPollError('');
+    const now = cfgRef.current;
+    if (now.table !== c.table || now.startAddr !== c.startAddr) return res; // the question changed meanwhile
+    const next = { table: c.table, addr, words: res.words, bits: res.bits, at: Date.now() };
     const stamp = new Date().toISOString();
+    const logRows = [];
     if (t.bits) {
-      const br = res.bits.map((v, i) => ({ address: addr + i, number: modiconNumber(c.table, addr + i), on: v }));
-      setBitRows(br);
-      setRows([]);
-      if (c.logging) {
-        br.forEach((b) => logRef.current.push({ t: stamp, slaveId: c.slaveId, fc: t.fc, address: b.address, label: `${c.table === 'coils' ? 'Coil' : 'Input'} ${b.address}`, value: b.on ? 1 : 0, unit: '', hex: '' }));
-      }
+      res.bits.forEach((on, i) => logRows.push({ t: stamp, slaveId: c.slaveId, fc: t.fc, address: addr + i, label: `${c.table === 'coils' ? 'Coil' : 'Input'} ${addr + i}`, value: on ? 1 : 0, unit: '', hex: '' }));
     } else {
-      const rr = buildRegisterRows(addr, res.words, c.map, c.table);
-      setRows(rr);
-      setBitRows([]);
-      if (c.logging) {
-        rr.forEach((r) => logRef.current.push({ t: stamp, slaveId: c.slaveId, fc: t.fc, address: r.address, label: r.label, value: r.value, unit: r.unit, hex: r.hex }));
+      const fresh = buildRegisterRows(addr, res.words, c.map, c.table);
+      const before = prevRef.current;
+      const diff = new Set();
+      if (before && before.table === c.table && before.addr === addr) {
+        fresh.forEach((r) => {
+          if (r.words.some((w, i) => before.words[r.address - addr + i] !== w)) diff.add(r.address);
+        });
       }
+      setChanged(diff);
+      setHistory((h) => {
+        const out = { ...h };
+        fresh.forEach((r) => {
+          if (typeof r.value === 'number' && Number.isFinite(r.value)) out[r.address] = [...(out[r.address] || []), r.value].slice(-HISTORY_CAP);
+        });
+        return out;
+      });
+      fresh.forEach((r) => logRows.push({ t: stamp, slaveId: c.slaveId, fc: t.fc, address: r.address, label: r.label, value: r.value, unit: r.unit, hex: r.hex }));
     }
+    prevRef.current = next;
+    setData(next);
     if (c.logging) {
-      if (logRef.current.length > LOG_CAP) logRef.current.splice(0, logRef.current.length - LOG_CAP);
+      logRef.current.push(...logRows);
+      if (logRef.current.length > CSV_CAP) logRef.current.splice(0, logRef.current.length - CSV_CAP);
       setLogCount(logRef.current.length);
     }
+    return res;
   };
 
   // Non-overlapping poll loop: the next request starts only after the previous
   // finished (response or timeout) plus the interval.
   useEffect(() => {
-    if (!isConnected || !isAutoPolling) return undefined;
+    if (!ready || !polling) return undefined;
     let cancelled = false;
     (async () => {
       while (!cancelled) {
         await pollOnce();
         if (cancelled) break;
-        await sleep(Math.max(0, pollMs));
+        await sleep(Math.max(sample ? 250 : 0, pollMs));
       }
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isConnected, isAutoPolling, pollMs, client]);
+  }, [ready, polling, pollMs, sample]);
 
-  useEffect(() => () => { scanSignal.current.aborted = true; }, []);
+  const makeTransport = () => {
+    const io = { send: (b) => sendRef.current(b), subscribeRx, boardId: activeBoardId };
+    if (ascii) return createAsciiTransceive(io);
+    // Prefer the subscribeRx transport (ends on a complete or exception frame);
+    // fall back to the context's length/quiet-gap transceive.
+    return (subscribeRx && sendRawBytes) ? createRxTransceive(io) : transceive;
+  };
+
+  const bind = () => {
+    client.timeoutMs = timeoutMs;
+    client.retries = retries;
+    client.connectLive(makeTransport(), slaveId, baudRate, { parity, stopBits });
+    cfgRef.current.client = client;
+  };
 
   const handleConnectLive = async () => {
+    setLost('');
+    setNotice('');
     try {
-      // Reopen the already-connected serial port with the chosen Modbus RTU framing
-      await reconfigureActivePort({ baudRate, dataBits: 8, stopBits, parity });
+      // Reopen the already-open serial port with the chosen framing
+      await reconfigureActivePort({ baudRate, dataBits: bits, stopBits, parity });
     } catch (err) {
+      setNotice(`Could not reconfigure the port: ${err.message}`);
       addLog?.(`[MODBUS] Could not reconfigure port: ${err.message}`, 'sys');
       return;
     }
-    // Prefer the subscribeRx transport (ends on a complete or exception frame);
-    // fall back to the context's length/quiet-gap transceive.
-    const transport = (subscribeRx && sendRawBytes)
-      ? createRxTransceive({ send: sendRawBytes, subscribeRx })
-      : transceive;
-    client.timeoutMs = timeoutMs;
-    client.retries = retries;
-    client.connectLive(transport, slaveId, baudRate, { parity, stopBits });
-    setIsConnected(true);
+    bind();
+    resetData();
+    setLinkedBoard(activeBoardId || 'board-1');
     await pollOnce();
   };
 
-  const handleDisconnect = () => {
-    scanSignal.current.aborted = true;
-    client.disconnect();
-    setIsConnected(false);
-    setIsAutoPolling(false);
-    setRows([]);
-    setBitRows([]);
-    setPollError('');
+  const toggleSample = () => {
+    stopWork();
+    resetData();
+    setLost('');
+    setNotice('');
+    setTraffic([]);
+    setScanFound([]);
+    setScanProgress('');
+    setInfo('');
+    setDialog(null);
+    logRef.current = [];
+    setLogCount(0);
+    sampleClient.resetStats();
+    if (sample) {
+      setSample(false);
+      sampleClient.disconnect();
+      setMap(EMPTY_MAP);
+      setQuantity(8);
+      return;
+    }
+    sampleClient.connectLive(createSampleTransceive(), SAMPLE_SLAVE_ID, 9600);
+    setSample(true);
+    setSlaveId(SAMPLE_SLAVE_ID);
+    setMap(SAMPLE_MAP);
+    setTable('holding');
+    setStartAddr(0);
+    setQuantity(16);
+    setSelected(0);
+    cfgRef.current = { ...cfgRef.current, client: sampleClient, table: 'holding', startAddr: 0, quantity: 16, map: SAMPLE_MAP, slaveId: SAMPLE_SLAVE_ID };
+    sampleClient.slaveId = SAMPLE_SLAVE_ID;
+    pollOnce();
   };
 
   const handleManualPoll = async () => {
-    if (!isConnected) return;
-    client.slaveId = slaveId;
+    if (!cfgRef.current.client.isConnected) return;
+    cfgRef.current.client.slaveId = slaveId;
     await pollOnce();
   };
 
-  const flash = (msg, ms) => {
-    setWriteFeedback(msg);
-    setTimeout(() => setWriteFeedback(''), ms);
+  const pickTable = (key) => {
+    setTable(key);
+    resetData();
+    setQuantity((q) => Math.min(q, READ_TABLES[key].max));
   };
 
-  const handleWrite = async () => {
-    if (!isConnected) return;
-    const addr = parseInt(writeAddr, 10);
-    if (Number.isNaN(addr)) { flash('Write FAILED: invalid address', 6000); return; }
-    client.slaveId = slaveId;
-    let result;
-    try {
-      if (writeKind === 'fc06') {
-        const val = parseInt(writeValue, 10);
-        if (Number.isNaN(val)) { flash('Write FAILED: invalid value', 6000); return; }
-        result = await client.writeSingleRegisterDetailed(addr, val);
-        flash(formatWriteFeedback(result, addr, val), result.ok ? 2500 : 6000);
-      } else if (writeKind === 'fc05') {
-        const on = ['1', 'on', 'true'].includes(String(writeValue).trim().toLowerCase());
-        result = await client.writeSingleCoil(addr, on);
-        flash(result.ok ? `Wrote coil ${addr} = ${on ? 'ON' : 'OFF'}.` : `Write coil ${addr} FAILED: ${result.message}`, result.ok ? 2500 : 6000);
-      } else if (writeKind === 'fc16') {
-        const parts = String(writeValue).split(/[\s,;]+/).filter(Boolean);
-        let words = [];
-        if (writeType === 'u16') {
-          words = parts.map((p) => parseInt(p, 10));
-        } else {
-          for (const p of parts) words.push(...encodeValue(Number(p), writeType, writeOrder));
-        }
-        if (words.some((w) => Number.isNaN(w))) { flash('Write FAILED: invalid value list', 6000); return; }
-        result = await client.writeMultipleRegisters(addr, words);
-        flash(result.ok ? `Wrote ${words.length} registers at ${addr}.` : `Write registers at ${addr} FAILED: ${result.message}`, result.ok ? 2500 : 6000);
-      } else {
-        const bits = String(writeValue).split(/[\s,;]+/).filter(Boolean).map((p) => ['1', 'on', 'true'].includes(p.toLowerCase()));
-        result = await client.writeMultipleCoils(addr, bits);
-        flash(result.ok ? `Wrote ${bits.length} coils at ${addr}.` : `Write coils at ${addr} FAILED: ${result.message}`, result.ok ? 2500 : 6000);
-      }
-    } catch (err) {
-      flash(`Write FAILED: ${err.message}`, 6000);
-      return;
+  // ---- Writes ----
+  const openWrite = (fc, address = startAddr, value = fc === 15 ? '1 0 1' : '0', extra = {}) => {
+    setWriteFeedback('');
+    setDialog({ fc, address: String(address), value: String(value), ...extra });
+  };
+  const writeRow = (r) => {
+    if (data.table === 'coils') openWrite(5, r.address, r.on ? '0' : '1');
+    else if (r.words.length === 1) openWrite(6, r.address, r.type === 'i16' ? r.int16 : r.rawUint16);
+    else if (r.type !== 'ascii') {
+      // The decoded value before scale and offset is what the device stores.
+      const range = viewMap.ranges.find((x) => x.start === r.address);
+      const [plain] = buildRegisterRows(r.address, r.words, { ranges: [{ ...range, scale: 1, offset: 0 }] });
+      openWrite(16, r.address, plain.value, { type: r.type, order: r.wordOrder });
     }
-    setStats({ ...client.stats });
+  };
+
+  const sendWrite = async (fc, { addr, arg }, form) => {
+    if (sample || !isLinked) return;
+    client.slaveId = slaveId;
+    const result = await client.request(fc, addr, arg);
+    const what = { 5: `coil ${addr} = ${arg === true ? 'ON' : 'OFF'}`, 15: `${arg.length} coils at ${addr}`, 16: `${arg.length} registers at ${addr}` }[fc];
+    setWriteFeedback(fc === 6
+      ? formatWriteFeedback(result, addr, form.value)
+      : result.ok ? `Wrote ${what}.` : `Write ${what} FAILED: ${result.message}`);
+    record('Modbus', 'action', `FC${String(fc).padStart(2, '0')} write to slave ${slaveId} at ${addr}: ${result.ok ? 'acknowledged' : result.message}`);
+    setStatsTick((n) => n + 1);
     if (result.ok) handleManualPoll();
   };
 
+  // ---- Bus tools ----
   const readDeviceInfo = async (which) => {
-    if (!isConnected) return;
-    client.slaveId = slaveId;
-    const r = which === 'fc17' ? await client.reportServerId() : await client.readDeviceId(1, 0);
-    setStats({ ...client.stats });
-    if (!r.ok) { setInfo(`${which === 'fc17' ? 'FC17' : 'FC43/14'} failed: ${r.message}`); return; }
-    if (which === 'fc17') {
-      setInfo(`Server ID ${r.serverId}${r.running === null ? '' : r.running ? ', running' : ', stopped'}${r.text ? `, "${r.text}"` : ''}`);
-    } else {
-      setInfo(r.objects.map((o) => `${o.name}: ${o.value}`).join(' | ') || 'No objects returned.');
-    }
+    if (!ready) return;
+    active.slaveId = slaveId;
+    const r = which === 'fc17' ? await active.reportServerId() : which === 'fc08' ? await active.loopback() : await active.readDeviceId(1, 0);
+    setStatsTick((n) => n + 1);
+    const name = { fc17: 'FC17', fc08: 'FC08', fc2b: 'FC43/14' }[which];
+    if (!r.ok) { setInfo(`${name} failed: ${r.message}`); return; }
+    if (which === 'fc08') setInfo(`FC08 loopback echoed correctly in ${r.ms.toFixed(0)} ms.`);
+    else if (which === 'fc17') setInfo(`Server ID ${r.serverId}${r.running === null ? '' : r.running ? ', running' : ', stopped'}${r.text ? `, "${r.text}"` : ''}`);
+    else setInfo(r.objects.map((o) => `${o.name}: ${o.value}`).join(' | ') || 'No objects returned.');
   };
 
   const startScan = async () => {
-    if (!isConnected || scanning) return;
-    setIsAutoPolling(false);
-    scanSignal.current = { aborted: false };
-    setScanning(true);
+    if (!ready || working) return;
+    setPolling(false);
+    signal.current = { aborted: false };
+    setWorking('Scanning');
     setScanFound([]);
     const from = Math.max(1, Math.min(247, Number(scanFrom) || 1));
     const to = Math.max(from, Math.min(247, Number(scanTo) || 247));
     try {
-      const found = await client.scan({
+      const found = await active.scan({
         from,
         to,
         timeoutMs: Math.min(timeoutMs, 300),
-        signal: scanSignal.current,
+        signal: signal.current,
         probe: { fc: READ_TABLES[table].fc, addr: Math.max(0, Number(startAddr) || 0), qty: 1 },
         onProgress: (p) => {
           setScanProgress(`Probing slave ${p.slaveId} of ${p.to}...`);
@@ -294,413 +396,381 @@ export default function ModbusWorkbench() {
         }
       });
       setScanFound(found);
-      setScanProgress(scanSignal.current.aborted ? 'Scan cancelled.' : `Scan finished: ${found.length} responding.`);
+      setScanProgress(signal.current.aborted ? 'Scan cancelled.' : `Scan finished: ${found.length} responding.`);
     } finally {
-      setScanning(false);
-      setStats({ ...client.stats });
+      setWorking('');
+      setStatsTick((n) => n + 1);
     }
   };
 
-  const stopScan = () => { scanSignal.current.aborted = true; };
-
-  // ---- Register map editing ----
-  const updateRange = (i, patch) => {
-    setMap((m) => ({ ...m, ranges: m.ranges.map((r, idx) => (idx === i ? { ...r, ...patch } : r)) }));
-  };
-  const addRange = () => setMap((m) => ({ ...m, ranges: [...m.ranges, { start: Number(startAddr) || 0, type: 'u16', wordOrder: 'ABCD', scale: 1, offset: 0, unit: '', label: '' }] }));
-  const applyMapJson = () => {
+  const autoDetect = async () => {
+    if (!isLinked || sample || working) return;
+    setPolling(false);
+    signal.current = { aborted: false };
+    setWorking('Detecting');
+    // ASCII devices are tried at the chosen data bits, RTU always at 8.
+    const combos = lineCombos();
     try {
-      setMap(parseRegisterMap(mapJson));
-      setMapError('');
+      const found = await detectLineSettings({
+        combos,
+        signal: signal.current,
+        apply: (c) => reconfigureActivePort({ ...c, dataBits: bits }),
+        probe: () => client.request(READ_TABLES[table].fc, Math.max(0, Number(startAddr) || 0), 1, { slaveId, timeoutMs: Math.min(timeoutMs, 300), retries: 0, quiet: true }),
+        onProgress: (p) => setDetectText(`Trying ${p.combo.baudRate} ${bits}-${parityLetter(p.combo.parity)}-${p.combo.stopBits} (${p.index} of ${p.total})`)
+      });
+      if (found) {
+        setBaudRate(found.baudRate); setParity(found.parity); setStopBits(found.stopBits);
+        setDetectText(`Slave ${slaveId} answered at ${found.baudRate} ${bits}-${parityLetter(found.parity)}-${found.stopBits}.`);
+      } else {
+        await reconfigureActivePort({ baudRate, dataBits: bits, stopBits, parity });
+        setDetectText(signal.current.aborted ? 'Detection cancelled; settings restored.' : `Slave ${slaveId} did not answer on any setting; settings restored.`);
+      }
     } catch (err) {
-      setMapError(err.message);
+      setDetectText(`Detection stopped: ${err.message}`);
+    } finally {
+      setWorking('');
     }
   };
-  const normalizedMapForView = () => {
-    // Live-edit values may be strings or partial; ignore ranges that do not validate yet.
-    const ranges = [];
-    for (const r of map.ranges) {
-      try { ranges.push(normalizeRange(r)); } catch { /* skip invalid */ }
-    }
-    return { ...map, ranges };
-  };
-  cfgRef.current.map = normalizedMapForView();
 
-  const downloadCsv = () => {
-    const blob = new Blob([pollLogToCsv(logRef.current)], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
+  // ---- Register map ----
+  const formatRegister = (address, patch) => setMap((m) => upsertRange(m, address, patch));
+  const updateRange = (i, patch) => setMap((m) => ({ ...m, ranges: m.ranges.map((r, idx) => (idx === i ? { ...r, ...patch } : r)) }));
+  const loadMap = (next) => { setMap(next); setMapError(''); setHistory({}); };
+  const importMap = (text) => {
+    try { loadMap(parseRegisterMap(text)); } catch (err) { setMapError(err.message); }
+  };
+  const storeMap = () => {
+    try { setSavedMaps(saveMap(viewMap)); setMapError(''); } catch (err) { setMapError(`Could not save: ${err.message}`); }
+  };
+
+  const download = (name, text, type) => {
+    const url = URL.createObjectURL(new Blob([text], { type }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `modbus-log-${Date.now()}.csv`;
+    a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  const downloadTraffic = () => download(`modbus-traffic-${Date.now()}.txt`, [...traffic].reverse().map((e) => (
+    `${new Date(e.at).toISOString()} id=${e.slaveId} fc=${e.fc} ${e.reason}\n  TX ${hexBytes(e.tx)}\n  RX ${e.rx ? hexBytes(e.rx) : '(none)'}`
+  )).join('\n'), 'text/plain');
 
+  const stats = active.stats;
+  const errorCount = stats.sent - stats.ok;
   const fmtMs = (v) => (v === null || v === undefined ? '-' : `${v.toFixed(0)} ms`);
+  const status = modbusLamp({ sample, lost: !!lost, portOpen: portConnected, linked: isLinked, working, polling, error: !!pollError });
+  const writableTable = data?.table === 'holding' || data?.table === 'coils';
+  const shownTraffic = errorsOnly ? traffic.filter((e) => !e.ok) : traffic;
+  const serialReason = sample ? SAMPLE_REASON : '';
+  const lineLocked = isLinked || sample;
+
+  const actions = (
+    <>
+      {!ready && !portConnected && <ToolbarButton variant="primary" icon={Cable} label="Open serial port" onClick={() => { setLost(''); connectPort(); }} title="Pick the USB-RS485 adapter" />}
+      {!ready && portConnected && <ToolbarButton variant="primary" icon={Plug} label="Connect" onClick={handleConnectLive} title="Reopen the port with these line settings and poll the slave" />}
+      {ready && !polling && <ToolbarButton variant="primary" icon={Play} label="Start polling" onClick={() => setPolling(true)} disabled={!!working} />}
+      {ready && polling && <ToolbarButton variant="primary" icon={Square} label="Stop polling" onClick={() => setPolling(false)} />}
+      {isLinked && !sample && <ToolbarButton icon={Unplug} label="Disconnect" onClick={unlink} />}
+      {sample && <ToolbarButton icon={Cable} label="Connect" disabled title={SAMPLE_REASON} />}
+      {!isLinked && <ToolbarButton icon={FlaskConical} label={sample ? 'Exit sample' : 'Sample device'} onClick={toggleSample} />}
+    </>
+  );
+
+  const toolbar = (
+    <div role="group" aria-label="Connection" className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <Field label="Slave ID">
+        <input type="number" min="1" max="247" value={slaveId} onChange={(e) => setSlaveId(Number(e.target.value))} data-testid="mb-slave" className={`${FIELD} w-16 font-bold`} />
+      </Field>
+      <ToolbarSeparator />
+      <Field label="Baud">
+        <select value={baudRate} onChange={(e) => setBaudRate(Number(e.target.value))} disabled={lineLocked} title={serialReason} className={FIELD}>
+          {BAUDS.map((b) => <option key={b} value={b}>{b}</option>)}
+        </select>
+      </Field>
+      <Field label="Parity:">
+        <select value={parity} onChange={(e) => setParity(e.target.value)} disabled={lineLocked} title={serialReason} className={FIELD}>
+          <option value="none">None</option>
+          <option value="even">Even</option>
+          <option value="odd">Odd</option>
+        </select>
+      </Field>
+      <Field label="Stop">
+        <select value={stopBits} onChange={(e) => setStopBits(Number(e.target.value))} disabled={lineLocked} title={serialReason} className={FIELD}>
+          <option value={1}>1</option>
+          <option value={2}>2</option>
+        </select>
+      </Field>
+      <Field label="Framing">
+        <select value={framing} onChange={(e) => setFraming(e.target.value)} disabled={lineLocked} title={serialReason} className={FIELD}>
+          <option value="rtu">RTU</option>
+          <option value="ascii">ASCII</option>
+        </select>
+      </Field>
+      {ascii && (
+        <Field label="Data bits">
+          <select value={dataBits} onChange={(e) => setDataBits(Number(e.target.value))} disabled={lineLocked} className={FIELD}>
+            <option value={7}>7</option>
+            <option value={8}>8</option>
+          </select>
+        </Field>
+      )}
+      <ToolbarSeparator />
+      <Field label="Timeout ms">
+        <input type="number" min="50" max="10000" step="50" value={timeoutMs} onChange={(e) => setTimeoutMs(Number(e.target.value))} disabled={sample} title={serialReason} className={`${FIELD} w-20`} />
+      </Field>
+      <Field label="Retries">
+        <input type="number" min="0" max="5" value={retries} onChange={(e) => setRetries(Number(e.target.value))} disabled={sample} title={serialReason} className={`${FIELD} w-14`} />
+      </Field>
+    </div>
+  );
+
+  const functionKey = (on) => `rounded-md border px-2 py-1 text-xs font-bold ${on ? 'border-indigo-400 bg-indigo-500/25 text-slate-50' : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500 hover:text-slate-50'}`;
 
   return (
-    <div className="space-y-4 font-mono text-xs">
-      {/* Top Controller Bar */}
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
-          <div>
-            <p className="text-[11px] text-slate-400">
-              Read coils, discrete inputs, holding and input registers, write coils and registers, and read device identification from PLCs, meters, inverters and other Modbus RTU devices over USB-RS485 adapters. Register meaning comes from a map you define; nothing is assumed about the device.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {!isConnected ? (
-              <>
-                {portConnected ? (
-                  <button
-                    onClick={handleConnectLive}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/50 hover:bg-cyan-500/30 text-xs font-bold transition-all"
-                    title="Reopen the connected serial port with the selected baud and parity and poll the real slave"
-                  >
-                    <Radio className="w-3.5 h-3.5" />
-                    <span>CONNECT LIVE (RS-485)</span>
-                  </button>
-                ) : (
-                  <button
-                    onClick={connectPort}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 text-xs font-bold transition-all"
-                    title="Open a USB-RS485 adapter first, then connect live"
-                  >
-                    <Radio className="w-3.5 h-3.5" />
-                    <span>CONNECT SERIAL PORT…</span>
-                  </button>
-                )}
-              </>
-            ) : (
-              <button
-                onClick={handleDisconnect}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs font-bold"
-              >
-                <span>DISCONNECT</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Bus Configuration Bar */}
-        <div className="pt-3 flex flex-wrap items-center gap-3">
-          <Field label="Slave ID:">
-            <input type="number" min="1" max="247" value={slaveId}
-              onChange={(e) => { const v = Number(e.target.value); setSlaveId(v); client.slaveId = v; }}
-              className={`w-16 ${inputCls}`} />
-          </Field>
-          <Field label="Baud:">
-            <select value={baudRate} onChange={(e) => setBaudRate(Number(e.target.value))} disabled={isConnected} className={inputCls}>
-              {BAUDS.map((b) => <option key={b} value={b}>{b} bps</option>)}
-            </select>
-          </Field>
-          <Field label="Parity:">
-            <select value={parity} onChange={(e) => setParity(e.target.value)} disabled={isConnected} className={inputCls}>
-              <option value="none">None</option>
-              <option value="even">Even</option>
-              <option value="odd">Odd</option>
-            </select>
-          </Field>
-          <Field label="Stop bits:">
-            <select value={stopBits} onChange={(e) => setStopBits(Number(e.target.value))} disabled={isConnected} className={inputCls}>
-              <option value={1}>1</option>
-              <option value={2}>2</option>
-            </select>
-          </Field>
-          <Field label="Timeout:">
-            <input type="number" min="50" max="10000" step="50" value={timeoutMs} onChange={(e) => setTimeoutMs(Number(e.target.value))} className={`w-20 ${inputCls}`} />
-            <span className="text-slate-500">ms</span>
-          </Field>
-          <Field label="Retries:">
-            <input type="number" min="0" max="5" value={retries} onChange={(e) => setRetries(Number(e.target.value))} className={`w-14 ${inputCls}`} />
-          </Field>
-          <span className="text-[10px] text-slate-500 ml-auto">
-            Protocol: <strong className="text-amber-400">Modbus RTU (CRC-16, 8-{{ none: 'N', even: 'E', odd: 'O' }[parity]}-{stopBits})</strong>
+    <ProductShell
+      title="Modbus Master"
+      subtitle="RTU and ASCII poll station for coils, discrete inputs, holding and input registers"
+      icon={Activity}
+      accent="indigo"
+      surface="brushed"
+      brand="MB-MASTER"
+      status={status}
+      actions={actions}
+      toolbar={toolbar}
+      footer={(
+        <>
+          <span data-testid="mb-counters" className="tabular-nums">
+            Tx <b className="text-slate-100">{stats.sent}</b> · OK <b className="text-emerald-300">{stats.ok}</b> · Err <b className={errorCount ? 'text-rose-300' : 'text-slate-100'}>{errorCount}</b>
+            {' '}(timeout {stats.timeouts}, CRC {stats.crcErrors}, exception {stats.exceptions}, ID/FC {stats.mismatches})
           </span>
-        </div>
-
-        {/* Read configuration + poll controls */}
-        <div className="pt-3 flex flex-wrap items-center gap-3">
-          <Field label="Table:">
-            <select value={table}
-              onChange={(e) => { setTable(e.target.value); setRows([]); setBitRows([]); setPollError(''); setQuantity((q) => Math.min(q, READ_TABLES[e.target.value].max)); }}
-              className={inputCls}>
-              {Object.entries(READ_TABLES).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}
-            </select>
-          </Field>
-          <Field label="Start:">
-            <input type="number" min="0" max="65535" value={startAddr} onChange={(e) => setStartAddr(Number(e.target.value))} className={`w-20 ${inputCls}`} />
-          </Field>
-          <Field label={`Qty (max ${tableInfo.max}):`}>
-            <input type="number" min="1" max={tableInfo.max} value={quantity} onChange={(e) => setQuantity(clampQty(e.target.value))} className={`w-20 ${inputCls}`} />
-          </Field>
-          <Field label="Interval:">
-            <input type="number" min="0" max="60000" step="100" value={pollMs} onChange={(e) => setPollMs(Number(e.target.value))} className={`w-20 ${inputCls}`} />
-            <span className="text-slate-500">ms</span>
-          </Field>
-
-          <button onClick={handleManualPoll} disabled={!isConnected} className={btnCls}>
-            <RotateCcw className="w-3 h-3" />
-            <span>POLL ONCE</span>
-          </button>
-
-          <button
-            onClick={() => setIsAutoPolling(!isAutoPolling)}
-            disabled={!isConnected || scanning}
-            className={`flex items-center gap-1 px-3 py-1 rounded border text-xs font-bold transition-all ${
-              isAutoPolling
-                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 shadow-emerald-glow'
-                : 'bg-slate-900 text-slate-400 border-slate-800'
-            } disabled:opacity-40`}
-          >
-            {isAutoPolling ? <Square className="w-3 h-3 text-rose-400 fill-rose-400" /> : <Play className="w-3 h-3 text-emerald-400 fill-emerald-400" />}
-            <span>{isAutoPolling ? `AUTO-POLLING (${pollMs} ms after each reply)` : 'START AUTO-POLL'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Data-source banner */}
-      {isConnected && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-cyan-500/10 border border-cyan-500/40 text-cyan-300 text-[11px] font-bold">
-          <Radio className="w-3.5 h-3.5 shrink-0" />
-          <span>LIVE RS-485 — slave {slaveId} at {baudRate} bps (8-{{ none: 'N', even: 'E', odd: 'O' }[parity]}-{stopBits}). Frames are CRC, slave-ID and function validated; an error line below means no valid reply.</span>
-        </div>
+          <span className="tabular-nums">Reply {fmtMs(stats.lastMs)} · min/avg/max {fmtMs(stats.minMs)} / {fmtMs(stats.avgMs)} / {fmtMs(stats.maxMs)}</span>
+          <button type="button" onClick={() => { active.resetStats(); setStatsTick((n) => n + 1); }} className="rounded border border-slate-700 px-1.5 hover:bg-slate-800">Reset counters</button>
+          <span className="ml-auto">{sample ? 'Sample bus' : isLinked ? lineText : `${lineText} (not linked)`} · {framing.toUpperCase()}</span>
+        </>
       )}
-
-      {/* Result table */}
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
-          <span className="font-bold text-slate-200 text-xs flex items-center gap-1.5">
-            <Layers className="w-4 h-4 text-cyan-400" />
-            <span>{tableInfo.label.toUpperCase()}</span>
-          </span>
-          <span className="text-[10px] text-slate-500">
-            {modiconNumber(table, Number(startAddr) || 0)} - {modiconNumber(table, (Number(startAddr) || 0) + quantity - 1)}
-          </span>
-        </div>
-
-        {pollError && (
-          <div className="flex items-center gap-2 text-[11px] text-rose-300 bg-rose-950/30 border border-rose-500/40 rounded-lg p-2">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span>{pollError}</span>
-          </div>
-        )}
-
-        <div className="overflow-x-auto">
-          {tableInfo.bits ? (
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="text-[10px] text-slate-500 border-b border-slate-800">
-                  <th className="p-2 font-bold">ADDRESS</th>
-                  <th className="p-2 font-bold">NUMBER</th>
-                  <th className="p-2 font-bold">STATE</th>
-                </tr>
-              </thead>
-              <tbody>
-                {bitRows.map((b) => (
-                  <tr key={b.address} className="border-b border-slate-900/60">
-                    <td className="p-2 text-cyan-400 font-bold">{b.address}</td>
-                    <td className="p-2 text-slate-400">{b.number}</td>
-                    <td className={`p-2 font-bold ${b.on ? 'text-emerald-400' : 'text-slate-500'}`}>{b.on ? 'ON (1)' : 'OFF (0)'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="text-[10px] text-slate-500 border-b border-slate-800">
-                  <th className="p-2 font-bold">ADDRESS</th>
-                  <th className="p-2 font-bold">REGISTER</th>
-                  <th className="p-2 font-bold">LABEL</th>
-                  <th className="p-2 font-bold">TYPE</th>
-                  <th className="p-2 font-bold text-right">RAW HEX</th>
-                  <th className="p-2 font-bold text-right">UINT16</th>
-                  <th className="p-2 font-bold text-right">INT16</th>
-                  <th className="p-2 font-bold text-right">VALUE</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.address} className="border-b border-slate-900/60 hover:bg-slate-900/30 transition-colors">
-                    <td className="p-2 text-cyan-400 font-bold">{r.address}</td>
-                    <td className="p-2 text-slate-400">{r.registerNumber}</td>
-                    <td className="p-2 font-semibold text-slate-200">{r.label}</td>
-                    <td className="p-2 text-slate-400">{r.type}</td>
-                    <td className="p-2 text-amber-300 text-right">{r.hex}</td>
-                    <td className="p-2 text-slate-300 text-right">{r.words.length === 1 ? r.rawUint16 : '-'}</td>
-                    <td className="p-2 text-slate-300 text-right">{r.words.length === 1 ? r.int16 : '-'}</td>
-                    <td className="p-2 font-extrabold text-emerald-400 text-right">{r.mapped ? r.display : `${r.rawUint16}`}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        {/* Stats + CSV */}
-        <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400 pt-1">
-          <span>Sent {stats.sent}</span>
-          <span className="text-emerald-400">OK {stats.ok}</span>
-          <span className="text-amber-400">Timeouts {stats.timeouts}</span>
-          <span className="text-rose-400">CRC {stats.crcErrors}</span>
-          <span className="text-rose-400">Exceptions {stats.exceptions}</span>
-          <span className="text-rose-400">ID/FC mismatch {stats.mismatches}</span>
-          <span>Response min/avg/max {fmtMs(stats.minMs)} / {fmtMs(stats.avgMs)} / {fmtMs(stats.maxMs)}</span>
-          <button onClick={() => { client.resetStats(); setStats({ ...client.stats }); }} className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">reset</button>
-          <label className="flex items-center gap-1 ml-auto">
-            <input type="checkbox" checked={logging} onChange={(e) => setLogging(e.target.checked)} />
-            <span>Log polls to CSV ({logCount} rows)</span>
-          </label>
-          <button onClick={downloadCsv} disabled={logCount === 0} className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 disabled:opacity-40">Download CSV</button>
-          <button onClick={() => { logRef.current = []; setLogCount(0); }} disabled={logCount === 0} className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 disabled:opacity-40">Clear</button>
-        </div>
-      </div>
-
-      {/* Register map */}
-      {!tableInfo.bits && (
-        <details className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl">
-          <summary className="font-bold text-slate-200 text-xs cursor-pointer">REGISTER MAP ({map.ranges.length} ranges{map.ranges.length === 0 ? ', generic labels' : `, ${map.name}`})</summary>
-          <div className="space-y-2 pt-3">
-            <p className="text-[11px] text-slate-400">
-              Give a register range a type, word order, scale, offset, unit and label. Unmapped registers stay as generic &quot;Register N&quot; uint16 values.
-            </p>
-            {map.ranges.map((r, i) => (
-              <div key={i} className="flex flex-wrap items-center gap-2 text-[11px]">
-                <input type="number" min="0" max="65535" value={r.start} onChange={(e) => updateRange(i, { start: Number(e.target.value) })} className={`w-20 ${inputCls}`} title="start address" />
-                <select value={r.type || 'u16'} onChange={(e) => updateRange(i, { type: e.target.value })} className={inputCls}>
-                  {DATA_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-                </select>
-                <select value={r.wordOrder || 'ABCD'} onChange={(e) => updateRange(i, { wordOrder: e.target.value })} className={inputCls} title="word/byte order">
-                  {WORD_ORDERS.map((o) => <option key={o} value={o}>{o}</option>)}
-                </select>
-                {r.type === 'ascii' && (
-                  <input type="number" min="1" max="125" value={r.words || 1} onChange={(e) => updateRange(i, { words: Number(e.target.value) })} className={`w-16 ${inputCls}`} title="registers of text" />
-                )}
-                <input type="number" step="any" value={r.scale ?? 1} onChange={(e) => updateRange(i, { scale: e.target.value })} className={`w-20 ${inputCls}`} title="scale (multiply)" />
-                <input type="number" step="any" value={r.offset ?? 0} onChange={(e) => updateRange(i, { offset: e.target.value })} className={`w-20 ${inputCls}`} title="offset (add)" />
-                <input type="text" placeholder="unit" value={r.unit || ''} onChange={(e) => updateRange(i, { unit: e.target.value })} className={`w-16 ${inputCls}`} />
-                <input type="text" placeholder="label" value={r.label || ''} onChange={(e) => updateRange(i, { label: e.target.value })} className={`w-40 ${inputCls}`} />
-                <span className="text-slate-500">({typeWordCount(r.type || 'u16', r.words)} reg)</span>
-                <button onClick={() => setMap((m) => ({ ...m, ranges: m.ranges.filter((_, idx) => idx !== i) }))} className="px-1.5 rounded bg-slate-900 border border-slate-700 text-rose-300">remove</button>
-              </div>
-            ))}
-            <div className="flex flex-wrap items-center gap-2">
-              <button onClick={addRange} className={btnCls}>+ range</button>
-              <button onClick={() => { setMap(EXAMPLE_SOLAR_INVERTER_MAP); setStartAddr(0); setQuantity(8); setTable('holding'); }} className={btnCls}>Load example: solar inverter</button>
-              <button onClick={() => setMap({ name: 'Untitled map', ranges: [] })} className={btnCls}>Clear map</button>
-              <button onClick={() => setMapJson(serializeRegisterMap(normalizedMapForView()))} className={btnCls}>Export JSON</button>
-              <button onClick={applyMapJson} className={btnCls}>Import JSON</button>
-            </div>
-            <textarea
-              value={mapJson}
-              onChange={(e) => setMapJson(e.target.value)}
-              rows={4}
-              placeholder='{"name":"My meter","ranges":[{"start":0,"type":"f32","wordOrder":"CDAB","scale":1,"unit":"V","label":"Voltage"}]}'
-              className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-[11px] font-mono text-slate-200"
-            />
-            {mapError && <span className="text-[11px] text-rose-400">{mapError}</span>}
-          </div>
-        </details>
+    >
+      {sample && (
+        <DemoBanner className="shrink-0 !py-1.5">Sample slave with invented registers. No serial port is used; writes and line settings are off.</DemoBanner>
       )}
+      {(lost || notice) && <div role="alert" className="shrink-0 rounded-lg border border-rose-500/50 bg-rose-500/10 p-2 text-xs font-bold text-rose-200">{lost || notice}</div>}
 
-      {/* Write panel */}
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3">
-        <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-          <span className="font-bold text-slate-200 text-xs flex items-center gap-1.5">
-            <Edit3 className="w-4 h-4 text-amber-400" />
-            <span>WRITE (FC05 / FC06 / FC15 / FC16)</span>
-          </span>
-          {writeFeedback && (
-            <span className={`text-[10px] font-bold flex items-center gap-1 ${writeFeedback.includes('FAILED') ? 'text-rose-400' : 'text-emerald-400'}`}>
-              {writeFeedback.includes('FAILED') ? <AlertTriangle className="w-3 h-3" /> : <Check className="w-3 h-3" />}
-              <span>{writeFeedback}</span>
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <Field label="Function:">
-            <select value={writeKind} onChange={(e) => setWriteKind(e.target.value)} className={inputCls}>
-              <option value="fc06">FC06 single register</option>
-              <option value="fc16">FC16 multiple registers</option>
-              <option value="fc05">FC05 single coil</option>
-              <option value="fc15">FC15 multiple coils</option>
-            </select>
-          </Field>
-          <Field label="Address:">
-            <input type="text" placeholder="0" value={writeAddr} onChange={(e) => setWriteAddr(e.target.value)} className={`w-24 ${inputCls}`} />
-          </Field>
-          {writeKind === 'fc16' && (
-            <>
-              <Field label="Type:">
-                <select value={writeType} onChange={(e) => setWriteType(e.target.value)} className={inputCls}>
-                  {['u16', 'i16', 'u32', 'i32', 'f32', 'f64'].map((t) => <option key={t} value={t}>{t}</option>)}
-                </select>
-              </Field>
-              <Field label="Order:">
-                <select value={writeOrder} onChange={(e) => setWriteOrder(e.target.value)} className={inputCls}>
-                  {WORD_ORDERS.map((o) => <option key={o} value={o}>{o}</option>)}
-                </select>
-              </Field>
-            </>
-          )}
-          <Field label={writeKind === 'fc05' ? 'State (0/1):' : writeKind === 'fc15' ? 'Bits (e.g. 1 0 1):' : writeKind === 'fc16' ? 'Values (space/comma separated):' : 'Value (uint16):'}>
-            <input type="text" value={writeValue} onChange={(e) => setWriteValue(e.target.value)} className={`w-56 ${inputCls}`} />
-          </Field>
-          <button
-            onClick={handleWrite}
-            disabled={!isConnected}
-            className="px-4 py-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs shadow-amber-glow transition-all disabled:opacity-40"
-          >
-            WRITE
-          </button>
-        </div>
-      </div>
-
-      {/* Device info + slave scan */}
-      <div className="bg-[#030712] border border-cyber-border rounded-xl p-4 shadow-xl space-y-3">
-        <div className="flex items-center gap-1.5 pb-2 border-b border-slate-800 font-bold text-slate-200 text-xs">
-          <Search className="w-4 h-4 text-cyan-400" />
-          <span>DEVICE INFO &amp; SLAVE-ID SCAN</span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button onClick={() => readDeviceInfo('fc17')} disabled={!isConnected} className={btnCls}>Report Server ID (FC17)</button>
-          <button onClick={() => readDeviceInfo('fc2b')} disabled={!isConnected} className={btnCls}>Read Device ID (FC43/14)</button>
-          {info && <span className="text-[11px] text-slate-300">{info}</span>}
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <Field label="Scan from:">
-            <input type="number" min="1" max="247" value={scanFrom} onChange={(e) => setScanFrom(Number(e.target.value))} disabled={scanning} className={`w-16 ${inputCls}`} />
-          </Field>
-          <Field label="to:">
-            <input type="number" min="1" max="247" value={scanTo} onChange={(e) => setScanTo(Number(e.target.value))} disabled={scanning} className={`w-16 ${inputCls}`} />
-          </Field>
-          {!scanning ? (
-            <button onClick={startScan} disabled={!isConnected} className={btnCls}>SCAN SLAVE IDs</button>
-          ) : (
-            <button onClick={stopScan} className="flex items-center gap-1 px-3 py-1 rounded bg-slate-900 border border-rose-500 text-rose-400 text-xs font-bold">
-              <Square className="w-3 h-3 fill-current" /><span>STOP SCAN</span>
+      {/* Function, address, quantity, scan rate */}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1.5">
+        <div role="group" aria-label="Function" className="flex flex-wrap items-center gap-1">
+          <span className={`${LABEL} mr-1`}>Read</span>
+          {READ_KEYS.map(([key, code, name]) => (
+            <button key={key} type="button" data-testid={`mb-fc${code}`} aria-pressed={table === key} title={READ_TABLES[key].label} onClick={() => pickTable(key)} className={functionKey(table === key)}>
+              <span className="text-indigo-300">{code}</span> {name}
             </button>
-          )}
-          <span className="text-[11px] text-slate-400">{scanProgress}</span>
+          ))}
+          <span className={`${LABEL} ml-2 mr-1`}>Write</span>
+          {WRITE_KEYS.map(([fc, code]) => (
+            <button key={fc} type="button" data-testid={`mb-fc${code}`} title={`Open the FC${code} write dialog`} disabled={!ready} onClick={() => openWrite(fc)} className={`${functionKey(false)} disabled:opacity-50`}>
+              {code}
+            </button>
+          ))}
         </div>
-        <p className="text-[10px] text-slate-500">
-          The scan probes each ID with a one-register read of the selected table and start address; a valid exception reply also counts as a device. Unanswered IDs wait for the timeout (capped at 300 ms), so a full 1-247 scan can take over a minute.
-        </p>
-        {scanFound.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {scanFound.map((f) => (
-              <button key={f.slaveId} onClick={() => { setSlaveId(f.slaveId); client.slaveId = f.slaveId; }}
-                className="px-2 py-1 rounded bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold"
-                title={f.message}>
-                Slave {f.slaveId} ({f.kind === 'ok' ? 'replied' : 'exception reply'})
-              </button>
-            ))}
-          </div>
-        )}
+        <Field label="Addr">
+          <input type="number" min="0" max="65535" value={startAddr} onChange={(e) => { setStartAddr(Number(e.target.value)); resetData(); }} data-testid="mb-address" className={`${FIELD} w-20 font-bold`} />
+        </Field>
+        <Field label="Qty">
+          <input type="number" min="1" max={READ_TABLES[table].max} value={quantity} onChange={(e) => setQuantity(Math.max(1, Math.min(READ_TABLES[table].max, Math.floor(Number(e.target.value)) || 1)))} data-testid="mb-quantity" title={`1 to ${READ_TABLES[table].max}`} className={`${FIELD} w-20 font-bold`} />
+        </Field>
+        <Field label="Every ms">
+          <input type="number" min="0" max="60000" step="100" value={pollMs} onChange={(e) => setPollMs(Number(e.target.value))} className={`${FIELD} w-20`} />
+        </Field>
+        <ToolbarButton icon={RefreshCw} label="Poll once" onClick={handleManualPoll} disabled={!ready || !!working || polling} title={ready ? 'Send one read' : 'Connect or load the sample first'} />
       </div>
-    </div>
+
+      <SplitPane
+        initial={0.62}
+        min={280}
+        left={(
+          <section aria-label="Register grid" className="flex min-h-[20rem] flex-1 flex-col overflow-hidden rounded-lg border border-slate-800 bg-slate-950/60">
+            <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-800 bg-slate-900 px-2 py-1">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-100">{READ_TABLES[table].label}</h3>
+              <span className="tabular-nums text-slate-400">{modiconNumber(table, startAddr || 0)}-{modiconNumber(table, (startAddr || 0) + quantity - 1)}</span>
+              <span className="text-slate-400">Map: <b className="text-slate-200">{map.ranges.length ? map.name : 'none (generic)'}</b></span>
+              <span className="ml-auto flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1 text-slate-300">
+                  <input type="checkbox" checked={logging} onChange={(e) => setLogging(e.target.checked)} />
+                  Log CSV ({logCount})
+                </label>
+                <ToolbarButton icon={Download} title="Download CSV log" onClick={() => download(`modbus-log-${Date.now()}.csv`, pollLogToCsv(logRef.current), 'text/csv')} disabled={!logCount} />
+                <ToolbarButton icon={Trash2} title="Clear CSV log" onClick={() => { logRef.current = []; setLogCount(0); }} disabled={!logCount} />
+              </span>
+            </header>
+            {pollError && <div role="alert" className="shrink-0 border-b border-rose-500/40 bg-rose-500/10 px-2 py-1 font-bold text-rose-200">{pollError}{data ? ' (grid shows the last good reply)' : ''}</div>}
+            <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+              {!data && !ready && (
+                <EmptyState
+                  icon={Cable}
+                  title="No slave on the line"
+                  body={portConnected
+                    ? 'The serial port is open. Set the slave ID and line settings to match the device, then press Connect.'
+                    : 'Plug in a USB-to-RS485 adapter, wire A, B and ground to the device, then open its serial port. Or explore with the sample slave.'}
+                />
+              )}
+              {!data && ready && !pollError && <p className="p-4 text-slate-300">Press Poll once or Start polling to read {quantity} from address {startAddr}.</p>}
+              {data?.words && <RegisterGrid rows={rows} history={history} changed={changed} selected={selected} onSelect={(a) => { setSelected(a); }} onFormat={formatRegister} onWrite={writableTable && data.table === 'holding' ? writeRow : null} />}
+              {data?.bits && <BitGrid start={data.addr} bits={data.bits} numberOf={(a) => modiconNumber(data.table, a)} selected={selected} onSelect={setSelected} onWrite={data.table === 'coils' ? writeRow : null} />}
+            </div>
+            {data && <div className="shrink-0 border-t border-slate-800 px-2 py-1 text-slate-400">{dataInfo.bits ? data.table === 'coils' ? 'Double-click a coil to write it.' : 'Discrete inputs are read-only.' : data.table === 'holding' ? 'Choose type and byte order per row. Double-click a value to write it.' : 'Choose type and byte order per row. Input registers are read-only.'}</div>}
+          </section>
+        )}
+        right={(
+          <section aria-label="Inspector" className="flex min-h-[20rem] flex-1 flex-col overflow-hidden rounded-lg border border-slate-800 bg-slate-950/60">
+            <div role="tablist" aria-label="Inspector panes" className="flex shrink-0 flex-wrap border-b border-slate-800 bg-slate-900">
+              {TABS.map(([id, label]) => (
+                <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`border-b-2 px-2.5 py-1.5 text-xs font-bold uppercase tracking-wide ${tab === id ? 'border-indigo-400 text-indigo-300' : 'border-transparent text-slate-300 hover:text-slate-50'}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div role="tabpanel" className="min-h-0 flex-1 overflow-auto">
+              {tab === 'traffic' && (
+                <>
+                  <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-950 px-2 py-1">
+                    <label className="flex items-center gap-1 text-slate-300"><input type="checkbox" checked={errorsOnly} onChange={(e) => setErrorsOnly(e.target.checked)} /> Errors only</label>
+                    <span className="ml-auto" />
+                    <ToolbarButton icon={Download} label="Save log" onClick={downloadTraffic} disabled={!traffic.length} />
+                    <ToolbarButton icon={Trash2} label="Clear" onClick={() => setTraffic([])} disabled={!traffic.length} />
+                  </div>
+                  <TrafficLog entries={shownTraffic} ascii={ascii && !sample} />
+                </>
+              )}
+              {tab === 'detail' && <RegisterDetail row={selectedRow} series={selectedRow ? history[selectedRow.address] : null} />}
+              {tab === 'maps' && (
+                <div className="space-y-3 p-2">
+                  <div>
+                    <div className={LABEL}>This map</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <input value={map.name} onChange={(e) => setMap((m) => ({ ...m, name: e.target.value }))} aria-label="Map name" className={`${FIELD} w-44`} />
+                      <ToolbarButton label="Save map" onClick={storeMap} disabled={!map.ranges.length} title={map.ranges.length ? 'Keep in this browser' : 'Name or type a register first'} />
+                      <ToolbarButton label="+ range" onClick={() => setMap((m) => ({ ...m, ranges: [...m.ranges, { start: Number(startAddr) || 0, type: 'u16', wordOrder: 'ABCD', scale: 1, offset: 0, unit: '', label: '' }] }))} />
+                      <ToolbarButton label="Clear map" onClick={() => loadMap(EMPTY_MAP)} disabled={!map.ranges.length} />
+                    </div>
+                  </div>
+                  {map.ranges.length > 0 && (
+                    <table className="w-full border-collapse" data-testid="mb-ranges">
+                      <thead>
+                        <tr className="text-left text-slate-300">
+                          {['Start', 'Type', 'Order', 'Scale', 'Offset', 'Unit', ''].map((h, i) => <th key={i} className="px-0.5 font-bold">{h}</th>)}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {map.ranges.map((r, i) => (
+                          <tr key={i} className="border-t border-slate-800">
+                            <td className="p-0.5"><input type="number" min="0" max="65535" value={r.start} onChange={(e) => updateRange(i, { start: Number(e.target.value) })} aria-label="start address" className={`${FIELD} w-16`} /></td>
+                            <td className="p-0.5"><select value={r.type || 'u16'} onChange={(e) => updateRange(i, { type: e.target.value })} aria-label="type" className={FIELD}>{DATA_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}</select></td>
+                            <td className="p-0.5"><select value={r.wordOrder || 'ABCD'} onChange={(e) => updateRange(i, { wordOrder: e.target.value })} aria-label="word order" className={FIELD}>{WORD_ORDERS.map((o) => <option key={o} value={o}>{o}</option>)}</select></td>
+                            <td className="p-0.5"><input type="number" step="any" value={r.scale ?? 1} onChange={(e) => updateRange(i, { scale: e.target.value })} aria-label="scale" className={`${FIELD} w-16`} /></td>
+                            <td className="p-0.5"><input type="number" step="any" value={r.offset ?? 0} onChange={(e) => updateRange(i, { offset: e.target.value })} aria-label="offset" className={`${FIELD} w-14`} /></td>
+                            <td className="p-0.5">
+                              {r.type === 'ascii'
+                                ? <input type="number" min="1" max="125" value={r.words || 1} onChange={(e) => updateRange(i, { words: Number(e.target.value) })} aria-label="registers of text" title="registers of text" className={`${FIELD} w-14`} />
+                                : <input value={r.unit || ''} onChange={(e) => updateRange(i, { unit: e.target.value })} aria-label="unit" className={`${FIELD} w-14`} />}
+                            </td>
+                            <td className="p-0.5 text-right">
+                              <ToolbarButton icon={Trash2} title={`Remove range at ${r.start}`} onClick={() => setMap((m) => ({ ...m, ranges: m.ranges.filter((_, idx) => idx !== i) }))} />
+                              <span className="sr-only">{typeWordCount(r.type || 'u16', r.words)} registers</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                  <div>
+                    <div className={LABEL}>Saved maps</div>
+                    {savedMaps.length === 0 && <p className="text-slate-400">None saved in this browser yet.</p>}
+                    <ul className="mt-1 divide-y divide-slate-800">
+                      {savedMaps.map((m) => (
+                        <li key={m.name} className="flex items-center gap-2 py-0.5">
+                          <span className="min-w-0 flex-1 truncate text-slate-100">{m.name} <span className="text-slate-400">({m.ranges.length})</span></span>
+                          <ToolbarButton label="Load" onClick={() => loadMap(m)} />
+                          <ToolbarButton icon={Trash2} title={`Delete ${m.name}`} onClick={() => setSavedMaps(deleteMap(m.name))} />
+                        </li>
+                      ))}
+                    </ul>
+                    <ToolbarButton label="Load example: solar inverter" onClick={() => { loadMap(EXAMPLE_SOLAR_INVERTER_MAP); setStartAddr(0); setQuantity(8); pickTable('holding'); }} />
+                  </div>
+                  <div>
+                    <div className={LABEL}>Map file (JSON)</div>
+                    <div className="my-1 flex flex-wrap items-center gap-1.5">
+                      <ToolbarButton label="Export JSON" onClick={() => setMapJson(serializeRegisterMap(viewMap))} />
+                      <ToolbarButton label="Import JSON" onClick={() => importMap(mapJson)} disabled={!mapJson.trim()} />
+                      <ToolbarButton icon={Download} label="File" title="Download this map" onClick={() => download('modbus-map.json', serializeRegisterMap(viewMap), 'application/json')} />
+                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-700 px-2 py-1 font-bold uppercase text-slate-300 hover:bg-slate-800">
+                        <Upload className="h-3.5 w-3.5" /> Open file
+                        <input type="file" accept=".json,application/json" data-testid="mb-map-file" className="sr-only" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { const text = await f.text(); setMapJson(text); importMap(text); } }} />
+                      </label>
+                    </div>
+                    <textarea value={mapJson} onChange={(e) => setMapJson(e.target.value)} rows={4} aria-label="Register map JSON" placeholder='{"name":"My meter","ranges":[{"start":0,"type":"f32","wordOrder":"CDAB","unit":"V","label":"Voltage"}]}' className={`${FIELD} w-full`} />
+                    {mapError && <p role="alert" className="font-bold text-rose-300">{mapError}</p>}
+                  </div>
+                </div>
+              )}
+              {tab === 'bus' && (
+                <div className="space-y-4 p-2">
+                  <div className="space-y-1.5">
+                    <div className={LABEL}>Slave ID scan</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Field label="From"><input type="number" min="1" max="247" value={scanFrom} onChange={(e) => setScanFrom(Number(e.target.value))} disabled={!!working} className={`${FIELD} w-16`} /></Field>
+                      <Field label="to"><input type="number" min="1" max="247" value={scanTo} onChange={(e) => setScanTo(Number(e.target.value))} disabled={!!working} className={`${FIELD} w-16`} /></Field>
+                      {working === 'Scanning'
+                        ? <ToolbarButton variant="danger" icon={Square} label="Stop scan" onClick={() => { signal.current.aborted = true; }} />
+                        : <ToolbarButton icon={Search} label="Scan slave IDs" onClick={startScan} disabled={!ready || !!working} title={ready ? 'Probe each ID once' : 'Connect or load the sample first'} />}
+                    </div>
+                    <p className="text-slate-300">{scanProgress}</p>
+                    {scanFound.length > 0 && (
+                      <ul className="divide-y divide-slate-800" data-testid="mb-found">
+                        {scanFound.map((f) => (
+                          <li key={f.slaveId} className="flex items-center gap-2 py-0.5">
+                            <b className="text-emerald-300">Slave {f.slaveId}</b>
+                            <span className="flex-1 text-slate-300">{f.kind === 'ok' ? 'replied' : `answered with an exception (${f.message})`}</span>
+                            <ToolbarButton label="Use" onClick={() => { setSlaveId(f.slaveId); resetData(); }} />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <p className="text-slate-400">One-item read of the selected table at the address above; an exception reply also counts. Each silent ID waits up to 300 ms, so 1-247 can take over a minute.</p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className={LABEL}>Line-setting detection</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {working === 'Detecting'
+                        ? <ToolbarButton variant="danger" icon={Square} label="Stop detection" onClick={() => { signal.current.aborted = true; }} />
+                        : <ToolbarButton icon={Wand2} label="Detect baud and parity" onClick={autoDetect} disabled={!isLinked || !!working} title={sample ? SAMPLE_REASON : isLinked ? 'Try each setting against this slave ID' : 'Connect to a port first'} />}
+                    </div>
+                    <p className="text-slate-300">{detectText || (sample ? SAMPLE_REASON : 'Connect first. Tries 36 baud / parity / stop-bit settings against the slave ID above.')}</p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className={LABEL}>Device identification and link test</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ToolbarButton label="Report server ID (17)" onClick={() => readDeviceInfo('fc17')} disabled={!ready || !!working} />
+                      <ToolbarButton label="Device ID (43/14)" onClick={() => readDeviceInfo('fc2b')} disabled={!ready || !!working} />
+                      <ToolbarButton label="Loopback (08)" onClick={() => readDeviceInfo('fc08')} disabled={!ready || !!working} />
+                    </div>
+                    {info && <p data-testid="mb-info" className="break-words text-slate-100">{info}</p>}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+      />
+
+      {dialog && (
+        <WriteDialog
+          initial={dialog}
+          slaveId={Math.max(0, Math.min(255, Math.floor(slaveId) || 0))}
+          ascii={ascii && !sample}
+          blocked={sample ? 'Sample device: nothing is written. The frame shown is a preview only.' : isLinked ? (working ? `${working}.` : '') : 'Connect to a slave first.'}
+          feedback={writeFeedback}
+          onSend={sendWrite}
+          onClose={() => setDialog(null)}
+        />
+      )}
+    </ProductShell>
   );
 }

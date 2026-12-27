@@ -29,13 +29,13 @@ function Histogram({ title, data, color }) {
   const max = Math.max(1, ...data.map((d) => d.count));
   return (
     <div className="px-3 py-2 rounded-lg border border-slate-800 bg-slate-950 min-w-0">
-      <div className="text-[10px] text-slate-500 mb-1">{title}</div>
-      {data.length === 0 ? <div className="text-[11px] text-slate-600">no data</div> : (
+      <div className="text-xs text-slate-400 mb-1">{title}</div>
+      {data.length === 0 ? <div className="text-xs text-slate-400">no data</div> : (
         <div className="flex items-end gap-1 h-14" role="img" aria-label={title}>
           {data.map((d) => (
             <div key={d.key} className="flex-1 min-w-[10px] flex flex-col items-center justify-end h-full" title={`${d.key}: ${d.count}`}>
               <div className={`w-full rounded-t ${color}`} style={{ height: Math.max(4, Math.round((d.count / max) * 100)) + '%' }} />
-              <span className="text-[8px] text-slate-500 mt-0.5 truncate max-w-full">{d.key}</span>
+              <span className="text-xs text-slate-400 mt-0.5 truncate max-w-full">{d.key}</span>
             </div>
           ))}
         </div>
@@ -44,7 +44,7 @@ function Histogram({ title, data, color }) {
   );
 }
 
-export default function PigletGeoPanel({ rows, name = 'warhog-log' }) {
+export default function PigletGeoPanel({ rows, name = 'warhog-log', tiles = true }) {
   const mapEl = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
@@ -58,12 +58,13 @@ export default function PigletGeoPanel({ rows, name = 'warhog-log' }) {
     if (!leafletOk || !mapEl.current || mapRef.current) return undefined;
     try {
       const map = L.map(mapEl.current, { zoomControl: true, attributionControl: false, preferCanvas: true });
-      L.tileLayer(TILE_URL, { maxZoom: 16 }).addTo(map);
+      if (tiles) L.tileLayer(TILE_URL, { maxZoom: 16 }).addTo(map);
+      else L.control.scale({ imperial: false }).addTo(map);
       layerRef.current = L.layerGroup().addTo(map);
       mapRef.current = map;
     } catch (e) { console.warn('Piglet map init:', e); }
     return () => { if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; layerRef.current = null; } };
-  }, [leafletOk]);
+  }, [leafletOk, tiles]);
 
   useEffect(() => {
     const map = mapRef.current, layer = layerRef.current;
@@ -81,13 +82,13 @@ export default function PigletGeoPanel({ rows, name = 'warhog-log' }) {
       if (latlngs.length) map.fitBounds(latlngs, { padding: [20, 20], maxZoom: 16 });
       else map.setView([0, 0], 1);
     } catch (e) { console.warn('Piglet map draw:', e); }
-  }, [points]);
+  }, [points, tiles]);
 
-  const btn = 'inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-[11px] font-bold text-slate-200';
+  const btn = 'inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-bold text-slate-200';
   return (
     <div className="space-y-2" data-testid="piglet-geo-panel">
       <div className="grid grid-cols-1 @md:grid-cols-3 gap-2">
-        <Histogram title="Wi-Fi channel" data={hist.ch} color="bg-amber-500" />
+        <Histogram title="Wi-Fi channel" data={hist.ch} color="bg-orange-500" />
         <Histogram title="Wi-Fi security" data={hist.sec} color="bg-emerald-500" />
         <Histogram title="Wi-Fi vs BLE" data={hist.type} color="bg-sky-500" />
       </div>
@@ -98,12 +99,12 @@ export default function PigletGeoPanel({ rows, name = 'warhog-log' }) {
         <button type="button" className={btn} disabled={!fixCount} onClick={() => save(base + '.geojson', JSON.stringify(rowsToGeoJson(rows), null, 2), 'application/geo+json')}>
           <Download className="w-3 h-3" /> Export GeoJSON
         </button>
-        <span className="text-[11px] text-slate-500">
+        <span className="text-xs text-slate-400">
           {fixCount ? `${points.length.toLocaleString()} point${points.length === 1 ? '' : 's'} on the map` : 'No GPS fixes in this log'}
           {capped ? ` (strongest ${points.length.toLocaleString()} of ${total.toLocaleString()} shown; exports include all)` : ''}
         </span>
       </div>
-      <div ref={mapEl} data-testid="piglet-map" className="w-full h-64 rounded-lg border border-slate-800 bg-slate-950" />
+      <div ref={mapEl} data-testid="piglet-map" className="w-full h-64 isolate rounded-lg border border-slate-800 bg-slate-950" />
     </div>
   );
 }

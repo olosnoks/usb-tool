@@ -90,6 +90,21 @@ export async function runSignalSequence(port, steps, { sleep = realSleep, now = 
   return timings;
 }
 
+/**
+ * Line levels over time, for drawing: one segment per step with the levels the
+ * sequence holds during it. A line no step has set yet is null (the port keeps
+ * whatever it had).
+ */
+export function timingSegments(steps) {
+  let dtr = null;
+  let rts = null;
+  return steps.map((s) => {
+    if (s.dtr !== undefined) dtr = s.dtr;
+    if (s.rts !== undefined) rts = s.rts;
+    return { dtr, rts, waitMs: s.waitMs };
+  });
+}
+
 // ---- 1200-baud touch ----
 
 /**

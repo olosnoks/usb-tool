@@ -1,15 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { 
-  Send, 
-  Binary, 
-  CheckCircle, 
-  HelpCircle, 
-  BookmarkPlus, 
-  Trash2, 
-  Cpu, 
-  Sparkles,
-  ArrowRight
-} from 'lucide-react';
+import { Send, BookmarkPlus } from 'lucide-react';
 import { 
   parseHexInput, 
   formatBytesToHex, 
@@ -19,6 +9,7 @@ import {
   calculateXOR,
   calculateCRC16CCITT
 } from '../utils/checksums';
+import { BTN, BTN_ON, BTN_OFF, FIELD, LABEL } from './terminal/styles';
 
 const PRESET_FRAMES = [
   {
@@ -51,7 +42,8 @@ const PRESET_FRAMES = [
 export default function FrameInjector({
   isConnected,
   onSendRawBytes,
-  onLogMessage
+  onLogMessage,
+  disabledReason = ''
 }) {
   const [hexInput, setHexInput] = useState('01 03 00 00 00 02');
   const [algorithm, setAlgorithm] = useState('modbus-le'); // 'modbus-le' | 'modbus-be' | 'sum8' | 'twos-sum8' | 'xor' | 'ccitt' | 'none'
@@ -132,24 +124,22 @@ export default function FrameInjector({
 
   const handleTransmit = async () => {
     if (!calculation.valid || calculation.finalFrame.length === 0) return;
-    if (!isConnected) {
-      alert('Please connect to a serial port first.');
-      return;
-    }
+    if (!isConnected || disabledReason) return;
 
     try {
       await onSendRawBytes(calculation.finalFrame);
-      onLogMessage?.(`[FRAME INJECTED] Transmitted ${calculation.finalFrame.length} bytes: ${calculation.finalHex}`, 'tx');
+      onLogMessage?.(`[FRAME INJECTED] Transmitted ${calculation.finalFrame.length} bytes: ${calculation.finalHex}`, 'tx', calculation.finalFrame);
     } catch (err) {
       console.error(err);
       onLogMessage?.(`[INJECT ERROR] ${err.message}`, 'sys');
     }
   };
 
+  const [presetName, setPresetName] = useState('');
   const handleSavePreset = () => {
     if (!calculation.valid) return;
-    const name = prompt('Enter a label for this frame preset:', `Frame ${calculation.finalHex.slice(0, 12)}...`);
-    if (!name) return;
+    const name = presetName.trim() || `Frame ${calculation.finalHex.slice(0, 12)}`;
+    setPresetName('');
 
     const newPreset = {
       name,
@@ -177,48 +167,23 @@ export default function FrameInjector({
     setAlgorithm(preset.algorithm);
   };
 
+  const blocked = disabledReason || (!isConnected ? 'Connect a port to send frames.' : '');
+
   return (
-    <div className="bg-cyber-darkest border border-cyber-border rounded-xl shadow-xl p-4 flex flex-col gap-3 font-mono text-xs">
-      {/* Title */}
-      <div className="flex items-center justify-between pb-2 border-b border-cyber-border">
-        <div className="flex items-center gap-2">
-          <Binary className="w-4 h-4 text-cyber-cyan" />
-          <h2 className="font-bold text-slate-100 tracking-wider">IN-LINE HEX FRAME INJECTOR</h2>
-        </div>
-        <span className="text-[10px] px-2 py-0.5 rounded bg-slate-900 text-cyber-cyan border border-slate-800">
-          AUTO-CHECKSUM ENGINE
-        </span>
+    <div data-testid="terminal-injector" className="@container flex min-h-[300px] flex-1 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-950 text-xs">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 bg-slate-900/80 px-2 py-1.5">
+        <span className="font-bold uppercase tracking-wider text-slate-100">Frame sender</span>
+        <span className="text-slate-300">hex bytes plus checksum</span>
       </div>
-
-      {/* Input & Checksum Algo Selection */}
-      <div className="grid grid-cols-1 @md:grid-cols-3 gap-3">
-        {/* Hex Input */}
-        <div className="@md:col-span-2 space-y-1">
-          <label className="text-[10px] text-slate-400 uppercase tracking-wider block">
-            Payload Bytes (Hex / \x / Comma)
-          </label>
-          <input
-            type="text"
-            value={hexInput}
-            onChange={(e) => setHexInput(e.target.value)}
-            placeholder="01 03 00 00 00 02"
-            className="w-full bg-[#030712] border border-slate-800 rounded-lg px-3 py-2 text-cyber-amber font-mono font-bold outline-none focus:border-cyber-amber transition-all text-sm tracking-widest"
-          />
-          {calculation.error && (
-            <p className="text-[10px] text-rose-400 font-semibold">{calculation.error}</p>
-          )}
-        </div>
-
-        {/* Algorithm Selection */}
-        <div className="space-y-1">
-          <label className="text-[10px] text-slate-400 uppercase tracking-wider block">
-            Checksum / CRC Engine
-          </label>
-          <select
-            value={algorithm}
-            onChange={(e) => setAlgorithm(e.target.value)}
-            className="w-full bg-[#030712] border border-slate-800 rounded-lg px-2.5 py-2 text-slate-200 outline-none focus:border-cyber-cyan cursor-pointer text-xs"
-          >
+      <div className="flex min-h-0 flex-1 basis-0 flex-col gap-2 overflow-auto p-2">
+        <label className="flex flex-col gap-1">
+          <span className={LABEL}>Payload bytes (hex, \x or comma)</span>
+          <input type="text" value={hexInput} onChange={(e) => setHexInput(e.target.value)} placeholder="01 03 00 00 00 02" className={`${FIELD} py-1.5 text-sm font-bold tracking-widest`} />
+        </label>
+        {calculation.error && <p role="alert" className="text-rose-300">{calculation.error}</p>}
+        <label className="flex flex-col gap-1">
+          <span className={LABEL}>Checksum</span>
+          <select value={algorithm} onChange={(e) => setAlgorithm(e.target.value)} className={FIELD}>
             <option value="modbus-le">Modbus CRC-16 (Little Endian)</option>
             <option value="modbus-be">Modbus CRC-16 (Big Endian)</option>
             <option value="sum8">Sum8 (Additive Modulo 256)</option>
@@ -227,102 +192,39 @@ export default function FrameInjector({
             <option value="ccitt">CRC-16 CCITT (XMODEM)</option>
             <option value="none">None (Raw Payload Only)</option>
           </select>
-        </div>
-      </div>
-
-      {/* Real-time Computed Frame Preview */}
-      <div className="bg-[#030712] border border-slate-800 rounded-lg p-3 space-y-2">
-        <div className="flex items-center justify-between text-[11px] text-slate-400">
-          <span>FRAME TELEMETRY BREAKDOWN:</span>
-          <span>
-            Payload: <strong className="text-slate-200">{calculation.payloadBytes.length} B</strong> | 
-            Checksum: <strong className="text-cyber-cyan">{calculation.checksumBytes.length} B</strong> | 
-            Total: <strong className="text-cyber-amber">{calculation.finalFrame.length} B</strong>
-          </span>
-        </div>
-
-        {/* Final Packet Stream with Checksum Highlight */}
-        <div className="bg-slate-950 p-2.5 rounded border border-slate-900 font-mono text-xs flex flex-wrap items-center gap-1.5 min-h-[38px]">
+        </label>
+        <div data-testid="frame-preview" className="rounded border border-slate-700 bg-slate-900/60 p-2">
+          <div className="text-slate-300">Frame: {calculation.payloadBytes.length} B payload + {calculation.checksumBytes.length} B checksum = <b className="text-slate-100">{calculation.finalFrame.length} B</b></div>
           {calculation.valid ? (
-            <>
-              {/* Payload Bytes */}
-              <span className="text-cyber-amber font-semibold tracking-wider">
-                {calculation.payloadHex}
-              </span>
-
-              {/* Checksum Bytes Highlighted */}
-              {calculation.checksumHex && (
-                <span className="bg-cyan-500/20 text-cyber-cyan border border-cyan-500/40 px-1.5 py-0.5 rounded font-bold shadow-cyan-glow" title={calculation.checksumDesc}>
-                  {calculation.checksumHex}
-                </span>
-              )}
-            </>
-          ) : (
-            <span className="text-slate-600 italic">Enter valid hexadecimal bytes to inspect frame</span>
-          )}
+            <div className="mt-1 break-words text-sm leading-6">
+              <span className="text-slate-100">{calculation.payloadHex}</span>{' '}
+              {calculation.checksumHex && <span className="rounded bg-emerald-500/20 px-1 font-bold text-emerald-300">{calculation.checksumHex}</span>}
+            </div>
+          ) : <div className="mt-1 text-slate-300">Enter valid hex bytes to see the frame.</div>}
+          {calculation.checksumDesc && <div className="mt-1 text-emerald-300">{calculation.checksumDesc}</div>}
         </div>
-
-        {calculation.checksumDesc && (
-          <p className="text-[10px] text-cyber-cyan/90 font-mono">
-            &#10148; {calculation.checksumDesc}
-          </p>
-        )}
-      </div>
-
-      {/* Actions */}
-      <div className="flex items-center gap-2 pt-1">
-        <button
-          onClick={handleTransmit}
-          disabled={!calculation.valid || !isConnected}
-          className="flex-1 flex items-center justify-center gap-2 bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-400 hover:to-cyan-500 text-slate-950 py-2 rounded-lg font-bold text-xs tracking-wider uppercase transition-all shadow-cyan-glow disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          <Send className="w-3.5 h-3.5" />
-          <span>INJECT HEX FRAME TO SERIAL BUS</span>
+        <button type="button" onClick={handleTransmit} disabled={!calculation.valid || !!blocked} title={blocked || undefined} className={`${BTN} ${BTN_ON} justify-center py-1.5`}>
+          <Send className="h-3.5 w-3.5" /> INJECT HEX FRAME TO SERIAL BUS
         </button>
-
-        <button
-          onClick={handleSavePreset}
-          disabled={!calculation.valid}
-          title="Save as custom preset"
-          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs font-semibold transition-colors disabled:opacity-50"
-        >
-          <BookmarkPlus className="w-3.5 h-3.5 text-cyber-amber" />
-          <span>SAVE</span>
-        </button>
-      </div>
-
-      {/* Frame Presets Bank */}
-      <div className="border-t border-slate-900 pt-2 space-y-1.5">
-        <span className="text-[10px] text-slate-500 uppercase tracking-wider block font-bold">
-          HARDWARE FRAME PRESETS
-        </span>
-        <div className="flex flex-wrap gap-1.5">
-          {PRESET_FRAMES.map((preset, idx) => (
-            <button
-              key={idx}
-              onClick={() => applyPreset(preset)}
-              className="text-[11px] bg-slate-950 hover:bg-slate-900 border border-slate-800 text-slate-300 hover:text-cyber-amber px-2.5 py-1 rounded transition-colors"
-            >
-              {preset.name}
-            </button>
+        {blocked && <p className="text-amber-300">{blocked}</p>}
+        <div className="flex gap-1.5">
+          <input value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="Preset name (optional)" aria-label="Preset name" className={`${FIELD} min-w-0 flex-1`} />
+          <button type="button" onClick={handleSavePreset} disabled={!calculation.valid} title="Save as custom preset" className={`${BTN} ${BTN_OFF}`}><BookmarkPlus className="h-3.5 w-3.5" /> SAVE</button>
+        </div>
+        <span className={LABEL}>Frame presets</span>
+        <ul className="divide-y divide-slate-800 rounded border border-slate-800">
+          {PRESET_FRAMES.map((preset) => (
+            <li key={preset.name}>
+              <button type="button" onClick={() => applyPreset(preset)} className="w-full px-2 py-1 text-left text-slate-200 hover:bg-slate-800">{preset.name}</button>
+            </li>
           ))}
           {savedPresets.map((preset, idx) => (
-            <div key={`custom-${idx}`} className="flex items-center bg-slate-900 border border-amber-500/30 rounded text-[11px]">
-              <button
-                onClick={() => applyPreset(preset)}
-                className="px-2 py-1 text-cyber-amber hover:text-amber-200 font-semibold"
-              >
-                {preset.name}
-              </button>
-              <button
-                onClick={() => handleDeleteSavedPreset(idx)}
-                className="px-1.5 py-1 text-slate-500 hover:text-rose-400 border-l border-slate-800"
-              >
-                &times;
-              </button>
-            </div>
+            <li key={`custom-${idx}`} className="flex items-center">
+              <button type="button" onClick={() => applyPreset(preset)} className="min-w-0 flex-1 truncate px-2 py-1 text-left font-bold text-emerald-300 hover:bg-slate-800">{preset.name}</button>
+              <button type="button" onClick={() => handleDeleteSavedPreset(idx)} aria-label={`Delete preset ${preset.name}`} className="px-2 py-1 text-slate-300 hover:text-rose-300">&times;</button>
+            </li>
           ))}
-        </div>
+        </ul>
       </div>
     </div>
   );

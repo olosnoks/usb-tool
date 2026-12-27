@@ -7,7 +7,7 @@ export const RESOLVERS = {
   quad9: { label: 'dns.quad9.net', url: 'https://dns.quad9.net:5053/dns-query' },
 };
 
-export const RRTYPE = { 1: 'A', 2: 'NS', 5: 'CNAME', 6: 'SOA', 15: 'MX', 16: 'TXT', 28: 'AAAA', 43: 'DS', 48: 'DNSKEY', 257: 'CAA' };
+export const RRTYPE = { 1: 'A', 2: 'NS', 5: 'CNAME', 6: 'SOA', 15: 'MX', 16: 'TXT', 28: 'AAAA', 12: 'PTR', 43: 'DS', 48: 'DNSKEY', 257: 'CAA' };
 
 /** DNS RCODE (the DoH `Status` field) -> short name. */
 export const RCODE_NAME = { 0: 'NOERROR', 1: 'FORMERR', 2: 'SERVFAIL', 3: 'NXDOMAIN', 4: 'NOTIMP', 5: 'REFUSED' };
@@ -43,4 +43,24 @@ export async function doh(name, type, { resolver = 'google', fetchImpl = globalT
 export const dohProblem = (res) => (isResolverError(res.status) ? `${res.statusName} from ${RESOLVERS[res.resolver]?.label || res.resolver}` : null);
 
 /** Strip the quotes DoH puts around TXT strings and join split segments. */
-export const unquote = (s) => String(s).replace(/^"|"$/g, '').replace(/"\s+"/g, '');
+export const unquote = (s) => {
+  const t = String(s);
+  // Google returns bare text; Cloudflare/Quad9 return "seg1""seg2" or "seg1" "seg2".
+  if (!t.startsWith('"')) return t;
+  return t.replace(/^"|"$/g, '').replace(/"\s*"/g, '');
+};
+
+/**
+ * Some resolvers (cloudflare-dns.com) return CAA in the RFC 3597 generic form
+ * "\# <len> <hex bytes>". Decode it to the usual `flags tag "value"`; anything
+ * else is returned unchanged.
+ */
+export function decodeRdata(type, data) {
+  const s = String(data);
+  if (type !== 257 || !s.startsWith('\\#')) return s;
+  const bytes = s.split(/\s+/).slice(2).join('').match(/[0-9a-fA-F]{2}/g)?.map((h) => parseInt(h, 16)) || [];
+  const tagLen = bytes[1];
+  if (!tagLen || bytes.length < 2 + tagLen) return s;
+  const text = (a) => String.fromCharCode(...a);
+  return `${bytes[0]} ${text(bytes.slice(2, 2 + tagLen))} "${text(bytes.slice(2 + tagLen))}"`;
+}

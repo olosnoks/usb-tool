@@ -1,0 +1,2 @@
+# a damaged dump: line 2 has a bad byte
+12 01 10 02 ef 02 01 4g

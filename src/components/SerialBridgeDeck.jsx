@@ -1,331 +1,382 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, ArrowDownToLine, ArrowLeftRight, Download, FlaskConical, FolderOpen, Pause, Play, RotateCcw, Square, Trash2, X } from 'lucide-react';
+import { EmptyState, ProductShell, SplitPane, Toolbar, ToolbarButton, ToolbarSeparator } from './common/product';
+import { DemoBanner } from './common/DemoNotice';
 import { useSerial } from '../context/SerialContext';
-import { 
-  ArrowLeftRight, 
-  Play, 
-  Pause, 
-  Trash2, 
-  Download, 
-  Search, 
-  Radio, 
-  CheckCircle2, 
-  Clock, 
-  Share2, 
-  Sliders,
-  Cpu,
-  Plus,
-  Plug
-} from 'lucide-react';
+import {
+  AB, BA, LOG_LIMIT, bridgeLamp, bridgeStats, createBridgeRelay, filterFrames, groupFrames,
+  parseCapture, toCaptureCsv, toCaptureJson, toCapturePcap, toHex, watchPortLoss
+} from '../utils/serialBridge';
+import { BRIDGE_SAMPLE_ENTRIES, BRIDGE_SAMPLE_PORTS } from '../data/samples/bridgeSample';
+import { FIELD, FrameInspector, InjectBar, PortPane, RulesPane, StatsPane, Timeline, Wire, framing } from './bridge/BridgeViews';
 
+const SAMPLE_REASON = 'Sample device: nothing is sent.';
+const VIEWS = [['both', 'Both'], ['ascii', 'ASCII'], ['hex', 'Hex']];
+const DIRS = [['all', 'All'], [AB, 'A▶B'], [BA, 'A◀B']];
+const TABS = [['frame', 'Frame'], ['rules', 'Rules'], ['stats', 'Stats']];
+const GAPS = [0, 5, 20, 50, 200];
+
+function download(parts, type, name) {
+  const url = URL.createObjectURL(new Blob(parts, { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+/** initialSample / initialTab exist for tests and deep links. */
 export default function SerialBridgeDeck({
   boards = [],
-  bridgeConfig: parentBridgeConfig,
-  onToggleBridge: parentToggleBridge,
-  bridgeLog: parentBridgeLog,
-  onClearBridgeLog: parentClearBridgeLog,
-  onSendRawBytes,
-  onLogMessage
+  bridgeConfig: parentConfig,
+  onToggleBridge,
+  bridgeLog: parentLog,
+  onClearBridgeLog,
+  onLogMessage,
+  initialSample = false,
+  initialTab = 'frame'
 }) {
-  const [internalBoardAId, setInternalBoardAId] = useState(boards[0]?.id || '');
-  const [internalBoardBId, setInternalBoardBId] = useState(boards[1]?.id || '');
-  const [internalBridgeActive, setInternalBridgeActive] = useState(false);
-  const [internalBridgeLog, setInternalBridgeLog] = useState([]);
-  const [searchQuery, setSearchQuery] = useState('');
+  const { subscribeRx, sendRawToBoard, addNewBoard, connectBoard, disconnectBoard, updateBoard, hasWebSerialSupport, hasWebUsbSupport } = useSerial();
+
+  const [pickA, setPickA] = useState(boards[0]?.id || '');
+  const [pickB, setPickB] = useState(boards[1]?.id || '');
+  const [running, setRunning] = useState(false);
+  const [liveLog, setLiveLog] = useState([]);
+  const [lost, setLost] = useState(null); // { name, port }
+  const [error, setError] = useState('');
+  const [sample, setSample] = useState(initialSample);
+  const [replayed, setReplayed] = useState(initialSample ? BRIDGE_SAMPLE_ENTRIES.length : 0);
+  const [file, setFile] = useState(null); // { name, entries }
+  const [frozen, setFrozen] = useState(null);
+  const [view, setView] = useState('both');
+  const [dirFilter, setDirFilter] = useState('all');
+  const [query, setQuery] = useState('');
+  const [gap, setGap] = useState(20);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [tab, setTab] = useState(initialTab);
+  const [selectedId, setSelectedId] = useState(null);
+  const [rules, setRules] = useState([]);
+  const [delayAB, setDelayAB] = useState(0);
+  const [delayBA, setDelayBA] = useState(0);
+  const [draft, setDraft] = useState({ dir: AB, mode: 'text', value: '', ending: 'CRLF' });
+  const [, setTick] = useState(0);
 
-  const boardAId = parentBridgeConfig ? parentBridgeConfig.boardAId : internalBoardAId;
-  const boardBId = parentBridgeConfig ? parentBridgeConfig.boardBId : internalBoardBId;
-  const isBridgeActive = parentBridgeConfig ? parentBridgeConfig.active : internalBridgeActive;
-  const bridgeLog = parentBridgeLog || internalBridgeLog;
+  const idA = parentConfig ? parentConfig.boardAId : pickA;
+  const idB = parentConfig ? parentConfig.boardBId : pickB;
+  const active = parentConfig ? parentConfig.active : running;
+  const boardA = boards.find((b) => b.id === idA);
+  const boardB = boards.find((b) => b.id === idB);
 
-  const setBoardAId = (id) => {
-    if (parentToggleBridge) {
-      parentToggleBridge(id, boardBId, false);
-    } else {
-      setInternalBoardAId(id);
-    }
-  };
+  const setA = (id) => (onToggleBridge ? onToggleBridge(id, idB, false) : setPickA(id));
+  const setB = (id) => (onToggleBridge ? onToggleBridge(idA, id, false) : setPickB(id));
 
-  const setBoardBId = (id) => {
-    if (parentToggleBridge) {
-      parentToggleBridge(boardAId, id, false);
-    } else {
-      setInternalBoardBId(id);
-    }
-  };
-
-  const logContainerRef = useRef(null);
-
-  const { subscribeRx, sendRawToBoard, addNewBoard, connectBoard, updateBoard } = useSerial();
-
-  // Default the selectors as boards appear (e.g. after "+ Add serial port").
+  // Default the selectors as boards appear (e.g. after "+ Add serial port"). A
+  // running bridge is never moved to another board behind the user's back.
   useEffect(() => {
-    if (parentBridgeConfig) return;
+    if (parentConfig) return;
     const ids = boards.map((b) => b.id);
-    if (!ids.includes(internalBoardAId)) setInternalBoardAId(ids[0] || '');
-    if (!ids.includes(internalBoardBId) || internalBoardBId === internalBoardAId) {
-      setInternalBoardBId(ids.find((id) => id !== (ids.includes(internalBoardAId) ? internalBoardAId : ids[0])) || '');
+    if (running) {
+      if (!ids.includes(pickA) || !ids.includes(pickB)) {
+        setRunning(false);
+        setError('A port of the running bridge was closed, so the bridge stopped.');
+      }
+      return;
     }
-  }, [boards, parentBridgeConfig, internalBoardAId, internalBoardBId]);
+    const a = ids.includes(pickA) ? pickA : ids[0] || '';
+    if (a !== pickA) setPickA(a);
+    if (!ids.includes(pickB) || pickB === a) setPickB(ids.find((id) => id !== a) || '');
+  }, [boards, parentConfig, pickA, pickB, running]);
 
-  // The relay: while active, every chunk received on one board is written to
-  // the other and logged with its direction. (Used when no parent drives the
-  // bridge; nothing else in the app forwards bytes between ports.)
-  const sendToRef = useRef(sendRawToBoard);
-  sendToRef.current = sendRawToBoard;
-  const lastTsRef = useRef(0);
+  // Refs so the relay is built once per run, not on every render.
+  const sendRef = useRef(sendRawToBoard);
+  sendRef.current = sendRawToBoard;
+  const boardsRef = useRef(boards);
+  boardsRef.current = boards;
+  const configRef = useRef({});
+  configRef.current = { rules, delayAB, delayBA };
+  const relayRef = useRef(null);
+
+  // The relay: while running, every chunk received on one board is written to
+  // the other and logged. (A parent that drives the bridge does its own.)
   useEffect(() => {
-    if (parentBridgeConfig || !internalBridgeActive || !subscribeRx || !boardAId || !boardBId) return undefined;
-    const dec = new TextDecoder();
-    return subscribeRx((bytes, fromId) => {
-      let dir, toId;
-      if (fromId === boardAId) { dir = 'A->B'; toId = boardBId; }
-      else if (fromId === boardBId) { dir = 'B->A'; toId = boardAId; }
-      else return;
-      sendToRef.current(toId, bytes).catch((e) => onLogMessage?.(`[BRIDGE] write to ${toId} failed: ${e.message}`, 'sys'));
-      const now = Date.now();
-      const deltaMs = lastTsRef.current ? now - lastTsRef.current : 0;
-      lastTsRef.current = now;
-      const entry = {
-        id: `${now}-${Math.round(performance.now() * 1000)}`,
-        time: new Date(now).toTimeString().split(' ')[0] + '.' + String(now % 1000).padStart(3, '0'),
-        dir,
-        deltaMs,
-        hex: Array.from(bytes).map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' '),
-        text: dec.decode(bytes).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '.')
-      };
-      setInternalBridgeLog((prev) => [...prev.slice(-1999), entry]);
+    if (parentConfig || !running || !subscribeRx || !idA || !idB) return undefined;
+    const relay = createBridgeRelay({
+      idA,
+      idB,
+      send: (toId, bytes) => sendRef.current(toId, bytes),
+      canSend: (toId) => !!boardsRef.current.find((b) => b.id === toId)?.isConnected,
+      getConfig: () => configRef.current,
+      onEntry: (entry) => setLiveLog((prev) => [...prev.slice(-(LOG_LIMIT - 1)), entry]),
+      onFail: (id, message) => {
+        setLiveLog((prev) => prev.map((e) => (e.id === id ? { ...e, flag: 'failed' } : e)));
+        setError(`Forwarding failed: ${message}`);
+        onLogMessage?.(`[BRIDGE] forward failed: ${message}`, 'sys');
+      }
     });
-  }, [parentBridgeConfig, internalBridgeActive, subscribeRx, boardAId, boardBId]);
+    relayRef.current = relay;
+    const off = subscribeRx(relay.onRx);
+    return () => { off(); relay.stop(); relayRef.current = null; };
+  }, [parentConfig, running, subscribeRx, idA, idB]);
 
-  // Auto-scroll
+  // Unplugged adapters: stop relaying and say so.
+  useEffect(() => watchPortLoss({ A: boardA?.port, B: boardB?.port }, (side, port) => {
+    setRunning(false);
+    setLost({ name: `Port ${side}`, port });
+    // Close the dead port so the side offers Connect again.
+    disconnectBoard?.((side === 'A' ? boardA : boardB).id);
+  }), [boardA?.port, boardB?.port]);
+
   useEffect(() => {
-    if (autoScroll && logContainerRef.current) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+    if (!running) return;
+    const gone = [['A', boardA], ['B', boardB]].find(([, b]) => b && !b.isConnected);
+    if (gone) {
+      setRunning(false);
+      setLost({ name: `Port ${gone[0]}`, port: null });
     }
-  }, [bridgeLog, autoScroll]);
+  }, [running, boardA?.isConnected, boardB?.isConnected]);
 
-  const boardAx = boards.find(b => b.id === boardAId);
-  const boardBx = boards.find(b => b.id === boardBId);
-  const hasTwoBoards = !!boardAId && !!boardBId && boardAId !== boardBId;
-  const canStart = hasTwoBoards || isBridgeActive;
-  const notConnected = [boardAx, boardBx].filter((b) => b && !b.isConnected);
+  // A reconnected board clears the "lost" state.
+  const bothUp = !!boardA?.isConnected && !!boardB?.isConnected;
+  const stillLost = lost && !(bothUp && !(lost.port && [boardA.port, boardB.port].includes(lost.port)));
+
+  // Sample exchange, replayed row by row.
+  useEffect(() => {
+    if (!sample || replayed >= BRIDGE_SAMPLE_ENTRIES.length) return undefined;
+    const timer = setTimeout(() => setReplayed((n) => n + 1), 70);
+    return () => clearTimeout(timer);
+  }, [sample, replayed]);
+
+  // Keeps the byte rates falling back to zero when the line goes quiet.
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = setInterval(() => setTick((n) => n + 1), 500);
+    return () => clearInterval(timer);
+  }, [active]);
+
+  const source = sample ? BRIDGE_SAMPLE_ENTRIES.slice(0, replayed) : file ? file.entries : (parentLog || liveLog);
+  const entries = frozen || source;
+  const frames = groupFrames(entries, gap);
+  const shown = filterFrames(frames, { dir: dirFilter, query });
+  const stats = bridgeStats(entries, frames, sample || file ? Infinity : Date.now());
+  const selected = frames.find((f) => f.id === selectedId);
+
+  const scroller = useRef(null);
+  useEffect(() => {
+    if (autoScroll && !frozen && entries.length && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+  }, [entries.length, autoScroll, frozen, view]);
+
+  const ports = sample ? BRIDGE_SAMPLE_PORTS : { A: boardA, B: boardB };
+  const hasTwo = !!idA && !!idB && idA !== idB;
+  const canStart = !sample && (active || (hasTwo && bothUp));
+  const notConnected = [boardA, boardB].filter((b) => b && !b.isConnected);
   const guidance = boards.length < 2
     ? 'Only one port is available. Click "+ Add serial port" and pick the second device in the browser prompt.'
-    : !hasTwoBoards
+    : !hasTwo
       ? 'Choose two different boards for PORT A and PORT B.'
       : notConnected.length > 0
-        ? `Not connected yet: ${notConnected.map((b) => b.name).join(', ')}. Use Connect below before starting.`
+        ? `Not connected yet: ${notConnected.map((b) => b.name).join(', ')}. Press Connect on that side before starting.`
         : '';
+
+  // Exactly one primary button: the next step.
+  const next = sample ? 'exit' : active ? 'stop'
+    : boardA && !boardA.isConnected ? 'connectA'
+      : boards.length < 2 ? 'add'
+        : boardB && !boardB.isConnected ? 'connectB' : 'start';
+
+  const mismatch = ports.A && ports.B && (Number(ports.A.baudRate) !== Number(ports.B.baudRate) || framing(ports.A) !== framing(ports.B))
+    ? `Lines differ: ${ports.A.baudRate} ${framing(ports.A)} / ${ports.B.baudRate} ${framing(ports.B)}`
+    : '';
+
+  const lamp = bridgeLamp({
+    sample, file: !!file, lost: !!stillLost, active,
+    failed: entries.length > 0 && entries[entries.length - 1].flag === 'failed',
+    connecting: boardA?.isConnecting || boardB?.isConnecting,
+    boards: hasTwo ? [boardA, boardB] : []
+  });
+
+  const resetView = () => { setFrozen(null); setSelectedId(null); setError(''); };
 
   const toggleBridge = () => {
     if (!canStart) return;
-    if (parentToggleBridge) {
-      parentToggleBridge(boardAId, boardBId, !isBridgeActive);
-    } else {
-      setInternalBridgeActive(!internalBridgeActive);
+    resetView();
+    setLost(null);
+    setFile(null);
+    if (onToggleBridge) onToggleBridge(idA, idB, !active);
+    else setRunning(!active);
+  };
+
+  const toggleSample = () => {
+    resetView();
+    setSample((on) => !on);
+    setReplayed(0);
+  };
+
+  const clear = () => {
+    setFrozen(null);
+    setSelectedId(null);
+    if (file) setFile(null);
+    else if (onClearBridgeLog) onClearBridgeLog();
+    else setLiveLog([]);
+  };
+
+  const openFile = async (e) => {
+    const chosen = e.target.files?.[0];
+    e.target.value = '';
+    if (!chosen) return;
+    try {
+      const loaded = parseCapture(await chosen.text());
+      resetView();
+      setFile({ name: chosen.name, entries: loaded });
+    } catch (err) {
+      setError(`${chosen.name}: ${err.message}`);
     }
   };
 
-  const handleExportJson = () => {
-    if (bridgeLog.length === 0) return;
-    const jsonStr = JSON.stringify(bridgeLog, null, 2);
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `serial_bridge_capture_${Date.now()}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-  };
+  const stamp = () => `serial_bridge_capture_${sample ? 'SAMPLE_' : ''}${Date.now()}`;
+  const injectBlocked = sample ? SAMPLE_REASON : !active ? 'Start the bridge to send.' : '';
 
-  const filteredLogs = searchQuery.trim()
-    ? bridgeLog.filter(l => l.text.toLowerCase().includes(searchQuery.toLowerCase()) || l.hex.includes(searchQuery))
-    : bridgeLog;
+  const copyToInject = (f) => setDraft((d) => ({ ...d, dir: f.dir, mode: 'hex', value: toHex(f.bytes) }));
 
-  const boardA = boards.find(b => b.id === boardAId);
-  const boardB = boards.find(b => b.id === boardBId);
+  const seg = (label, items, value, onPick) => (
+    <span role="group" aria-label={label} className="inline-flex overflow-hidden rounded-md border border-slate-700">
+      {items.map(([v, text]) => (
+        <button key={v} type="button" aria-pressed={value === v} onClick={() => onPick(v)} className={`px-2 py-1 text-xs font-bold ${value === v ? 'bg-sky-500/20 text-sky-300' : 'bg-slate-950 text-slate-300 hover:text-slate-50'}`}>{text}</button>
+      ))}
+    </span>
+  );
 
-  return (
-    <div className="bg-cyber-darkest border border-cyber-border rounded-xl shadow-xl p-4 flex flex-col gap-3 font-mono text-xs">
-      {/* Title Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-cyber-border">
-        <div className="flex items-center gap-2">
-          <ArrowLeftRight className="w-4 h-4 text-cyber-cyan" />
-          <h2 className="font-bold text-slate-100 tracking-wider">MULTI-BOARD MitM SERIAL BRIDGE & PACKET SNIFFER</h2>
-        </div>
+  const toolbar = (
+    <Toolbar>
+      {seg('Data view', VIEWS, view, setView)}
+      {seg('Direction filter', DIRS, dirFilter, setDirFilter)}
+      <input aria-label="Search traffic" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search text or hex" className={`${FIELD} w-40`} />
+      <label className="flex items-center gap-1 text-xs text-slate-300">
+        Frame gap
+        <select aria-label="Frame gap" value={gap} onChange={(e) => { setGap(Number(e.target.value)); setSelectedId(null); }} className={FIELD}>
+          {GAPS.map((g) => <option key={g} value={g}>{g ? `${g} ms` : 'per chunk'}</option>)}
+        </select>
+      </label>
+      <ToolbarSeparator />
+      <ToolbarButton icon={frozen ? Play : Pause} label={frozen ? 'Resume' : 'Pause'} active={!!frozen} onClick={() => setFrozen(frozen ? null : source)} title="Freeze the view; the bridge keeps forwarding" />
+      <ToolbarButton icon={ArrowDownToLine} title="Follow new traffic" active={autoScroll} onClick={() => setAutoScroll((v) => !v)} />
+      <ToolbarButton icon={Trash2} title="Clear Feed" onClick={clear} disabled={sample || !entries.length} />
+      <ToolbarSeparator />
+      <label className={`inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-bold uppercase text-slate-300 hover:bg-slate-800 ${active || sample ? 'pointer-events-none opacity-40' : ''}`} title="Review a saved JSON capture">
+        <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" /> Open
+        <input type="file" accept=".json,application/json" data-testid="bridge-open-file" className="hidden" disabled={active || sample} onChange={openFile} />
+      </label>
+      <Download aria-hidden="true" className="h-3.5 w-3.5 text-slate-400" />
+      <ToolbarButton label="JSON" title="Export JSON" disabled={!entries.length} onClick={() => download([toCaptureJson(entries)], 'application/json', `${stamp()}.json`)} />
+      <ToolbarButton label="CSV" title="Export CSV" disabled={!entries.length} onClick={() => download([toCaptureCsv(entries)], 'text/csv', `${stamp()}.csv`)} />
+      <ToolbarButton label="PCAP" title="Export PCAP (link type USER0)" disabled={!entries.length} onClick={() => download(toCapturePcap(entries), 'application/vnd.tcpdump.pcap', `${stamp()}.pcap`)} />
+    </Toolbar>
+  );
 
-        {/* Port Selectors & Activation Button */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
-            <span className="text-[10px] text-cyber-cyan font-bold pl-1">PORT A:</span>
-            <select
-              value={boardAId}
-              onChange={(e) => setBoardAId(e.target.value)}
-              disabled={isBridgeActive}
-              className="bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-slate-200 outline-none text-xs"
-            >
-              {boards.map(b => (
-                <option key={b.id} value={b.id}>{b.name} ({b.baudRate})</option>
-              ))}
-            </select>
-
-            <span className="text-slate-600 px-1">⟷</span>
-
-            <span className="text-[10px] text-cyber-amber font-bold">PORT B:</span>
-            <select
-              value={boardBId}
-              onChange={(e) => setBoardBId(e.target.value)}
-              disabled={isBridgeActive}
-              className="bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-slate-200 outline-none text-xs"
-            >
-              {boards.map(b => (
-                <option key={b.id} value={b.id}>{b.name} ({b.baudRate})</option>
-              ))}
-            </select>
+  const timelinePane = (
+    <div className="flex min-h-72 flex-1 flex-col overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
+      <div ref={scroller} data-testid="bridge-timeline" className="flex max-h-[28rem] min-h-0 flex-1 flex-col overflow-auto @md:max-h-none">
+        {shown.length ? (
+          <Timeline frames={shown} view={view} selectedId={selectedId} onSelect={(id) => { setSelectedId(id); setTab('frame'); }} />
+        ) : entries.length ? (
+          <p className="p-4 text-center text-xs text-slate-300">No frame matches the filter.</p>
+        ) : (
+          <div className="flex min-h-max flex-1 shrink-0 flex-col [&>div]:gap-2 [&>div]:py-3">
+          <EmptyState
+            icon={ArrowLeftRight}
+            title={active ? 'Listening on both sides' : 'Put the tap between two devices'}
+            body={active
+              ? 'Every chunk received on one port is written to the other and listed here.'
+              : 'Plug in two USB-serial adapters, one wired to each device (TX to RX, RX to TX, common ground). Connect both sides, then start the bridge.'}
+            action={!active && !sample && <ToolbarButton icon={FlaskConical} label="Load sample exchange" onClick={toggleSample} />}
+          />
           </div>
-
-          <button
-            onClick={() => addNewBoard?.()}
-            disabled={isBridgeActive}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs disabled:opacity-40"
-            title="Open the browser serial picker and add another board"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>+ Add serial port</span>
-          </button>
-
-          <button
-            onClick={toggleBridge}
-            disabled={!canStart}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold text-xs transition-all border ${
-              isBridgeActive
-                ? 'bg-emerald-500/20 text-cyber-emerald border-emerald-500/50 shadow-emerald-glow animate-pulse'
-                : 'bg-gradient-to-r from-cyan-500 to-cyan-600 text-slate-950 shadow-cyan-glow hover:brightness-110'
-            }`}
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>{isBridgeActive ? 'BRIDGE ACTIVE (SNIFFING)' : 'START MitM BRIDGE'}</span>
-          </button>
-        </div>
+        )}
       </div>
+      <InjectBar draft={draft} onDraft={setDraft} blocked={injectBlocked} onSend={(dir, bytes) => relayRef.current?.inject(dir, bytes)} />
+    </div>
+  );
 
-      {/* Per-board connection state + baud */}
-      <div className="flex flex-wrap gap-2" data-testid="bridge-board-status">
-        {boards.map((b) => (
-          <div key={b.id} className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px]">
-            <span className={`w-2 h-2 rounded-full ${b.isConnected ? 'bg-emerald-400' : b.isConnecting ? 'bg-amber-400 animate-pulse' : 'bg-slate-600'}`} />
-            <span className="text-slate-200">{b.name}</span>
-            <span className="text-slate-500">{b.isConnected ? 'connected' : b.isConnecting ? 'connecting' : 'disconnected'}</span>
-            <select
-              aria-label={`Baud rate for ${b.name}`}
-              value={b.baudRate}
-              disabled={b.isConnected || b.isConnecting}
-              onChange={(e) => updateBoard?.(b.id, { baudRate: Number(e.target.value) })}
-              className="bg-slate-900 border border-slate-800 rounded px-1 py-0.5 text-slate-200 text-[11px]"
-            >
-              {[...new Set([300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, Number(b.baudRate)])]
-                .filter(Boolean).sort((x, y) => x - y).map((r) => <option key={r} value={r}>{r}</option>)}
-            </select>
-            {!b.isConnected && (
-              <button
-                onClick={() => connectBoard?.(b.id)}
-                disabled={b.isConnecting}
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyber-cyan border border-cyan-500/40 disabled:opacity-40"
-              >
-                <Plug className="w-3 h-3" /><span>Connect</span>
-              </button>
-            )}
-          </div>
+  const sidePane = (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
+      <div role="tablist" aria-label="Inspector" className="flex shrink-0 border-b border-slate-700">
+        {TABS.map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`-mb-px border-b-2 px-3 py-1.5 text-xs font-bold uppercase ${tab === id ? 'border-sky-400 text-sky-300' : 'border-transparent text-slate-300 hover:text-slate-50'}`}>
+            {label}{id === 'rules' && rules.some((r) => r.enabled) ? ` (${rules.filter((r) => r.enabled).length})` : ''}
+          </button>
         ))}
       </div>
-      {guidance && !isBridgeActive && (
-        <div className="text-[11px] text-amber-300 bg-amber-950/20 border border-amber-500/30 rounded px-2 py-1" role="status">
-          {guidance}
+      <div role="tabpanel" className="min-h-0 flex-1 overflow-auto p-2">
+        {tab === 'frame' && <FrameInspector frame={selected} onUse={copyToInject} />}
+        {tab === 'rules' && <RulesPane rules={rules} onRules={setRules} delayAB={delayAB} delayBA={delayBA} onDelay={(d, v) => (d === AB ? setDelayAB(v) : setDelayBA(v))} sample={sample} />}
+        {tab === 'stats' && <StatsPane stats={stats} />}
+      </div>
+    </div>
+  );
+
+  const noSerial = hasWebSerialSupport === false && hasWebUsbSupport === false;
+
+  return (
+    <ProductShell
+      title="Serial Tap"
+      subtitle="MitM serial bridge: two ports, one timeline"
+      icon={ArrowLeftRight}
+      accent="sky"
+      surface="grid"
+      brand="TAP-2"
+      status={lamp}
+      toolbar={toolbar}
+      actions={(
+        <>
+          {!sample && (
+            <ToolbarButton variant={next === 'add' ? 'primary' : 'ghost'} label="+ Add serial port" onClick={() => addNewBoard?.()} disabled={active} title="Open the browser serial picker and add another board" />
+          )}
+          {!sample && (
+            <ToolbarButton variant={next === 'start' || next === 'stop' ? 'primary' : 'ghost'} icon={active ? Square : Play} label={active ? 'Stop bridge' : 'START MitM BRIDGE'} onClick={toggleBridge} disabled={!canStart} title={canStart ? 'Forward bytes between port A and port B' : 'Connect two different ports first'} />
+          )}
+          {sample && <ToolbarButton icon={RotateCcw} label="Replay" onClick={() => { resetView(); setReplayed(0); }} />}
+          <ToolbarButton variant={sample ? 'primary' : 'ghost'} icon={FlaskConical} label={sample ? 'Exit sample' : 'Sample device'} onClick={toggleSample} disabled={active} title={active ? 'Stop the bridge first' : 'Explore the tool with a made-up exchange'} />
+        </>
+      )}
+      footer={(
+        <>
+          <span className="tabular-nums">{entries.length} chunks, {frames.length} frames{shown.length !== frames.length ? `, ${shown.length} shown` : ''}</span>
+          {entries.length >= LOG_LIMIT && <span className="text-amber-300">Buffer full: the oldest chunks are dropped</span>}
+          {frozen && <span className="font-bold text-amber-300">View paused{active ? ', still forwarding' : ''}</span>}
+          <span>Forwards data only: DTR, RTS, CTS and break are not mirrored</span>
+        </>
+      )}
+    >
+      {sample && (
+        <DemoBanner className="shrink-0 !py-1 [&_div]:flex [&_div]:flex-wrap [&_div]:gap-x-2 [&_div]:space-y-0">Sample device: an invented exchange between a host MCU and a modem. No port is open and nothing is sent.</DemoBanner>
+      )}
+      {file && !sample && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 rounded border border-sky-500/50 bg-sky-500/10 px-2 py-1 text-xs text-slate-100">
+          <span>Reviewing a saved capture: <b>{file.name}</b></span>
+          <ToolbarButton icon={X} label="Close file" onClick={() => { setFile(null); resetView(); }} />
+        </div>
+      )}
+      {(error || stillLost) && (
+        <div role="alert" className="flex shrink-0 items-start gap-2 rounded border border-rose-500/50 bg-rose-500/10 px-2 py-1 text-xs font-bold text-rose-200">
+          <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0" />
+          <span>{stillLost ? `${lost.name} was disconnected, so the bridge stopped. Plug the adapter back in and press Connect; the capture is kept.` : error}</span>
         </div>
       )}
 
-      {/* Control / Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-[#030712] border border-slate-800 rounded-lg p-2">
-        <div className="relative flex items-center">
-          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2 pointer-events-none" />
-          <input
-            type="text"
-            placeholder="Search dialogue text or hex..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="bg-slate-950 border border-slate-800 rounded pl-7 pr-2 py-1 text-xs text-slate-200 outline-none focus:border-cyan-500 w-48 @sm:w-64"
-          />
+      <section aria-label="Tap ports" data-testid="bridge-board-status" className="shrink-0 overflow-hidden rounded-lg border-2 border-slate-700 bg-slate-900">
+        <div className="grid grid-cols-1 @lg:grid-cols-[minmax(0,1fr)_minmax(10rem,14rem)_minmax(0,1fr)]">
+          <PortPane side="A" board={ports.A} boards={boards} stats={stats[AB]} sample={sample} locked={active} primaryConnect={next === 'connectA'} onPick={setA} onUpdate={(id, p) => updateBoard?.(id, p)} onConnect={(id) => connectBoard?.(id)} />
+          <Wire active={active} delayAB={delayAB} delayBA={delayBA} mismatch={mismatch} />
+          <PortPane side="B" board={ports.B} boards={boards} stats={stats[BA]} sample={sample} locked={active} primaryConnect={next === 'connectB'} onPick={setB} onUpdate={(id, p) => updateBoard?.(id, p)} onConnect={(id) => connectBoard?.(id)} />
         </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleExportJson}
-            disabled={bridgeLog.length === 0}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs disabled:opacity-40"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export JSON</span>
-          </button>
-
-          <button
-            onClick={() => parentClearBridgeLog ? parentClearBridgeLog() : setInternalBridgeLog([])}
-            className="p-1 rounded bg-slate-900 text-slate-400 hover:text-rose-400 border border-slate-800"
-            title="Clear Feed"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Synchronized Sniffer Feed Viewport */}
-      <div 
-        ref={logContainerRef}
-        className="h-64 overflow-y-auto bg-[#030712] border border-slate-800 rounded-xl p-3 flex flex-col gap-1.5"
-      >
-        {filteredLogs.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-slate-600 gap-1 select-none">
-            <Radio className="w-6 h-6 animate-pulse text-slate-700" />
-            <span>{isBridgeActive ? 'Awaiting serial traffic between Port A and Port B...' : 'Select two boards and click "START MitM BRIDGE"'}</span>
-          </div>
-        ) : (
-          filteredLogs.map((entry) => (
-            <div 
-              key={entry.id}
-              className={`flex items-start gap-2.5 p-1.5 rounded border text-[11px] font-mono ${
-                entry.dir === 'A->B' 
-                  ? 'bg-cyan-950/20 border-cyan-500/30 text-cyan-200' 
-                  : 'bg-amber-950/20 border-amber-500/30 text-amber-200'
-              }`}
-            >
-              <span className="text-[10px] text-slate-500 whitespace-nowrap">
-                {entry.time}
-              </span>
-
-              <span className={`px-1.5 py-0.2 rounded font-bold text-[9px] uppercase whitespace-nowrap ${
-                entry.dir === 'A->B' ? 'bg-cyan-500/20 text-cyber-cyan' : 'bg-amber-500/20 text-cyber-amber'
-              }`}>
-                {entry.dir === 'A->B' ? `${boardA?.name || 'A'} ➔ ${boardB?.name || 'B'}` : `${boardB?.name || 'B'} ➔ ${boardA?.name || 'A'}`}
-              </span>
-
-              {entry.deltaMs > 0 && (
-                <span className="text-[9px] text-slate-500">
-                  +{entry.deltaMs}ms
-                </span>
-              )}
-
-              <div className="flex-1 break-all">
-                <span className="text-slate-100">{entry.text}</span>
-                {entry.hex && (
-                  <span className="text-[10px] text-slate-500 block font-mono">
-                    HEX: {entry.hex}
-                  </span>
-                )}
-              </div>
-            </div>
-          ))
+        {guidance && !active && !sample && !file && (
+          <p role="note" className="border-t border-slate-700 bg-amber-500/10 px-3 py-1 text-xs text-amber-200">{guidance}</p>
         )}
-      </div>
-    </div>
+        {noSerial && !sample && (
+          <p className="border-t border-slate-700 bg-rose-500/10 px-3 py-1 text-xs text-rose-200">This browser has no Web Serial or WebUSB, so ports cannot be opened. Use desktop Chrome or Edge.</p>
+        )}
+      </section>
+
+      <SplitPane initial={0.7} min={220} left={timelinePane} right={sidePane} />
+    </ProductShell>
   );
 }

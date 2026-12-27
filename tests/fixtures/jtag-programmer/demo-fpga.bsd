@@ -1,0 +1,32 @@
+-- Made-up part, used by the wiki screenshots
+entity DEMO_FPGA is
+  generic (PHYSICAL_PIN_MAP : string := "DEMO32");
+  port (LED : out bit_vector(0 to 2); BTN : in bit_vector(0 to 1); GPIO : inout bit_vector(0 to 1); CLK : in bit; TCK, TMS, TDI : in bit; TDO : out bit);
+  use STD_1149_1_2001.all;
+  attribute PIN_MAP of DEMO_FPGA : entity is PHYSICAL_PIN_MAP;
+  constant DEMO32 : PIN_MAP_STRING :=
+    "LED : (3, 4, 5), BTN : (8, 9), GPIO : (12, 13), CLK : 16, TCK : 20, TMS : 21, TDI : 22, TDO : 23";
+  attribute INSTRUCTION_LENGTH of DEMO_FPGA : entity is 6;
+  attribute INSTRUCTION_OPCODE of DEMO_FPGA : entity is
+    "BYPASS (111111), EXTEST (000000), SAMPLE (000001), IDCODE (001001)";
+  attribute IDCODE_REGISTER of DEMO_FPGA : entity is
+    "XXXX" & "1101000000000001" & "11111111111" & "1";
+  attribute BOUNDARY_LENGTH of DEMO_FPGA : entity is 16;
+  attribute BOUNDARY_REGISTER of DEMO_FPGA : entity is
+    "0 (BC_1, CLK, clock, X), " &
+    "1 (BC_1, BTN(0), input, X), " &
+    "2 (BC_1, BTN(1), input, X), " &
+    "3 (BC_1, *, control, 0), " &
+    "4 (BC_1, LED(0), output3, X, 3, 0, Z), " &
+    "5 (BC_1, *, control, 0), " &
+    "6 (BC_1, LED(1), output3, X, 5, 0, Z), " &
+    "7 (BC_1, *, control, 0), " &
+    "8 (BC_1, LED(2), output3, X, 7, 0, Z), " &
+    "9 (BC_1, *, control, 0), " &
+    "10 (BC_1, GPIO(0), output3, X, 9, 0, Z), " &
+    "11 (BC_1, GPIO(0), input, X), " &
+    "12 (BC_1, *, control, 0), " &
+    "13 (BC_1, GPIO(1), output3, X, 12, 0, Z), " &
+    "14 (BC_1, GPIO(1), input, X), " &
+    "15 (BC_1, *, internal, X)";
+end DEMO_FPGA;

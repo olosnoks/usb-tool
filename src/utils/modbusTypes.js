@@ -248,6 +248,56 @@ export function serializeRegisterMap(map) {
   return JSON.stringify({ name: map?.name || 'Register map', version: 1, ranges: map?.ranges || [] }, null, 2);
 }
 
+// ---- Per-register format ----
+
+/**
+ * Set type / word order / scale / offset / unit / label of the value that starts
+ * at `address`. Ranges it now overlaps are dropped; a range that says nothing
+ * beyond the generic default is removed. Returns a new map.
+ */
+export function upsertRange(map, address, patch) {
+  const ranges = map?.ranges || [];
+  const old = ranges.find((r) => r.start === address);
+  const next = { start: address, type: 'u16', wordOrder: 'ABCD', scale: 1, offset: 0, unit: '', label: '', ...old, ...patch };
+  const span = typeWordCount(next.type, next.words);
+  const rest = ranges.filter((r) => {
+    const end = r.start + typeWordCount(r.type || 'u16', r.words);
+    return r.start !== address && !(r.start < address + span && end > address);
+  });
+  const plain = next.type === 'u16' && next.wordOrder === 'ABCD' && Number(next.scale) === 1
+    && Number(next.offset) === 0 && !next.unit && !next.label;
+  return { ...map, ranges: (plain ? rest : [...rest, next]).sort((a, b) => a.start - b.start) };
+}
+
+// ---- Saved register maps (browser storage) ----
+
+export const SAVED_MAPS_KEY = 'skon_modbus_maps';
+
+const storageOr = (storage) => storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+
+export function loadSavedMaps(storage) {
+  try {
+    const list = JSON.parse(storageOr(storage)?.getItem(SAVED_MAPS_KEY) || '[]');
+    return Array.isArray(list) ? list.map(parseRegisterMap) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Save under the map's name, replacing a map of the same name. Returns the list. */
+export function saveMap(map, storage) {
+  const clean = parseRegisterMap(map);
+  const list = [...loadSavedMaps(storage).filter((m) => m.name !== clean.name), clean];
+  storageOr(storage)?.setItem(SAVED_MAPS_KEY, JSON.stringify(list));
+  return list;
+}
+
+export function deleteMap(name, storage) {
+  const list = loadSavedMaps(storage).filter((m) => m.name !== name);
+  storageOr(storage)?.setItem(SAVED_MAPS_KEY, JSON.stringify(list));
+  return list;
+}
+
 // ---- CSV log ----
 
 function csvCell(v) {

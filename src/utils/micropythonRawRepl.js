@@ -75,6 +75,37 @@ export class RawRepl {
     return { stdout, stderr };
   }
 
+  /**
+   * Run code with no time limit, handing output over as it arrives (a user
+   * script may loop until Ctrl-C). Only `signal` ends the wait early, with an
+   * AbortError. Resolves { stderr } (the traceback, '' when clean).
+   */
+  async execStream(code, { onOutput, signal } = {}) {
+    const bytes = enc.encode(code);
+    for (let i = 0; i < bytes.length; i += 256) {
+      await this.write(bytes.subarray(i, i + 256));
+      await sleep(10);
+    }
+    await this.write(Uint8Array.of(0x04));
+    await this._until('OK', 3000);
+    const drain = async (emit) => {
+      for (;;) {
+        if (signal?.aborted) { const e = new Error('run abandoned'); e.name = 'AbortError'; throw e; }
+        const i = this.buf.indexOf('\x04');
+        const text = i >= 0 ? this.buf.slice(0, i) : this.buf;
+        this.buf = i >= 0 ? this.buf.slice(i + 1) : '';
+        if (text) emit(text);
+        if (i >= 0) return;
+        await Promise.race([new Promise((r) => { this.waiter = r; }), sleep(100)]);
+      }
+    };
+    let stderr = '';
+    await drain((t) => onOutput?.(t));
+    await drain((t) => { stderr += t; });
+    await this._until('>', 2000).catch(() => {});
+    return { stderr };
+  }
+
   /** Like exec, but a device exception (stderr) is thrown instead of returned. */
   async execChecked(code, timeoutMs) {
     const { stdout, stderr } = await this.exec(code, timeoutMs);

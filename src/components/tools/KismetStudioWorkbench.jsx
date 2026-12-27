@@ -1,42 +1,12 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Play, Square, RefreshCw, Download, Copy, Check, Compass, FlaskConical } from 'lucide-react';
 import { fetchKismetDevices, fetchKismetAlerts, fetchKismetStatus } from '../../utils/kismetClient';
 import { proxiedFetch, describeNetworkError, isProxyEnabled } from '../../utils/netClient';
 import ProxyConfig from './common/ProxyConfig';
-import {
-  Radio,
-  Wifi,
-  Shield,
-  ShieldAlert,
-  AlertTriangle,
-  Server,
-  Play,
-  Square,
-  RefreshCw,
-  Download,
-  Terminal,
-  Search,
-  Filter,
-  Copy,
-  Check,
-  ExternalLink,
-  HardDrive,
-  Cpu,
-  Activity,
-  Signal,
-  BarChart2,
-  Globe,
-  Clock,
-  Compass,
-  Info,
-  CheckCircle2,
-  Sliders,
-  ChevronDown,
-  ChevronRight,
-  Layers,
-  Lock,
-  Unlock,
-  Users
-} from 'lucide-react';
+import { DemoBanner } from '../common/DemoNotice';
+import { DataTable } from '../common/product';
+import { SAMPLE_KISMET_ALERTS, SAMPLE_KISMET_DEVICES } from '../../data/samples/packet-analyzerSample';
+import { BAR, BTN, HEAD, INPUT, PANE, PRIMARY, tab } from './packetLab/ui';
 
 // Common Alfa Network Adapter Hardware Profiles
 const ALFA_PROFILES = [
@@ -108,42 +78,51 @@ const ALFA_PROFILES = [
   }
 ];
 
-export default function KismetStudioWorkbench({ onLogMessage = () => {} }) {
+export default function KismetStudioWorkbench({ onLogMessage = () => {}, onStatus }) {
   const log = onLogMessage;
-  // Connection states
   const [serverUrl, setServerUrl] = useState('http://localhost:2501');
   const [apiKey, setApiKey] = useState('');
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [activeTab, setActiveTab] = useState('inventory'); // inventory, spectrum, alerts, hardware
-  
-  // Hardware profile & command assistant
   const [selectedAlfa, setSelectedAlfa] = useState(ALFA_PROFILES[0]);
   const [selectedOs, setSelectedOs] = useState('linux');
   const [copiedCmd, setCopiedCmd] = useState(false);
-
-  // Data states
   // Empty until connected; a real server connection polls Kismet's REST API
   // (src/utils/kismetClient.js), reached directly or via the local cors-proxy.
   const [devices, setDevices] = useState([]);
   const [alerts, setAlerts] = useState([]);
+  const [sample, setSample] = useState(false);
+  const [connectError, setConnectError] = useState('');
   const [kismetError, setKismetError] = useState('');
   const [lastUpdate, setLastUpdate] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState('ALL'); // ALL, AP, STA, 5G, 2.4G, WPA3, OPEN
   const [selectedDevice, setSelectedDevice] = useState(null);
-
-  // Telemetry stats. packetRate is a real packets/sec derived from the change in
-  // total device packets between polls (null until we have two samples).
+  // packets/sec from the change in total device packets between polls (null until two samples).
   const [packetRate, setPacketRate] = useState(null);
   const [serverUptime, setServerUptime] = useState('--:--:--');
   const packetSampleRef = useRef(null); // { total, ts } from the previous poll
 
+  const shownDevices = sample ? SAMPLE_KISMET_DEVICES : devices;
+  const shownAlerts = sample ? SAMPLE_KISMET_ALERTS : alerts;
+
+  const status = sample ? { state: 'busy', label: 'SAMPLE' }
+    : isConnecting ? { state: 'busy', label: 'Connecting' }
+      : isConnected ? (kismetError ? { state: 'error', label: 'Server error' } : { state: 'ready', label: 'Kismet connected' })
+        : connectError ? { state: 'error', label: 'Not connected' } : { state: 'idle', label: 'No server' };
+  useEffect(() => { onStatus?.(status); }, [status.state, status.label]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Command generator text based on selected Alfa & OS
   const launchCommands = useMemo(() => {
-    const iface = selectedOs === 'macos' ? 'en0' : 'wlan1';
-    const monIface = selectedOs === 'macos' ? 'en0' : 'wlan1mon';
-    
+    const iface = 'wlan1';
+    const monIface = 'wlan1mon';
+
+    if (selectedOs === 'macos') {
+      return `# macOS has no airmon-ng. With Kismet installed, try the built-in radio
+# (support depends on the macOS version and hardware):
+sudo kismet -c en0`;
+    }
     if (selectedOs === 'docker') {
       return `# Launch official Kismet Docker container with Alfa adapter pass-through:
 docker run -it --rm \\
@@ -179,10 +158,14 @@ sudo airmon-ng start ${iface}
 kismet -c ${monIface} --no-ncurses`;
   }, [selectedAlfa, selectedOs]);
 
-  const handleCopyCommand = () => {
-    navigator.clipboard.writeText(launchCommands);
-    setCopiedCmd(true);
-    setTimeout(() => setCopiedCmd(false), 2500);
+  const handleCopyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(launchCommands);
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 2500);
+    } catch {
+      setConnectError('The browser blocked the clipboard. Select the commands and copy them by hand.');
+    }
   };
 
   // Toggle server connection / demo mode
@@ -195,6 +178,7 @@ kismet -c ${monIface} --no-ncurses`;
     }
 
     setIsConnecting(true);
+    setConnectError('');
     // Real Kismet server: check status (and the login), then poll below.
     // Requests route through the local cors-proxy when one is configured, so an
     // https page can reach a Kismet server that doesn't send CORS headers.
@@ -210,7 +194,7 @@ kismet -c ${monIface} --no-ncurses`;
       setIsConnected(true);
       log(`Kismet connected: ${serverUrl}${isProxyEnabled() ? ' (via cors-proxy)' : ''}${st.version ? ` · v${st.version}` : ''}`);
     } catch (err) {
-      alert(`${describeNetworkError(err)}\n\nStart Kismet with a source, e.g.: kismet -c wlan1mon\nIf this page is https and Kismet isn't, run the cors-proxy Docker backend and set it as the proxy.`);
+      setConnectError(`${describeNetworkError(err)} Start Kismet with a source (for example: kismet -c wlan1mon). If this page is https and Kismet is not, run the cors-proxy Docker backend and set it as the proxy.`);
     } finally {
       setIsConnecting(false);
     }
@@ -252,7 +236,7 @@ kismet -c ${monIface} --no-ncurses`;
 
   // Filtered devices
   const filteredDevices = useMemo(() => {
-    return devices.filter(d => {
+    return shownDevices.filter(d => {
       const q = searchQuery.toLowerCase();
       const matchQuery = !q ||
         d.ssid.toLowerCase().includes(q) ||
@@ -271,40 +255,40 @@ kismet -c ${monIface} --no-ncurses`;
 
       return true;
     });
-  }, [devices, searchQuery, filterType]);
+  }, [shownDevices, searchQuery, filterType]);
 
   // Channel congestion map data
   const channelData24 = useMemo(() => {
     const map = {};
     for (let c = 1; c <= 13; c++) map[c] = 0;
-    devices.filter(d => d.band === '2.4GHz').forEach(d => {
+    shownDevices.filter(d => d.band === '2.4GHz').forEach(d => {
       if (map[d.channel] !== undefined) map[d.channel]++;
     });
     return map;
-  }, [devices]);
+  }, [shownDevices]);
 
   const channelData5G = useMemo(() => {
     const channels = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 149, 153, 157, 161];
     const map = {};
     channels.forEach(c => map[c] = 0);
-    devices.filter(d => d.band === '5GHz').forEach(d => {
+    shownDevices.filter(d => d.band === '5GHz').forEach(d => {
       if (map[d.channel] !== undefined) map[d.channel]++;
     });
     return map;
-  }, [devices]);
+  }, [shownDevices]);
 
   // Export Kismet JSON
   const handleExportJson = () => {
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(devices, null, 2));
+    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(shownDevices, null, 2));
     const dlAnchor = document.createElement('a');
     dlAnchor.setAttribute("href", dataStr);
-    dlAnchor.setAttribute("download", `kismet_alfa_inventory_${Date.now()}.json`);
+    dlAnchor.setAttribute("download", sample ? 'kismet_sample_inventory.json' : `kismet_inventory_${Date.now()}.json`);
     dlAnchor.click();
   };
 
   // Export WiGLE CSV
   const handleExportWigleCsv = () => {
-    let csv = "WigleWifi-1.4,appRelease=SkonsKismetStudio-1.0,model=AlfaAdapter,osVersion=Web,device=WebUSB\n";
+    let csv = "WigleWifi-1.4,appRelease=SkonsKismetStudio-1.0,model=Kismet,osVersion=Web,device=KismetREST\n";
     csv += "MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,Type\n";
     // WiGLE takes access points; FirstSeen is the device's real first-seen time
     // (Kismet first_time, else now); 0.0,0.0 means "no location" to WiGLE.
@@ -321,606 +305,155 @@ kismet -c ${monIface} --no-ncurses`;
     dlAnchor.click();
   };
 
+  const exportsOff = !shownDevices.length;
+  const sel = selectedDevice;
+  const channelBars = (data, clean) => (
+    <div className="flex h-36 items-end gap-1 overflow-x-auto rounded-md border border-slate-800 bg-slate-950 p-2">
+      {Object.entries(data).map(([ch, count]) => {
+        const peak = Math.max(1, ...Object.values(data));
+        const marked = clean.includes(Number(ch));
+        return (
+          <div key={ch} className="flex h-full min-w-[1.6rem] flex-1 flex-col items-center justify-end gap-0.5">
+            <span className="text-xs font-bold text-slate-100">{count || ''}</span>
+            <div className={`w-full rounded-t ${count ? (marked ? 'bg-cyan-400' : 'bg-indigo-400') : 'bg-slate-700'}`} style={{ height: count ? `${(count / peak) * 70}%` : '2px' }} />
+            <span className={`text-xs ${marked ? 'font-bold text-cyan-300' : 'text-slate-300'}`}>{ch}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+
   return (
-    <div className="flex flex-col gap-4 font-mono text-slate-100">
-      <ProxyConfig onLogMessage={log} backend="cors-proxy" />
-      {isConnected && (
-        <div role="note" className={`p-2.5 rounded-lg border text-xs ${kismetError ? 'border-rose-500/40 bg-rose-500/10 text-rose-200' : 'border-sky-500/40 bg-sky-500/10 text-sky-200'}`}>
-          {kismetError
-            ? `Kismet at ${serverUrl}: ${kismetError}`
-            : `Live from Kismet at ${serverUrl}: ${devices.length} device${devices.length === 1 ? '' : 's'} seen in the last 10 minutes, ${alerts.length} alert${alerts.length === 1 ? '' : 's'}${lastUpdate ? ` · updated ${lastUpdate.toLocaleTimeString()}` : ' · loading…'}.`}
-        </div>
-      )}
-      {/* Top Banner Card */}
-      <div className="bg-[#171920] border border-[#2b303c] rounded-2xl p-4 shadow-xl flex flex-col @md:flex-row items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="p-3 bg-purple-500/10 border border-purple-500/30 rounded-xl text-purple-400 shadow-inner">
-            <Radio className="w-6 h-6 animate-pulse" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                802.11 Monitor Lab
-              </span>
-              <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
-                Dual-Band 2.4 / 5GHz
-              </span>
-            </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Integrated Kismet REST/WebSocket engine for Alfa Wi-Fi adapters, 802.11 frame monitor mode, device catalogs & WIDS IDS alerts
-            </p>
-          </div>
-        </div>
-
-        {/* Server & Demo Mode Controller */}
-        <div className="flex flex-wrap items-center gap-2 w-full @md:w-auto justify-end">
-          <div className="flex items-center bg-slate-950 px-2.5 py-1.5 rounded-xl border border-slate-800 text-xs gap-2">
-            <Server className="w-3.5 h-3.5 text-slate-400" />
-            <input
-              type="text"
-              value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
-              placeholder="http://localhost:2501"
-              disabled={isConnected}
-              className="bg-transparent text-slate-200 outline-none w-36 text-xs font-mono"
-            />
-          </div>
-
-
-          <button
-            onClick={handleToggleConnect}
-            disabled={isConnecting}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm ${
-              isConnected
-                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30'
-                : 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white hover:from-purple-500 hover:to-indigo-500 border border-purple-400/30'
-            }`}
-          >
-            {isConnecting ? (
-              <>
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Connecting...</span>
-              </>
-            ) : isConnected ? (
-              <>
-                <Square className="w-3.5 h-3.5 fill-current" />
-                <span>Disconnect</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span>Connect Kismet</span>
-              </>
-            )}
+    <div className="flex flex-col gap-2 @md:min-h-0 @md:flex-1">
+      <div className={`${PANE} shrink-0 gap-2 p-2`}>
+        <details>
+          <summary className="cursor-pointer text-slate-300 hover:text-slate-50">Proxy settings (needed when this page is https or Kismet sends no CORS headers)</summary>
+          <div className="mt-2"><ProxyConfig onLogMessage={log} backend="cors-proxy" /></div>
+        </details>
+        <div className="flex flex-wrap items-center gap-2">
+          <input aria-label="Kismet server URL" value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="http://localhost:2501" disabled={isConnected} className={`${INPUT} w-56`} />
+          <input aria-label="Kismet API key or user:password" type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API key or user:password" disabled={isConnected} className={`${INPUT} w-52`} />
+          <button type="button" className={isConnected ? BTN : PRIMARY} disabled={isConnecting || sample} title={sample ? 'Leave the sample to connect to a server' : undefined} onClick={handleToggleConnect}>
+            {isConnecting ? <><RefreshCw className="h-3.5 w-3.5 animate-spin" />Connecting</> : isConnected ? <><Square className="h-3.5 w-3.5" />Disconnect</> : <><Play className="h-3.5 w-3.5" />Connect Kismet</>}
           </button>
+          <button type="button" className={BTN} disabled={isConnected} title={isConnected ? 'Disconnect to view the sample' : undefined} onClick={() => { setSample(!sample); setSelectedDevice(null); setConnectError(''); }}>
+            <FlaskConical className="h-3.5 w-3.5 text-amber-300" />{sample ? 'Leave sample' : 'Load sample survey'}
+          </button>
+          <span className="ml-auto flex flex-wrap gap-1">
+            <button type="button" className={BTN} disabled={exportsOff || sample} title={sample ? 'Sample data is not exported as a WiGLE survey' : 'Export access points as WiGLE CSV (no location)'} onClick={handleExportWigleCsv}><Compass className="h-3.5 w-3.5" />WiGLE CSV</button>
+            <button type="button" className={BTN} disabled={exportsOff} title="Export the device list as JSON" onClick={handleExportJson}><Download className="h-3.5 w-3.5" />Kismet JSON</button>
+          </span>
         </div>
+        {sample && <DemoBanner className="!py-1 [&_b]:mr-2 [&_b]:inline [&_span]:inline">Example devices with locally administered addresses. No Kismet server and no radio is involved.</DemoBanner>}
+        {connectError && <p role="alert" className="rounded-md border border-rose-500/50 bg-rose-500/10 px-2 py-1 text-rose-200">{connectError}</p>}
+        {isConnected && (
+          <p role="note" className={`rounded-md border px-2 py-1 ${kismetError ? 'border-rose-500/40 bg-rose-500/10 text-rose-200' : 'border-sky-500/40 bg-sky-500/10 text-sky-200'}`}>
+            {kismetError
+              ? `Kismet at ${serverUrl}: ${kismetError}`
+              : `Live from Kismet at ${serverUrl}: ${devices.length} device${devices.length === 1 ? '' : 's'} seen in the last 10 minutes, ${alerts.length} alert${alerts.length === 1 ? '' : 's'}${lastUpdate ? ` · updated ${lastUpdate.toLocaleTimeString()}` : ' · loading…'}.`}
+          </p>
+        )}
+        <dl className="flex flex-wrap gap-x-6 gap-y-1 text-slate-300">
+          {[
+            ['Devices', shownDevices.length], ['Access points', shownDevices.filter((d) => d.type === 'AP').length], ['Stations', shownDevices.filter((d) => d.type === 'STA').length],
+            ['Alerts', shownAlerts.length], ['Packets/s', isConnected && packetRate !== null ? packetRate.toLocaleString() : '--'], ['Uptime', isConnected ? serverUptime : '--:--:--'],
+          ].map(([k, v]) => <div key={k} className="flex items-baseline gap-1.5"><dt>{k}</dt><dd className="text-sm font-bold text-slate-50">{v}</dd></div>)}
+        </dl>
       </div>
 
-      {/* Live Capture Stats Bar */}
-      <div className="grid grid-cols-2 @sm:grid-cols-4 gap-3 text-xs">
-        <div className="bg-[#171920] border border-[#2b303c] rounded-xl p-3 flex items-center justify-between">
-          <div>
-            <div className="text-[10px] uppercase text-slate-400 font-semibold">Active Hardware</div>
-            <div className="text-sm font-bold text-cyan-400 mt-0.5">{selectedAlfa.name}</div>
-            <div className="text-[10px] text-slate-500">{selectedAlfa.chipset}</div>
-          </div>
-          <Cpu className="w-5 h-5 text-cyan-400/40" />
-        </div>
-
-        <div className="bg-[#171920] border border-[#2b303c] rounded-xl p-3 flex items-center justify-between">
-          <div>
-            <div className="text-[10px] uppercase text-slate-400 font-semibold">Packet Telemetry</div>
-            <div className="text-sm font-bold text-purple-400 mt-0.5">
-              {isConnected && packetRate !== null ? `${packetRate.toLocaleString()} pkts/s` : "-- pkts/s"}
-            </div>
-            <div className="text-[10px] text-slate-500">Uptime: {isConnected ? serverUptime : '--:--:--'}</div>
-          </div>
-          <Activity className="w-5 h-5 text-purple-400/40" />
-        </div>
-
-        <div className="bg-[#171920] border border-[#2b303c] rounded-xl p-3 flex items-center justify-between">
-          <div>
-            <div className="text-[10px] uppercase text-slate-400 font-semibold">Discovered Devices</div>
-            <div className="text-sm font-bold text-emerald-400 mt-0.5">{devices.length} Nodes</div>
-            <div className="text-[10px] text-slate-500">
-              {devices.filter(d => d.type === 'AP').length} APs / {devices.filter(d => d.type === 'STA').length} STAs
-            </div>
-          </div>
-          <Wifi className="w-5 h-5 text-emerald-400/40" />
-        </div>
-
-        <div className="bg-[#171920] border border-[#2b303c] rounded-xl p-3 flex items-center justify-between">
-          <div>
-            <div className="text-[10px] uppercase text-slate-400 font-semibold">WIDS IDS Alerts</div>
-            <div className="text-sm font-bold text-amber-400 mt-0.5">
-              {alerts.length} Warnings
-            </div>
-            <div className="text-[10px] text-slate-500">
-              {alerts.filter(a => a.severity === 'CRITICAL').length} Critical Floods
-            </div>
-          </div>
-          <ShieldAlert className="w-5 h-5 text-amber-400/40" />
-        </div>
-      </div>
-
-      {/* Main Workbench Navigation Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#171920] border border-[#2b303c] rounded-xl p-1.5">
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => setActiveTab('inventory')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'inventory'
-                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-            }`}
-          >
-            <Wifi className="w-3.5 h-3.5" />
-            <span>Device Inventory ({devices.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('spectrum')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'spectrum'
-                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-            }`}
-          >
-            <BarChart2 className="w-3.5 h-3.5" />
-            <span>Channels & Congestion</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('alerts')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'alerts'
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-            }`}
-          >
-            <ShieldAlert className="w-3.5 h-3.5" />
-            <span>WIDS Intrusion Alerts ({alerts.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('hardware')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'hardware'
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-            }`}
-          >
-            <Terminal className="w-3.5 h-3.5" />
-            <span>Alfa Adapter Setup & CLI</span>
-          </button>
-        </div>
-
-        {/* Global Export Options */}
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleExportWigleCsv}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
-            title="Export captured access points to WiGLE CSV format"
-          >
-            <Compass className="w-3 h-3 text-emerald-400" />
-            <span>WiGLE CSV</span>
-          </button>
-          <button
-            onClick={handleExportJson}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
-            title="Export full device tree in Kismet JSON format"
-          >
-            <Download className="w-3 h-3 text-purple-400" />
-            <span>Kismet JSON</span>
-          </button>
-        </div>
-      </div>
-
-      {/* TAB 1: DEVICE INVENTORY */}
-      {activeTab === 'inventory' && (
-        <div className="space-y-3">
-          {/* Filter Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#171920] border border-[#2b303c] rounded-xl p-3 text-xs">
-            <div className="flex items-center bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-800 w-full @sm:w-72">
-              <Search className="w-3.5 h-3.5 text-slate-400 mr-2" />
-              <input
-                type="text"
-                placeholder="Search SSID, BSSID, OUI or Crypto..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="bg-transparent text-slate-200 placeholder-slate-500 outline-none w-full text-xs"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1 text-[11px]">
-              {['ALL', 'AP', 'STA', '5G', '2.4G', 'WPA3', 'OPEN'].map(type => (
-                <button
-                  key={type}
-                  onClick={() => setFilterType(type)}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition ${
-                    filterType === type
-                      ? 'bg-purple-600 text-white'
-                      : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
-                  }`}
-                >
-                  {type}
-                </button>
+      <section className={`${PANE} min-h-[20rem] @md:flex-1`}>
+        <div className={BAR} role="tablist" aria-label="Kismet views">
+          {[['inventory', `Devices (${shownDevices.length})`], ['spectrum', 'Channels'], ['alerts', `Alerts (${shownAlerts.length})`], ['hardware', 'Adapter setup']].map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={activeTab === id} className={tab(activeTab === id)} onClick={() => setActiveTab(id)}>{label}</button>
+          ))}
+          {activeTab === 'inventory' && (
+            <span className="ml-auto flex flex-wrap items-center gap-1">
+              <input aria-label="Search devices" placeholder="Search SSID, BSSID, vendor, crypto" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className={`${INPUT} w-60`} />
+              {['ALL', 'AP', 'STA', '5G', '2.4G', 'WPA3', 'OPEN'].map((type) => (
+                <button key={type} type="button" aria-pressed={filterType === type} className={tab(filterType === type)} onClick={() => setFilterType(type)}>{type}</button>
               ))}
+            </span>
+          )}
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto">
+          {activeTab === 'inventory' && (
+            <DataTable
+              dense rows={filteredDevices} rowKey="bssid" selectedKey={sel?.bssid} onRowClick={setSelectedDevice}
+              empty={shownDevices.length ? 'No device matches' : 'No devices. Connect to a Kismet server, or load the sample survey.'}
+              columns={[
+                { key: 'ssid', label: 'Network / SSID', render: (d) => d.ssid || '(none)' },
+                { key: 'bssid', label: 'BSSID / MAC', render: (d) => <span className="whitespace-nowrap">{d.bssid}</span> },
+                { key: 'manufacturer', label: 'Vendor' },
+                { key: 'type', label: 'Type' },
+                { key: 'channel', label: 'Ch', align: 'right', render: (d) => d.channel || '-' },
+                { key: 'signal', label: 'dBm', align: 'right', render: (d) => <span className={d.signal >= -60 ? 'text-emerald-300' : d.signal >= -75 ? 'text-amber-300' : 'text-rose-300'}>{d.signal ?? '--'}</span> },
+                { key: 'crypto', label: 'Crypto' },
+                { key: 'clients', label: 'Clients', align: 'right' },
+                { key: 'packets', label: 'Packets', align: 'right', render: (d) => d.packets.toLocaleString() },
+                { key: 'lastSeen', label: 'Last seen', align: 'right' },
+              ]}
+            />
+          )}
+          {activeTab === 'spectrum' && (
+            <div className="space-y-3 p-2">
+              <h3 className={HEAD}>2.4 GHz: devices per channel</h3>
+              <p className="text-slate-300">Channels 1, 6 and 11 (marked) do not overlap each other.</p>
+              {channelBars(channelData24, [1, 6, 11])}
+              <h3 className={HEAD}>5 GHz: devices per channel</h3>
+              {channelBars(channelData5G, [])}
             </div>
-          </div>
-
-          {/* Table Container */}
-          <div className="bg-[#171920] border border-[#2b303c] rounded-xl overflow-x-auto shadow-lg">
-            <table className="w-full text-left text-xs text-slate-300">
-              <thead className="bg-slate-950/80 text-[10px] text-slate-400 uppercase tracking-wider border-b border-slate-800">
-                <tr>
-                  <th className="py-2.5 px-3">Network / SSID</th>
-                  <th className="py-2.5 px-3">BSSID / MAC</th>
-                  <th className="py-2.5 px-3">Type</th>
-                  <th className="py-2.5 px-3">Channel / Band</th>
-                  <th className="py-2.5 px-3">Signal (dBm)</th>
-                  <th className="py-2.5 px-3">Cryptography</th>
-                  <th className="py-2.5 px-3">Clients</th>
-                  <th className="py-2.5 px-3">Packets</th>
-                  <th className="py-2.5 px-3 text-right">Last Seen</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60 font-mono">
-                {filteredDevices.map((dev, idx) => {
-                  const is5G = dev.band === '5GHz';
-                  const isEncrypted = !dev.crypto.toLowerCase().includes('open');
-                  return (
-                    <tr
-                      key={idx}
-                      onClick={() => setSelectedDevice(dev)}
-                      className="hover:bg-slate-800/40 cursor-pointer transition"
-                    >
-                      <td className="py-2.5 px-3 font-semibold text-slate-100 flex items-center gap-2">
-                        {isEncrypted ? (
-                          <Lock className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
-                        ) : (
-                          <Unlock className="w-3.5 h-3.5 text-emerald-400/80 shrink-0" />
-                        )}
-                        <span className="truncate max-w-[180px]">{dev.ssid}</span>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-400">
-                        <div className="text-slate-200">{dev.bssid}</div>
-                        <div className="text-[10px] text-slate-500 truncate max-w-[140px]">{dev.manufacturer}</div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          dev.type === 'AP'
-                            ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
-                            : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
-                        }`}>
-                          {dev.type}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          is5G ? 'bg-indigo-500/20 text-indigo-300' : 'bg-emerald-500/20 text-emerald-300'
-                        }`}>
-                          Ch {dev.channel} ({dev.band})
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="flex items-center gap-2">
-                          <span className={`font-bold ${
-                            dev.signal >= -60 ? 'text-emerald-400' : dev.signal >= -75 ? 'text-amber-400' : 'text-rose-400'
-                          }`}>
-                            {dev.signal ?? '--'} dBm
-                          </span>
-                          <div className="w-12 h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full ${
-                                dev.signal >= -60 ? 'bg-emerald-400' : dev.signal >= -75 ? 'bg-amber-400' : 'bg-rose-400'
-                              }`}
-                              style={{ width: `${dev.signalQuality}%` }}
-                            />
-                          </div>
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-300 text-[11px]">
-                        {dev.crypto}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-300">
-                        {dev.clients > 0 ? (
-                          <span className="flex items-center gap-1 text-purple-300">
-                            <Users className="w-3 h-3" />
-                            {dev.clients}
-                          </span>
-                        ) : (
-                          <span className="text-slate-600">--</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-400">
-                        {dev.packets.toLocaleString()}
-                      </td>
-                      <td className="py-2.5 px-3 text-right text-slate-400 text-[11px]">
-                        {dev.lastSeen}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Modal / Detail Drawer for Selected Device */}
-          {selectedDevice && (
-            <div className="bg-slate-900 border border-purple-500/40 rounded-xl p-4 shadow-2xl relative animate-in fade-in">
-              <button
-                onClick={() => setSelectedDevice(null)}
-                className="absolute top-3 right-3 text-slate-400 hover:text-white text-sm"
-              >
-                ✕ Close
-              </button>
-              <div className="flex items-center gap-2 mb-3">
-                <Wifi className="w-4 h-4 text-purple-400" />
-                <h3 className="text-sm font-bold text-white">
-                  {selectedDevice.ssid} ({selectedDevice.bssid})
-                </h3>
-                <span className="text-[10px] px-2 py-0.5 rounded bg-purple-500/20 text-purple-300">
-                  {selectedDevice.type}
-                </span>
+          )}
+          {activeTab === 'alerts' && (
+            <DataTable
+              dense rows={shownAlerts} rowKey="id" empty="No alerts from Kismet"
+              columns={[
+                { key: 'severity', label: 'Severity', render: (a) => <span className={`font-bold ${a.severity === 'CRITICAL' ? 'text-rose-300' : a.severity === 'WARN' ? 'text-amber-300' : 'text-sky-300'}`}>{a.severity}</span> },
+                { key: 'type', label: 'Alert' },
+                { key: 'target', label: 'Addresses' },
+                { key: 'channel', label: 'Ch', align: 'right' },
+                { key: 'desc', label: 'Kismet says' },
+                { key: 'time', label: 'When', align: 'right' },
+              ]}
+            />
+          )}
+          {activeTab === 'hardware' && (
+            <div className="space-y-2 p-2">
+              <label className="flex flex-wrap items-center gap-2 text-slate-300">
+                Setup notes for
+                <select aria-label="Adapter model" value={selectedAlfa.id} onChange={(e) => setSelectedAlfa(ALFA_PROFILES.find((c) => c.id === e.target.value))} className={INPUT}>
+                  {ALFA_PROFILES.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <span>(reference only, no adapter is detected)</span>
+              </label>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5">
+                {[['Chipset', selectedAlfa.chipset], ['Bands', selectedAlfa.bands], ['Power', selectedAlfa.txPower], ['Antennas', selectedAlfa.antennas], ['Linux driver', selectedAlfa.driverLinux], ['Modes', selectedAlfa.monitorSupport], ['Notes', selectedAlfa.desc]].map(([k, v]) => (
+                  <React.Fragment key={k}><dt className="text-slate-300">{k}</dt><dd className="text-slate-100">{v}</dd></React.Fragment>
+                ))}
+              </dl>
+              <div className="flex flex-wrap items-center gap-1">
+                <span className={HEAD}>Host commands</span>
+                {['linux', 'wsl2', 'docker', 'macos'].map((os) => (
+                  <button key={os} type="button" aria-pressed={selectedOs === os} className={tab(selectedOs === os)} onClick={() => setSelectedOs(os)}>{os}</button>
+                ))}
+                <button type="button" className={`${BTN} ml-auto`} onClick={handleCopyCommand}>
+                  {copiedCmd ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}{copiedCmd ? 'Copied' : 'Copy script'}
+                </button>
               </div>
-              <div className="grid grid-cols-2 @sm:grid-cols-4 gap-3 text-xs mb-3">
-                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-                  <span className="text-slate-500 text-[10px] block">OUI Manufacturer</span>
-                  <span className="text-slate-200 font-semibold">{selectedDevice.manufacturer}</span>
-                </div>
-                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-                  <span className="text-slate-500 text-[10px] block">Frequency / Band</span>
-                  <span className="text-slate-200 font-semibold">{selectedDevice.frequency} (Ch {selectedDevice.channel})</span>
-                </div>
-                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-                  <span className="text-slate-500 text-[10px] block">Security Architecture</span>
-                  <span className="text-slate-200 font-semibold">{selectedDevice.crypto}</span>
-                </div>
-                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-                  <span className="text-slate-500 text-[10px] block">Signal Strength</span>
-                  <span className="text-emerald-400 font-semibold">{selectedDevice.signal ?? '--'} dBm ({selectedDevice.signalQuality}%)</span>
-                </div>
-              </div>
-              {selectedDevice.clientList && selectedDevice.clientList.length > 0 && (
-                <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs">
-                  <span className="text-slate-400 font-semibold block mb-1.5 flex items-center gap-1.5">
-                    <Users className="w-3.5 h-3.5 text-purple-400" />
-                    Associated Client Stations ({selectedDevice.clientList.length}):
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {selectedDevice.clientList.map((c, i) => (
-                      <span key={i} className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-300 text-[11px]">
-                        {c}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
+              <pre className="overflow-x-auto rounded-md border border-slate-800 bg-slate-950 p-3 leading-5 text-emerald-300">{launchCommands}</pre>
             </div>
           )}
         </div>
-      )}
-
-      {/* TAB 2: SPECTRUM & CHANNELS */}
-      {activeTab === 'spectrum' && (
-        <div className="space-y-4">
-          <div className="bg-[#171920] border border-[#2b303c] rounded-xl p-4">
-            <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider mb-2 flex items-center gap-2">
-              <Signal className="w-4 h-4 text-emerald-400" />
-              2.4 GHz ISM Band Spectrum Congestion (Channels 1–13)
-            </h3>
-            <p className="text-[11px] text-slate-400 mb-3">
-              Standard 20MHz Wi-Fi channels overlap significantly. Non-overlapping channels (1, 6, 11) are highlighted in cyan.
-            </p>
-            <div className="grid grid-cols-13 gap-1.5 h-32 items-end bg-slate-950 p-3 rounded-xl border border-slate-800">
-              {Object.entries(channelData24).map(([ch, count]) => {
-                const isClean = [1, 6, 11].includes(Number(ch));
-                const heightPct = Math.min(100, count * 25 + 10);
-                return (
-                  <div key={ch} className="flex flex-col items-center h-full justify-end group">
-                    <span className="text-[10px] text-slate-400 mb-1 group-hover:text-white font-bold">
-                      {count}
-                    </span>
-                    <div
-                      className={`w-full rounded-t transition-all ${
-                        isClean
-                          ? count > 0 ? 'bg-cyan-500' : 'bg-cyan-500/20'
-                          : count > 0 ? 'bg-purple-600' : 'bg-slate-800'
-                      }`}
-                      style={{ height: `${heightPct}%` }}
-                    />
-                    <span className={`text-[10px] font-bold mt-1 ${isClean ? 'text-cyan-400' : 'text-slate-500'}`}>
-                      {ch}
-                    </span>
-                  </div>
-                );
-              })}
+        {activeTab === 'inventory' && sel && (
+          <div className="shrink-0 border-t border-slate-700 bg-slate-900/70 p-2">
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-bold text-slate-50">{sel.ssid || '(no name)'} · {sel.bssid}</h3>
+              <button type="button" className={`${BTN} ml-auto`} onClick={() => setSelectedDevice(null)}>Close</button>
             </div>
+            <p className="text-slate-300">{sel.manufacturer} · {sel.frequency} (channel {sel.channel}) · {sel.crypto} · {sel.signal ?? '--'} dBm ({sel.signalQuality}%)</p>
+            {sel.clientList?.length > 0 && <p className="break-all text-slate-100">Associated stations ({sel.clientList.length}): {sel.clientList.join(', ')}</p>}
           </div>
-
-          <div className="bg-[#171920] border border-[#2b303c] rounded-xl p-4">
-            <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider mb-2 flex items-center gap-2">
-              <Signal className="w-4 h-4 text-indigo-400" />
-              5 GHz UNII-1 / UNII-2 / UNII-3 Band Distribution
-            </h3>
-            <p className="text-[11px] text-slate-400 mb-3">
-              5 GHz channels offer 80MHz/160MHz wide channels with zero channel overlap between non-DFS channels.
-            </p>
-            <div className="grid grid-cols-8 @sm:grid-cols-16 gap-1.5 h-32 items-end bg-slate-950 p-3 rounded-xl border border-slate-800">
-              {Object.entries(channelData5G).map(([ch, count]) => {
-                const heightPct = Math.min(100, count * 35 + 10);
-                return (
-                  <div key={ch} className="flex flex-col items-center h-full justify-end group">
-                    <span className="text-[10px] text-slate-400 mb-1 group-hover:text-white font-bold">
-                      {count}
-                    </span>
-                    <div
-                      className={`w-full rounded-t transition-all ${
-                        count > 0 ? 'bg-indigo-500' : 'bg-slate-800'
-                      }`}
-                      style={{ height: `${heightPct}%` }}
-                    />
-                    <span className="text-[10px] font-bold mt-1 text-indigo-400">
-                      {ch}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: WIDS INTRUSION ALERTS */}
-      {activeTab === 'alerts' && (
-        <div className="space-y-3">
-          <div className="bg-[#171920] border border-[#2b303c] rounded-xl p-4">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                <ShieldAlert className="w-4 h-4 text-amber-400" />
-                Live Wireless Intrusion Detection System (WIDS) Log
-              </h3>
-              <span className="text-[10px] text-slate-400">
-                Rule engine running directly on Kismet RF stream
-              </span>
-            </div>
-
-            <div className="space-y-2">
-              {alerts.map((alt) => (
-                <div
-                  key={alt.id}
-                  className={`p-3 rounded-xl border text-xs flex flex-col @sm:flex-row items-start @sm:items-center justify-between gap-3 ${
-                    alt.severity === 'CRITICAL'
-                      ? 'bg-rose-950/30 border-rose-500/40 text-rose-200'
-                      : alt.severity === 'WARN'
-                      ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-300'
-                  }`}
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                        alt.severity === 'CRITICAL'
-                          ? 'bg-rose-500 text-white'
-                          : alt.severity === 'WARN'
-                          ? 'bg-amber-500 text-black'
-                          : 'bg-blue-500 text-white'
-                      }`}>
-                        {alt.type}
-                      </span>
-                      <span className="font-semibold">{alt.target}</span>
-                      <span className="text-[11px] text-slate-400">on Channel {alt.channel}</span>
-                    </div>
-                    <p className="text-[11px] opacity-90">{alt.desc}</p>
-                  </div>
-                  <div className="text-[10px] text-slate-400 shrink-0">
-                    {alt.time}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: ALFA HARDWARE PROFILES & CLI ASSISTANT */}
-      {activeTab === 'hardware' && (
-        <div className="space-y-4">
-          {/* Alfa Model Selector */}
-          <div className="bg-[#171920] border border-[#2b303c] rounded-xl p-4">
-            <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider mb-3 flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-cyan-400" />
-              Select Alfa Wi-Fi Adapter Model
-            </h3>
-            <div className="grid grid-cols-1 @sm:grid-cols-2 @lg:grid-cols-3 gap-3">
-              {ALFA_PROFILES.map((card) => {
-                const isSelected = selectedAlfa.id === card.id;
-                return (
-                  <div
-                    key={card.id}
-                    onClick={() => setSelectedAlfa(card)}
-                    className={`p-3 rounded-xl border cursor-pointer transition flex flex-col justify-between ${
-                      isSelected
-                        ? 'bg-purple-950/40 border-purple-500 text-white shadow-md'
-                        : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:bg-slate-800/40'
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-xs">{card.name}</span>
-                        {isSelected && <CheckCircle2 className="w-4 h-4 text-purple-400" />}
-                      </div>
-                      <div className="text-[11px] text-cyan-400 mt-0.5">{card.chipset}</div>
-                      <p className="text-[10px] text-slate-400 mt-2 leading-relaxed">
-                        {card.desc}
-                      </p>
-                    </div>
-                    <div className="mt-3 pt-2 border-t border-slate-800/60 text-[10px] text-slate-400">
-                      <div><strong className="text-slate-300">Bands:</strong> {card.bands}</div>
-                      <div><strong className="text-slate-300">Driver:</strong> {card.driverLinux}</div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Launch Script Generator */}
-          <div className="bg-[#171920] border border-[#2b303c] rounded-xl p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-              <div>
-                <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                  <Terminal className="w-4 h-4 text-purple-400" />
-                  Monitor Mode & Kismet Launch Terminal Commands
-                </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Run these commands in your host terminal to bring up your Alfa card in monitor mode and link Kismet to this dashboard.
-                </p>
-              </div>
-
-              {/* OS Selector */}
-              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[11px]">
-                {['linux', 'wsl2', 'docker', 'macos'].map((os) => (
-                  <button
-                    key={os}
-                    onClick={() => setSelectedOs(os)}
-                    className={`px-2.5 py-1 rounded font-semibold uppercase ${
-                      selectedOs === os
-                        ? 'bg-purple-600 text-white'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {os}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="relative">
-              <pre className="bg-slate-950 p-4 rounded-xl border border-slate-800 text-emerald-400 text-xs font-mono overflow-x-auto leading-relaxed">
-                {launchCommands}
-              </pre>
-              <button
-                onClick={handleCopyCommand}
-                className="absolute top-3 right-3 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-600 hover:bg-purple-500 text-white shadow transition"
-              >
-                {copiedCmd ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Copied!</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy Script</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        )}
+      </section>
     </div>
   );
 }

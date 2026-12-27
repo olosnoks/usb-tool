@@ -74,8 +74,8 @@ export function RecordControls({ driver, state, compact = false }) {
 
   const btn = compact ? 'px-2.5 py-1 rounded font-bold flex items-center gap-1.5 transition disabled:opacity-40' : 'px-3 py-1.5 font-bold rounded-lg flex items-center gap-1.5 disabled:opacity-40';
   return (
-    <div className={`flex items-center ${compact ? 'gap-1.5' : 'gap-2'}`}>
-      <label className={`text-slate-400 flex items-center gap-1.5 ${compact ? 'text-[11px]' : ''}`} title="Stop automatically at this size (int8 I/Q, 2 bytes per sample)">
+    <div className={`flex flex-wrap items-center ${compact ? 'gap-1.5' : 'gap-2'}`}>
+      <label className={`text-slate-400 flex items-center gap-1.5 ${compact ? 'text-xs' : ''}`} title="Stop automatically at this size (int8 I/Q, 2 bytes per sample)">
         {compact ? 'MAX' : 'LIMIT'}
         <select value={maxMb} onChange={(e) => pick(parseInt(e.target.value, 10))} disabled={recording}
           className="bg-slate-900 border border-slate-700 text-slate-200 rounded px-1.5 py-1">
@@ -94,7 +94,7 @@ export function RecordControls({ driver, state, compact = false }) {
         </button>
       )}
       {recording && status && (
-        <span className={`flex items-center gap-2 ${compact ? 'text-[11px]' : 'text-[11px]'}`}>
+        <span className={`flex items-center gap-2 ${compact ? 'text-xs' : 'text-xs'}`}>
           <span className="text-rose-300 font-bold animate-pulse">●</span>
           <span className="text-slate-200 tabular-nums">{status.seconds.toFixed(1)} s</span>
           <span className="text-slate-400 tabular-nums">{fmtMb(status.bytes)} / {maxMb} MB</span>
@@ -126,10 +126,10 @@ export function CaptureResultStrip({ driver, state }) {
         <button onClick={() => saveC8(result)} className="px-2.5 py-1 bg-cyan-600/30 hover:bg-cyan-600/50 text-cyan-200 border border-cyan-500/40 rounded flex items-center gap-1.5">
           <Download className="w-3.5 h-3.5" /> .c8
         </button>
-        <button onClick={() => saveC16(result, driver)} className="px-2.5 py-1 bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/40 rounded flex items-center gap-1.5">
+        <button onClick={() => saveC16(result, driver)} className="px-2.5 py-1 bg-amber-600/30 hover:bg-amber-600/50 text-amber-200 border border-amber-500/40 rounded flex items-center gap-1.5">
           <FileText className="w-3.5 h-3.5" /> Mayhem .C16 + .TXT
         </button>
-        <button onClick={() => driver.clearLastCapture()} title="Discard this capture and free its memory" className="p-1 text-slate-500 hover:text-rose-300">
+        <button onClick={() => driver.clearLastCapture()} title="Discard this capture and free its memory" className="p-1 text-slate-400 hover:text-rose-300">
           <X className="w-3.5 h-3.5" />
         </button>
       </div>

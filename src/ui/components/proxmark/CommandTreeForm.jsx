@@ -9,7 +9,8 @@ import { Play, ShieldAlert, AlertTriangle, CheckCircle, Info, Lock } from 'lucid
 export default function CommandTreeForm({
   device,
   onExecute,
-  isExecuting = false
+  isExecuting = false,
+  lockReason = ''
 }) {
   const [selectedDomainId, setSelectedDomainId] = useState('hf');
   const [selectedSubsystemId, setSelectedSubsystemId] = useState('14a');
@@ -120,33 +121,23 @@ export default function CommandTreeForm({
   };
 
   return (
-    <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 shadow-xl">
-      <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-5">
-        <div>
-          <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-            <span>Cascading Command Engine</span>
-            <span className="text-xs px-2 py-0.5 rounded font-mono bg-cyan-950/60 text-cyan-400 border border-cyan-800/40">
-              NG Protocol
-            </span>
-          </h3>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Strict Little-Endian binary dispatch with tri-state execution lockouts
-          </p>
-        </div>
-      </div>
+    <div className="min-w-0 space-y-2">
+      <p className="text-xs text-slate-400">
+        NG protocol commands. Little-endian binary dispatch with tri-state execution lockouts.
+      </p>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-3">
         {/* Cascading Selectors Grid */}
-        <div className="grid grid-cols-1 @md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 @xl:grid-cols-3 gap-2">
           {/* Level 1: Domain */}
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1.5 uppercase tracking-wider">
+            <label className="block text-xs font-bold text-slate-300 mb-1 uppercase tracking-wider">
               1. Domain
             </label>
             <select
               value={selectedDomainId}
               onChange={handleDomainChange}
-              className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-lg px-3 py-2 text-sm text-slate-200 outline-none transition"
+              className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded px-2 py-1.5 text-xs text-slate-100 outline-none transition"
             >
               {COMMAND_TREE.map((d) => (
                 <option key={d.id} value={d.id}>
@@ -158,13 +149,13 @@ export default function CommandTreeForm({
 
           {/* Level 2: Subsystem */}
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1.5 uppercase tracking-wider">
+            <label className="block text-xs font-bold text-slate-300 mb-1 uppercase tracking-wider">
               2. Subsystem
             </label>
             <select
               value={selectedSubsystemId}
               onChange={handleSubsystemChange}
-              className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-lg px-3 py-2 text-sm text-slate-200 outline-none transition"
+              className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded px-2 py-1.5 text-xs text-slate-100 outline-none transition"
             >
               {currentDomain.subsystems.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -176,13 +167,13 @@ export default function CommandTreeForm({
 
           {/* Level 3: Action */}
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1.5 uppercase tracking-wider">
+            <label className="block text-xs font-bold text-slate-300 mb-1 uppercase tracking-wider">
               3. Action & Risk
             </label>
             <select
               value={selectedActionId}
               onChange={handleActionChange}
-              className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-lg px-3 py-2 text-sm text-slate-200 outline-none transition"
+              className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded px-2 py-1.5 text-xs text-slate-100 outline-none transition"
             >
               {currentSubsystem.actions.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -195,12 +186,12 @@ export default function CommandTreeForm({
 
         {/* Action Details & Risk Indicator */}
         {currentAction && (
-          <div className="p-3 bg-slate-950/70 border border-slate-800/80 rounded-lg flex flex-col @md:flex-row @md:items-center justify-between gap-3">
+          <div className="py-2 border-y border-slate-800 flex flex-col @md:flex-row @md:items-center justify-between gap-3">
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold text-slate-200">{currentAction.name}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-slate-100">{currentAction.name}</span>
                 <span
-                  className={`text-[11px] font-mono px-2 py-0.5 rounded-full border uppercase ${getRiskBadgeColor(
+                  className={`text-xs font-mono px-2 py-0.5 rounded-full border uppercase ${getRiskBadgeColor(
                     currentAction.risk
                   )}`}
                 >
@@ -210,7 +201,7 @@ export default function CommandTreeForm({
                   Opcode: 0x{(currentAction.cmd != null ? currentAction.cmd.toString(16) : '0000').padStart(4, '0')}
                 </span>
               </div>
-              <p className="text-xs text-slate-400">{currentAction.description}</p>
+              <p className="text-xs text-slate-300">{currentAction.description}</p>
             </div>
 
             {!canRun && (
@@ -224,12 +215,12 @@ export default function CommandTreeForm({
 
         {/* Level 4: Dependent Parameters */}
         {currentAction.parameters && currentAction.parameters.length > 0 && (
-          <div className="p-4 bg-slate-950/50 border border-slate-800/60 rounded-lg space-y-3">
+          <div className="space-y-2">
             <h4 className="text-xs font-medium text-slate-300 uppercase tracking-wider mb-2">
               Command Parameters
             </h4>
 
-            <div className="grid grid-cols-1 @md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 @xl:grid-cols-2 gap-3">
               {currentAction.parameters.map((param) => (
                 <div key={param.id}>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
@@ -243,9 +234,9 @@ export default function CommandTreeForm({
                         value={parameterValues[param.id] ?? ''}
                         onChange={(e) => handleParamChange(param.id, e.target.value)}
                         placeholder="e.g. 52 or 9320"
-                        className="w-full font-mono text-sm bg-slate-900 border border-slate-800 focus:border-cyan-500 rounded px-3 py-1.5 text-slate-100 outline-none"
+                        className="w-full font-mono text-xs bg-slate-950 border border-slate-800 focus:border-teal-500 rounded px-2 py-1 text-slate-100 outline-none"
                       />
-                      <p className="text-[11px] text-slate-400 mt-1">{param.description}</p>
+                      <p className="text-xs text-slate-400 mt-1">{param.description}</p>
                     </div>
                   )}
 
@@ -257,9 +248,9 @@ export default function CommandTreeForm({
                         max={param.max}
                         value={parameterValues[param.id] ?? ''}
                         onChange={(e) => handleParamChange(param.id, e.target.value)}
-                        className="w-full font-mono text-sm bg-slate-900 border border-slate-800 focus:border-cyan-500 rounded px-3 py-1.5 text-slate-100 outline-none"
+                        className="w-full font-mono text-xs bg-slate-950 border border-slate-800 focus:border-teal-500 rounded px-2 py-1 text-slate-100 outline-none"
                       />
-                      <p className="text-[11px] text-slate-400 mt-1">
+                      <p className="text-xs text-slate-400 mt-1">
                         Min: {param.min ?? 'any'}, Max: {param.max ?? 'any'}
                       </p>
                     </div>
@@ -272,7 +263,7 @@ export default function CommandTreeForm({
                         id={`param-${param.id}`}
                         checked={!!parameterValues[param.id]}
                         onChange={(e) => handleParamChange(param.id, e.target.checked)}
-                        className="rounded bg-slate-900 border-slate-700 text-cyan-500 focus:ring-0 w-4 h-4"
+                        className="rounded bg-slate-900 border-slate-700 text-teal-500 focus:ring-0 w-4 h-4"
                       />
                       <label htmlFor={`param-${param.id}`} className="text-xs text-slate-300">
                         {param.description || 'Enable option'}
@@ -293,16 +284,17 @@ export default function CommandTreeForm({
         )}
 
         {/* Submit Execution Button */}
-        <div className="flex items-center justify-end gap-3 pt-2">
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {!canRun && lockReason && <span className="mr-auto text-xs text-slate-300">{lockReason}</span>}
           <button
             type="submit"
             disabled={!canRun || isExecuting}
-            className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition shadow-lg ${
+            className={`flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-bold uppercase tracking-wide transition ${
               !canRun
-                ? 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700/50'
+                ? 'border-slate-700 bg-slate-900 text-slate-400 cursor-not-allowed'
                 : isExecuting
-                ? 'bg-cyan-600/50 text-cyan-200 cursor-wait'
-                : 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-cyan-600/20'
+                ? 'border-teal-500/40 bg-teal-500/10 text-teal-200 cursor-wait'
+                : 'border-teal-500/50 bg-teal-500/10 text-teal-300 hover:bg-teal-500/20'
             }`}
           >
             {canRun ? <Play className="w-4 h-4 fill-current" /> : <Lock className="w-4 h-4" />}

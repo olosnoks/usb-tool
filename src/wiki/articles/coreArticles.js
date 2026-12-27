@@ -140,22 +140,23 @@ The header has a colour-theme dropdown (with a swatch preview) that restyles the
     id: 'terminal',
     toolId: 'terminal',
     category: 'core',
-    title: 'Terminal & Console — Serial Monitor & Baud Hunter Manual',
-    summary: 'Comprehensive beginner-to-advanced guide to the WebSerial monitor, ANSI terminal decoding, Baud Hunter heuristics, hex streaming, and serial troubleshooting.',
-    tags: ['Terminal', 'WebSerial', 'Baud Rate', 'ANSI', 'Hex Stream', 'Logging', 'UART', 'Debugging'],
-    readTime: '24 min read',
+    title: 'Terminal & Console — Serial Monitor, Capture and Baud Hunter',
+    summary: 'Step-by-step how-tos for the serial terminal: connect, read the log in four views, send commands and macros, capture to file, find an unknown baud rate and send checksummed frames.',
+    tags: ['Terminal', 'WebSerial', 'Baud Rate', 'ANSI', 'Hex Stream', 'Logging', 'Macros', 'UART', 'Debugging'],
+    readTime: '18 min read',
     content: `
-# Terminal & Console — Serial Monitor & Baud Hunter
+# Terminal & Console — Serial Monitor and Baud Hunter
 
-The **Terminal & Console** is the primary diagnostic and communication interface of Skon's USB Tool. It provides real-time, bidirectional asynchronous serial communication directly between your web browser and any connected microcontroller, single-board computer (SBC), cellular modem, radio transceiver, or industrial controller over the **W3C WebSerial API** (Chromium browsers only; a Bluetooth LE serial device can also be attached with the **BLE** button).
+The **Terminal & Console** is a serial terminal that runs in the browser. It does the job of a desktop program such as PuTTY, CoolTerm or RealTerm: a settings strip, a timestamped log with line and hex views, a send bar with history and macros, capture to file, and RX/TX counters. It talks to the port through the **Web Serial API** (WebUSB serial on Android, or Bluetooth LE serial through the header's **BLE** button).
 
 ---
 
-### 1. What Is This Tool & Why Do You Need It?
+### 1. What you need
 
-When you connect a hardware device to your computer via USB (such as an ESP32, Arduino, Raspberry Pi Pico, or GPS module), the device communicates using **UART (Universal Asynchronous Receiver-Transmitter)** serial signals. Traditionally, interacting with UART required installing desktop utilities like PuTTY, TeraTerm, screen, minicom, or the Arduino IDE Serial Monitor.
-
-The **Terminal & Console** eliminates all desktop software requirements. Using modern browser standards, it opens a raw hardware communication pipe, shows streaming text with ANSI colour (SGR) styling, captures a raw hexadecimal stream, injects checksummed hex frames, and provides a heuristic auto-detection engine ("Baud Hunter") to help find unknown baud rates.
+- **Browser:** Chrome, Edge or Opera on a desktop. Firefox and Safari have no Web Serial.
+- **Hardware:** a board with a USB serial port, or a USB-UART adapter (CH340, CP2102, FT232R) wired to the target.
+- **Driver:** some adapters need the maker's driver on Windows or macOS. A charge-only cable will not work.
+- **No hardware?** Press **Replay sample log**. It loads an invented boot log so you can try every view. The lamp reads **SAMPLE**, a "Simulated data" banner stays visible, and nothing can be sent. It is disabled while a port is connected.
 
 ---
 
@@ -209,69 +210,166 @@ If connecting an external USB-to-UART bridge (CH340, CP2102, FT232R) to a bare m
 
 ---
 
-### 4. Interactive Console Controls & Features
+### 4. How to connect and read the log
 
-**Connection controls** (the BAUD / CONNECT strip, also shown in the middle of the app header next to the **SERIAL** drawer toggle): a board selector, the **BAUD** dropdown, RX/TX activity lights, an ONLINE/OFFLINE badge, **CONNECT**, **BLE** and **DISCONNECT**. The baud list is \`300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 74880 (ESP8266 boot ROM), 115200, 230400, 460800, 921600, 1000000, 1500000, 2000000\` and is **locked while connected** — disconnect to change it. The advanced serial settings (data bits 8/7, stop bits 1/2, parity none/even/odd, flow control none/hardware) also cannot be changed while connected.
+1. Open the tool. With no port the lamp reads **Offline** and the log says **No serial data yet**.
 
-The **Terminal** window itself has a mode bar: a **Log view / Interactive** switch and three side-panel toggles — **Hex Stream**, **Baud Hunter** and **Protocol Injector** — next to the **ANSI STREAM CONSOLE**. The console keeps the last 1,500 chunks; every chunk carries the real wall-clock time it arrived (to the millisecond) and a monotonic arrival time used for the deltas.
+![Empty state: settings strip on top, Connect port as the main action](/wiki/shots/terminal-start.png)
 
-1. **STREAM / LINES / Δt TIMELINE**: STREAM is the classic colour log (RX/TX/SYS tags, one row per received chunk). **LINES** re-assembles the byte stream into whole lines, so a line that arrived in several pieces appears as one row (the **RX line end** option in the TOOLS drawer picks Auto, LF, CR or CRLF). Δt TIMELINE is a table of time, delta, direction, length, ASCII payload and hex bytes (first 16), with **all / rx / tx** filters.
-2. **Search box** ("Search stream..."): highlights matching text and shows the match position and count. The **\`.*\`** button switches to regular-expression search (the box turns red and shows **ERR** on an invalid pattern); the up/down chevrons (or Enter / Shift+Enter) jump between matches, and **FILTER** hides every row that does not match.
-3. **Timestamps** (clock icon): shows or hides the per-line timestamp.
-4. **Disk logging**: the format dropdown chooses **RAW** (the exact bytes, \`.bin\`), **TEXT+TS** (timestamped text) or **HEX+TS** (timestamped hex). The disc icon then pipes the incoming RX byte stream to a file you pick through the File System Access API (Chrome/Edge/Opera), for long unattended logs; the stop icon closes the file. Logging also ends when the port disconnects.
-5. **TOOLS**: opens a drawer with
-   - **CTRL:** buttons **Ctrl-C**, **Ctrl-D**, **Ctrl-Z** and **ESC**, which send the raw control byte.
-   - **Local echo (show TX)** and **RX line end** (Auto / LF / CR / CRLF).
-   - **SEND FILE:** send a file **per char** or **per line** with a delay in ms between units, a byte progress counter and **Cancel**. Use the delay for devices that drop bytes on a fast paste.
-   - **MACROS:** type a **Name** and a text (\`\\r\`, \`\\n\`, \`\\xNN\` escapes are expanded), then **Save macro**. It is stored with the line ending currently selected in the send bar and appears as a button that sends it. **Export** / **Import** move your macros as JSON. Macros live in the browser's local storage.
-   - **HIGHLIGHT:** **Add rule** with a regex such as \`error|panic\` to colour matching text in the log; rules are saved in the browser and removed with the x.
-6. **PAUSE / PAUSED**: freezes the view on a snapshot; new data keeps being logged (and streamed to disk).
-7. **Auto-scroll** (down arrow): follows the newest line; scrolling up manually turns it off, scrolling back to the bottom turns it on again.
-8. **Export**: in STREAM view the download icon saves the session as \`skons-serial-log-<timestamp>.log\`; in Δt TIMELINE view it saves a CSV timeline instead.
-9. **Clear** (trash icon): clears the terminal buffer without disconnecting.
-10. **Send bar**: type a command and press **SEND** (or Enter); the **Up/Down arrow keys** recall the last 50 commands. The line-ending dropdown offers:
-   - **CRLF (\r\n)**: default; AT-command modems and many CLIs.
-   - **LF (\n)**: MicroPython REPL, Linux shells.
-   - **CR (\r)**: U-Boot style prompts.
-   - **None (Raw)**: sends exactly what you typed.
-   - **Hex Bytes**: the text box is parsed as hex bytes (e.g. \`55 AA 01\`) and sent raw.
-11. **Interactive mode**: the **Interactive** button replaces the log and send bar with a keystroke-passthrough terminal. Click the screen to capture the keyboard and every key goes straight to the device (arrow keys, Tab, Ctrl combinations), so shells, the MicroPython REPL and line editors behave as in PuTTY; paste works too. Its header offers **Enter** (CR / CRLF / LF), **Backspace** (DEL 0x7F / BS 0x08), **Bracketed paste** (Auto / On / Off) and **Local echo**. It is a built-in emulator (10,000 rows of scrollback) that handles cursor movement, erase, 16-colour text and the alternate screen used by \`vi\`/\`top\`; it does not do scroll regions, 256/true colour, background colours or mouse reporting. Switching back to Log view loses no data.
-12. **Hex Stream panel**: a hex + ASCII dump of the incoming and outgoing bytes (the last 4,096 bytes are kept, the newest 1,536 shown) with a row-width toggle (8/16), hex search (e.g. \`55 AA\`), auto-scroll, **Copy as Hex String**, **Copy as C-Array** and clear.
-13. **Protocol Injector panel**: type hex bytes, pick a checksum (Modbus CRC-16 LE/BE, Sum8, Two's-complement Sum8, XOR/LRC, CRC-16 CCITT/XMODEM, or none), see the computed frame, and **INJECT HEX FRAME TO SERIAL BUS**. Presets (Modbus reads/writes, ESP ROM sync frame, a ping frame) are built in and you can save your own.
+2. Set **Baud**, **Data**, **Parity**, **Stop** and **Flow** in the settings strip, plug the device in, then press **Connect port** and pick the port in the browser's list. The lamp changes to **Connected 115200 8N1** (your settings) and the device's output fills the log. The screenshot below shows the same layout with the sample log, because a screenshot cannot open a real port.
 
-Press \`Ctrl+L\` while focus is anywhere in the console (including the input box) to clear it, or use the trash icon.
+![A log with timestamps and RX/TX tags, the byte stream on the right and the status bar below](/wiki/shots/terminal-sample.png)
+
+3. Press **LINES** to join the received chunks into whole lines. A line with no ending yet is marked with three dots.
+
+![Lines view from the top of the boot log, with ANSI colours](/wiki/shots/terminal-lines.png)
+
+4. Press **HEX** for a dump of every chunk: time, direction, offset, up to 16 bytes and their ASCII.
+
+![Hex view](/wiki/shots/terminal-hex-view.png)
+
+5. Press **Δt TIMELINE** to see the time between rows, the length of each and its first bytes. The deltas come from the arrival time recorded for each chunk. The button next to PAUSE becomes **CSV**.
+
+![Timeline view with real arrival deltas](/wiki/shots/terminal-timeline.png)
+
+6. Type in the search box. Matches are highlighted, the counter shows your position, and **FILTER** hides the other rows. \`.*\` switches to regular expressions.
+
+![Searching the log for a word](/wiki/shots/terminal-search.png)
+
+---
+
+### 5. How to send commands
+
+1. Choose the **TX end** in the settings strip: **CRLF** (AT modems and most CLIs), **LF** (Linux shells), **CR** (U-Boot, MicroPython), **None** or **Hex Bytes** (the text is read as hex, such as \`55 AA 01\`).
+
+![TX end sits in the settings strip](/wiki/shots/terminal-sample.png)
+
+2. Type in the send bar and press **SEND** or Enter. **Up/Down** or the **History** list recall the last 50 commands. The **Keys** buttons send Ctrl-C, Ctrl-D, Ctrl-Z and ESC.
+
+![Send bar, History list and Keys buttons](/wiki/shots/terminal-sample.png)
+
+3. Press **TOOLS** to open the drawer: local echo, the received line ending used by Lines view, send-file, new macros and highlight rules.
+
+![The TOOLS drawer above the send bar](/wiki/shots/terminal-tools.png)
+
+4. Make a macro: enter a **Name** and **Text** (\`\\r\`, \`\\n\` and \`\\xNN\` are expanded) and press **Save macro**. It takes the current TX end. **Import** and **Export** move macros as JSON. Macros are kept in this browser.
+
+![Imported macros appear as one-click buttons above the send bar](/wiki/shots/terminal-macros.png)
+
+5. To send a file, choose **per char** or **per line**, a delay in ms, then **Choose file**. Raise the delay if the device drops bytes. **Cancel** stops between units.
+
+![Send file controls in the TOOLS drawer](/wiki/shots/terminal-tools.png)
+
+6. For a shell or REPL, switch to **Interactive**. Click the screen and every key goes to the device, including arrows, Tab and Ctrl combinations. It is a small built-in emulator: cursor movement, erase, 16 colours and the alternate screen, but no scroll regions, 256 colours or mouse.
+
+![Interactive mode, shown here before a port is connected](/wiki/shots/terminal-interactive.png)
+
+---
+
+### 6. How to inspect bytes and highlight events
+
+1. In the **Byte stream** pane, type hex in **Find hex** to mark matching bytes, and click any byte to see its offset, direction, decimal, binary and ASCII value. **8-Byte / 16-Byte** changes the row width; **HEX** and **C[]** copy the bytes.
+
+![A found byte sequence and the byte inspector](/wiki/shots/terminal-byte.png)
+
+2. In **TOOLS**, enter a regular expression under **Highlight** and press **Add rule**. Matching rows are tinted in the Stream view and the rule is remembered.
+
+![A highlight rule for errors](/wiki/shots/terminal-highlight.png)
+
+---
+
+### 7. How to capture to a file
+
+1. You can start a capture before or after connecting; starting first catches the boot messages. It is disabled while the sample log is showing.
+
+![Capture to file sits beside the format list](/wiki/shots/terminal-start.png)
+
+2. Pick **RAW** (the exact bytes), **TEXT+TS** (timestamped lines) or **HEX+TS** (timestamped hex) beside **Capture to file**.
+
+![The capture format list, RAW selected](/wiki/shots/terminal-start.png)
+
+3. Press **Capture to file** and choose where to save. Every received byte is written as it arrives, even while the view is paused. Sent bytes are not written.
+
+![Capture to file and the Stop capture flow start from this button](/wiki/shots/terminal-start.png)
+
+4. Press **Stop capture**. Disconnecting also closes the file. The browser writes the file to disk when it is closed, so do not close the tab mid-capture.
+
+![Export is the one-off copy of the log](/wiki/shots/terminal-sample.png)
+
+
+For a one-off copy of what is on screen, press **Export** (or **CSV** in the timeline).
+
+---
+
+### 8. How to find an unknown baud rate
+
+1. Connect at any rate, then open **Baud Hunter**.
+
+![The Baud Hunter pane (sample mode)](/wiki/shots/terminal-hunter.png)
+
+2. Choose **Active (CR LF)** to prompt the device, or **Passive** to only listen.
+
+![The Probe button, top of the pane](/wiki/shots/terminal-hunter.png)
+
+3. Press **RUN BAUD SCAN** and reset the board so it prints. **STOP** ends early. The original rate is restored either way.
+
+![RUN BAUD SCAN, greyed out here because no port is open](/wiki/shots/terminal-hunter.png)
+
+4. Read the table. A readable rate scores high. Press **Apply** to reopen the port at it. The sample results below are computed from invented bytes.
+
+![Baud Hunter results (sample data): 115200 scores highest](/wiki/shots/terminal-hunter.png)
 
 <details>
-<summary>Deep-Dive: How Baud Hunter Automatically Detects Unknown Frequencies</summary>
+<summary>How the score is worked out</summary>
 
-Open the **Baud Hunter** panel and click **RUN BAUD SCAN** (you must be connected). The **PROBE** button toggles between **Active (\\r\\n)** and **Passive (Listen)**:
-1. For each of the 9 candidate rates \`9600, 19200, 38400, 57600, 74880 (ESP8266 boot ROM), 115200, 230400, 460800, 921600\` the tool closes and re-opens the port at that rate with your current data bits / parity / stop bits / flow control.
-2. In Active mode it sends a single \`\\r\\n\` to provoke a prompt, then listens for about 400 ms (reads time out every 150 ms).
-3. It scores each sample:
-   - **Printable ratio**: share of bytes in \`0x20\`–\`0x7E\` plus tab, LF and CR.
-   - **Shannon entropy**: text typically scores around 3–5.8 bits per byte.
-   - A penalty applies if more than half the bytes are \`0x00\` or \`0xFF\` (floating-line noise).
-4. The results table lists **Baud**, **Confidence** (%), **Verdict** (HIGH PROBABILITY / MODERATE / LOW / UNLIKELY / NO DATA) and an **Apply** button per row. It does **not** auto-lock a winner: you choose and click **Apply**.
-5. While a scan runs a red **STOP** button appears next to the scan button. Stopping (or leaving the tab) ends the scan after the current rate and always restores your original baud rate and the console read loop; a status line reports "Scan stopped" or "Scan complete" (or tells you to reconnect if the original rate could not be restored).
-
-Framing errors are not counted (WebSerial does not expose them), 300–4800 baud are not scanned, and a silent device that never answers a CR/LF scores "NO DATA" at every rate, so reset the board during an active or passive scan.
+For each of 9600, 19200, 38400, 57600, 74880, 115200, 230400, 460800 and 921600 the port is reopened and sampled for about 400 ms. The score uses the share of printable bytes and the Shannon entropy (text is usually 3 to 5.8 bits per byte), with a penalty when most bytes are \`0x00\` or \`0xFF\`. Framing errors are not counted because Web Serial does not report them.
 </details>
 
-<details>
-<summary>Complete ANSI / VT100 Terminal Control Sequences (CSI & TrueColor)</summary>
+---
 
-The **Log view** renders **SGR colour/style sequences only** (\`ESC [ ... m\`). Cursor movement, screen clearing and 24-bit colour are **not** interpreted there. For full-screen programs (\`vi\`, \`top\`, menu UIs) switch to **Interactive** mode, whose built-in emulator handles cursor movement, erase and the alternate screen (still no 256/true colour or background colours).
+### 9. How to send a checksummed frame
 
-| Control Sequence | Supported | Effect |
-| :--- | :---: | :--- |
-| **\`\\x1b[0m\`** | Yes | Reset all attributes. |
-| **\`\\x1b[1m\`** / **\`\\x1b[2m\`** / **\`\\x1b[4m\`** | Yes | Bold / dim / underline. |
-| **\`\\x1b[30m\` - \`\\x1b[37m\`** | Yes | Foreground colours: black (grey), red, green, yellow, blue, magenta, cyan, white. |
-| **\`\\x1b[90m\` - \`\\x1b[97m\`** | Yes | Bright foreground colours. |
-| **\`\\x1b[40m\`–\`47m\`**, **\`38;5;N\`**, **\`38;2;R;G;B\`** | No | Background, 256-colour and TrueColor codes are ignored. |
-| **\`\\x1b[2J\`**, **\`\\x1b[H\`**, **\`\\x1b[K\`** | No | Cursor/erase sequences are not emulated. |
+1. Open **Protocol Injector**, type the payload bytes and pick a checksum: Modbus CRC-16 (either byte order), Sum8, two's-complement Sum8, XOR, CRC-16 CCITT, or none. The frame preview shows the checksum bytes highlighted.
 
-</details>
+![The frame sender with a Modbus CRC (sample mode, so sending is off)](/wiki/shots/terminal-injector.png)
+
+2. Save frames you reuse: give a name and press **SAVE**, or start from a preset.
+
+![A preset applied and saved under your own name](/wiki/shots/terminal-injector-preset.png)
+
+3. With a port connected, press **INJECT HEX FRAME TO SERIAL BUS**. The frame appears in the log as TX.
+
+![The inject button under the frame preview](/wiki/shots/terminal-injector.png)
+
+
+---
+
+### 10. Reference
+
+| Control | What it does |
+| :--- | :--- |
+| Baud, Data, Parity, Stop | Set before connecting, or change while connected (the port is reopened). Not for Bluetooth. |
+| Flow | None or RTS/CTS. Change it while disconnected. |
+| STREAM / LINES / HEX / Δt TIMELINE, ALL / RX / TX | Log view and direction filter. |
+| Clock, down arrow, PAUSE | Timestamps, follow new data, freeze the view (data is still recorded). |
+| Trash, Ctrl+L | Clear the log. |
+| Status bar | Line settings, RX/TX byte counts and rate, **Zero**, DTR and RTS toggles, 250 ms **Break**, and CTS/DSR/DCD/RI lamps. |
+
+The log keeps the newest 1,500 chunks and the byte stream the newest 4,096 bytes. For more, use capture to file.
+
+At phone width the panes stack:
+
+![Narrow layout](/wiki/shots/terminal-narrow.png)
+
+---
+
+### 11. Limits
+
+- Web Serial cannot list or open a port you have not picked in the browser's chooser.
+- No mark/space parity, 9-bit frames, XON/XOFF setting, Telnet, SSH or virtual ports.
+- A port can be held by one program at a time.
+- Timestamps are taken when the browser receives a chunk, so they include USB and scheduling delay. They are not a logic-analyser measurement.
+- The log views render colour and style codes only; use Interactive for full-screen programs. File transfer protocols (XMODEM and similar) are not built in.
 
 <details>
 <summary>Hardware vs Software Flow Control & Line Break Signaling</summary>
@@ -287,119 +385,131 @@ High-speed serial streams (>230,400 baud) can overflow microcontroller internal 
 
 ---
 
-### 5. Common Terminal Issues & Solutions
+### 12. Troubleshooting
 
-| Symptom | Root Cause | Fix |
+| Symptom | Likely cause | Fix |
 | :--- | :--- | :--- |
-| Continuous \`x?x\` characters | Baud rate mismatch | Disconnect, choose the right baud (115200 is typical, 74880 for ESP8266 boot ROM) and reconnect, or run Baud Hunter and **Apply** a result. |
-| Prompt says "No compatible devices found" | Missing USB driver or charge-only cable | Replace cable with a verified data cable; install CH340 / CP2102 drivers. |
-| Terminal prints initial boot messages, then freezes | Firmware entered deep sleep or crashed | Press EN/RESET button on the board; check power supply current. |
-| "Failed to open serial port: Access denied" | Port open in another app | Close Arduino IDE, VS Code serial monitor, or PuTTY. |
-
----
-
-### 6. Upstream Standards & Project Attribution
-
-| Entity / Project | Role & Contribution | Upstream Reference / Specification |
-| :--- | :--- | :--- |
-| **W3C WebSerial API** | W3C Community Group standard enabling direct asynchronous bidirectional serial communication between web applications and USB/UART devices. | [W3C WebSerial Spec](https://wicg.github.io/serial/) |
-| **Digital Equipment Corp (DEC) & ANSI** | Creators of the VT100 / ANSI X3.64 (ECMA-48) terminal control escape sequences implemented in the WebGL/Canvas rendering pipeline. | [ECMA-48 Standard](https://www.ecma-international.org/publications-and-standards/standards/ecma-48/) |
-| **xterm.js Project** | Industry-standard web terminal rendering architecture and ANSI parsing semantics upon which modern browser-based serial consoles are patterned. | [xtermjs.org](https://xtermjs.org/) |
+| Garbled characters | Wrong baud rate or framing | Change **Baud** (74880 for the ESP8266 boot ROM) or run Baud Hunter. |
+| No port in the chooser | Charge-only cable or missing driver | Use a data cable; install the CH340 or CP210x driver. |
+| "Failed to open serial port" | Another program holds it | Close the Arduino IDE, PuTTY or other serial monitors and tabs. |
+| Nothing received | TX and RX not crossed, or no common ground | See the wiring guide above. |
+| Boot messages then silence | Firmware sleeping or crashed | Press reset; check the power supply. |
+| Commands are ignored | Wrong line ending | Try another **TX end**. |
 `
   },
   {
     id: 'flasher',
     toolId: 'flasher',
     category: 'core',
-    title: 'Firmware Flasher — ESP32 & ESP8266 Memory Partition Studio',
-    summary: 'ESP ROM bootloader flashing from the browser: the cloud firmware catalog, multi-slot offset flashing, MD5 verification, partition table layout, and manual boot-mode recovery.',
+    title: 'Firmware Flasher: ESP32 and ESP8266 Flash Download Tool',
+    summary: 'Flash ESP chips from the browser: an image table with offsets, MD5 and verify results, a flash map with overlap checks, flash options, a cloud firmware catalog and step-by-step how-tos.',
     tags: ['Flasher', 'ESP32', 'ROM Bootloader', 'Partitions', 'esptool', 'Flash Memory', 'Firmware'],
-    readTime: '26 min read',
+    readTime: '14 min read',
     content: `
-# Firmware Flasher — Memory Partition Studio
+# Firmware Flasher
 
-The **Firmware Flasher** is an in-browser flashing engine for ESP chips. It speaks the Espressif ROM bootloader protocol (SLIP framing over WebSerial) directly, so you can write bootloaders, partition tables, applications and filesystem images to ESP32-family and ESP8266 flash without installing Python, pip, or esptool.py.
+The **Firmware Flasher** writes firmware into ESP8266 and ESP32-family flash. It stands in for Espressif's Flash Download Tool and the \`esptool.py write_flash\` command: one table of images and offsets, a map of where they land, flash options, a START button and a console. It speaks the ROM bootloader protocol over Web Serial itself, so there is nothing to install.
 
----
+## What you need
 
-### 1. What Is This Tool & Why Do You Need It?
+- A desktop Chromium browser (Chrome or Edge) for Web Serial.
+- An ESP board on a USB cable that carries data. Boards with a USB-UART bridge (CP210x, CH340, FTDI) may need its driver; native USB boards usually do not.
+- Firmware as \`.bin\`, Intel HEX (\`.hex\`) or UF2 (\`.uf2\`), and the offset each file belongs at.
 
-Microcontrollers execute code stored in non-volatile **SPI Flash Memory**. To update the program, the microcontroller's CPU must be halted and placed into a specialized hardware bootloader mode where it listens for write commands over its primary serial port.
+No board? Everything except reading and flashing works without one.
 
-Historically, this required:
-1. Installing Python.
-2. Installing Espressif command-line tools (\`esptool.py\`).
-3. Manually calculating hexadecimal byte offsets (\`0x1000\`, \`0x8000\`, \`0x10000\`).
-4. Typing complex terminal commands with exact COM port numbers.
+## The screen
 
-The **Firmware Flasher** handles this in your browser. It resets the chip into the ROM bootloader over DTR/RTS, syncs, identifies the silicon, writes each image at the offset you give it, and verifies each image with the chip's own MD5 (except on ESP8266, whose ROM cannot report one). You can load firmware from the built-in cloud catalog or flash your own multi-binary layout.
+| Part | What it does |
+| :--- | :--- |
+| Toolbar | **Download** and **Cloud catalog** views, layout preset, **Add files**, **Row** (up to 8), **Merge .bin**, **Load sample** |
+| Chip header | Chip, flash size, port, baud, **Read chip** and the state box: IDLE, SYNC, ERASE, DOWNLOAD, FINISH, STOPPED, FAIL (SENT for a raw stream) |
+| Image table | Enable box, file, image header, offset, size, end address, MD5 of the file and the progress or verify result of each image |
+| Flash map | One lane per image on a shared address scale, shared sectors in red, and the partitions if one of the files is a partition table |
+| Flash options | SPI mode, SPI speed, flash size, erase all, protocol, baud, compress, block size, reset timing |
+| Console | The messages of this tool (they also go to the Terminal log) |
+| Bottom bar | **START**, **Stop**, total progress, speed and ETA, or the reason START is off |
 
----
+![First open: preset rows, no files, START off](/wiki/shots/flasher-empty.png)
 
-### 2. Supported Silicon Families
+## How to flash your own files
 
-The chip is identified from the ROM's chip-detect register after sync. Recognised by name: **ESP8266, ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C2, ESP32-C6, ESP32-H2**. A chip whose ID is not in that list is reported as "ESP32-family (magic 0x...)" and flashing is still attempted (this is what happens with the ESP32-C5, which is not identified by name). Bootloader offsets come from the built-in layout presets:
+1. Pick the layout preset for your chip. It fills in the usual offsets: classic ESP32 has its bootloader at \`0x1000\`; S3, C3, C2 and C6 at \`0x0\`. The ESP32-S2 (\`0x1000\`), C5 and P4 (\`0x2000\`) have no preset: type the offsets.
 
-| Silicon Family | Preset | Bootloader Offset | Partition Table | App Offset |
-| :--- | :--- | :--- | :--- | :--- |
-| **ESP32 (classic)** | ESP32 (Classic) | \`0x1000\` | \`0x8000\` | \`0x10000\` |
-| **ESP32-S3 / C3 / C2 / C6** | ESP32-S3 / C3 / C2 / C6 | \`0x0000\` | \`0x8000\` | \`0x10000\` |
-| **ESP8266** | ESP8266 / NodeMCU | n/a (all-in-one image) | n/a | \`0x00000\` |
+![The ESP32-S3 / C3 preset](/wiki/shots/flasher-preset.png)
 
-The ESP32-S2 uses \`0x1000\` like the classic ESP32 but has no preset of its own; type the offsets yourself. Offsets for other chips (C5, H2, ...) follow your firmware's own documentation; merged images ("\`.merged.bin\`") are normally written at \`0x0\`.
+2. Press **Add files** and pick the bootloader, partition table and app together, or drop them on the table. Files are placed by name; you can also press **Choose file** on a row. Intel HEX and UF2 files that carry a start address set the offset.
 
-**Speed:** the flasher uses the ROM bootloader directly (no RAM stub). After sync it negotiates the **BAUD** dropdown rate (115200, 230400, 460800 or 921600) with CHANGE_BAUDRATE, reopens the port at that rate and re-syncs. If the chip stops answering at the faster rate, the tool logs the failure, drops back to 115200, resets the chip into the ROM again and carries on. The ESP8266 and USB-Serial/JTAG ports always stay at 115200. After flashing, the port is returned to the rate the Terminal was using. With **COMPRESS** ticked (default) ESP32-family images are sent as a zlib stream, which cuts transfer time for compressible images; the ESP8266 ROM always writes uncompressed. Reading flash back is not offered in this tab (it needs the stub); the **ESP Flash Dump** tool covers backups.
+![Three files loaded, with the flash map and partitions](/wiki/shots/flasher-files.png)
 
----
+3. Read the messages under the table. A red row blocks START: a bad offset, an offset that is not 4-byte aligned, two images sharing a 4 KB sector, an image past the end of the flash, or an app larger than its partition. Amber rows are warnings.
 
-### 3. Understanding Flash Memory Architecture & Partitions
+![A mistyped offset names the bad character](/wiki/shots/flasher-offset.png)
 
-When flashing an ESP32, you are not writing to a single monolithic hard drive. The SPI flash chip (typically 4MB, 8MB, or 16MB) is divided into strict memory sectors:
+4. Set **Flash options** only if you need them. **Keep** leaves your bootloader header as built. A chosen mode, speed or size is written into the header of the image at the chip's bootloader offset (and its SHA-256 is recomputed), as \`esptool\` does. **Erase all flash first** asks for confirmation.
 
-\`\`\`text
-FLASH MEMORY MAP (Standard 4MB ESP32)
-0x00000000 +-----------------------------------+
-           | ROM Bootloader Vector (S3/C3/C6)  |
-0x00001000 +-----------------------------------+
-           | First-Stage Bootloader (Classic)  | Loads the partition table and the app
-0x00008000 +-----------------------------------+
-           | Partition Table (partition.bin)   | Binary index table listing all flash zones below
-0x00009000 +-----------------------------------+
-           | NVS (Non-Volatile Storage)        | Stores Wi-Fi SSIDs, passwords, calibration data
-0x0000E000 +-----------------------------------+
-           | Boot App0 (otadata)               | Selects whether factory or OTA update partition boots
-0x00010000 +-----------------------------------+
-           | Factory Application (firmware.bin)| YOUR COMPILED C++ / ARDUINO CODE LIVES HERE
-0x00200000 +-----------------------------------+
-           | SPIFFS / LittleFS Filesystem      | Web files (HTML/CSS/JS), captive portals, wordlists
-0x003FFFFF +-----------------------------------+ (End of 4MB Flash)
-\`\`\`
+![Flash options and console](/wiki/shots/flasher-options.png)
 
-<details>
-<summary>Deep-Dive: The ESP-IDF SLIP Framing & Flash Command Protocol</summary>
+5. Press **CONNECT** in the top bar, then **Read chip** to check the chip and flash size before writing. The header fills in and the board is reset back into its application.
 
-All communication with the ESP ROM bootloader uses **SLIP (Serial Line Internet Protocol)** framing:
-- **Delimiter**: Packets begin and end with \`0xC0\`.
-- **Escaping**: If \`0xC0\` occurs in data, it is escaped as \`0xDB 0xDC\`. If \`0xDB\` occurs, it is escaped as \`0xDB 0xDD\`.
+6. Press **START**. The tool resets into the bootloader, syncs, detects the chip and flash, raises the baud rate, checks every image against the flash size, writes them in order and asks the chip for the MD5 of each. Each row ends with **MD5 OK** and the state box reads **FINISH**. If an image was built for another chip you are asked before anything is written. **Stop** cancels between blocks; the chip then holds a partial image, so flash again.
 
-#### ROM Bootloader Commands used by the tool:
-| Opcode (Hex) | Command Name | Description |
-| :--- | :--- | :--- |
-| **\`0x08\`** | **SYNC** | Sends \`0x07 0x07 0x12 0x20\` followed by 32 \`0x55\` bytes; retried up to 8 times |
-| **\`0x0A\`** | **READ_REG** | Reads the chip-detect register (\`0x40001000\`) to identify the silicon |
-| **\`0x0D\`** | **SPI_ATTACH** | Attaches the SPI flash (ESP32 family) |
-| **\`0x0B\`** | **SPI_SET_PARAMS** | Tells the ROM the flash geometry (the size detected from the JEDEC id, or 16 MB if it could not be read) |
-| **\`0x02\`** | **FLASH_BEGIN** | Erases the target range and announces block count / size |
-| **\`0x03\`** | **FLASH_DATA** | Streams 1,024-byte blocks, each with a sequence number and checksum |
-| **\`0x0F\`** | **CHANGE_BAUDRATE** | Switches the chip to the selected baud rate; the port is reopened and re-synced |
-| **\`0x10\` / \`0x11\` / \`0x12\`** | **FLASH_DEFL_BEGIN / DATA / END** | Compressed (zlib) writes on the ESP32 family; skipped for incompressible images and on ESP8266 |
-| **\`0x13\`** | **SPI_FLASH_MD5** | Asks the chip for the MD5 of the written range (not available on ESP8266) |
+(Steps 5 and 6 need a board, so they have no screenshot.)
 
-FLASH_END is not used on the plain path: the tool resets the chip into the app with DTR/RTS after flashing. Before the first erase, the JEDEC id (SPI command 0x9F, read through the SPI host registers) gives the flash size; an image that would end past the detected flash is refused with "Nothing was erased". If the size cannot be read, the check is skipped and the log says so.
+## How to try it without a board
 
-#### No RAM stub
-The Espressif \`esptool\` normally uploads a small "stub" flasher into RAM for higher speed, compression and flash reading. This tool does **not** load a stub; it relies on the ROM's own baud switch and compressed-write commands instead.
-</details>
+1. Press **Load sample**. A sample ESP32-S3 with 4 MB of flash and small filler images appear, the lamp reads **SAMPLE**, and reading and flashing are off.
+
+![Sample mode](/wiki/shots/flasher-sample.png)
+
+2. Tick **Storage (misplaced)**. It starts inside the app image, so both rows turn red and the shared sectors are marked on the map.
+
+![An overlap, in the table and on the map](/wiki/shots/flasher-overlap.png)
+
+3. Press **Whole flash** to see the images against the full flash size, then **Exit sample** to get your own rows back.
+
+![The same images on the whole 4 MB](/wiki/shots/flasher-whole.png)
+
+## How to load firmware from the cloud catalog
+
+1. Open **Cloud catalog**. Search, or filter by target and type. The Piglet Wardriver Suite is pinned on top with its own board, build and fork selectors.
+
+![The firmware library](/wiki/shots/flasher-catalog.png)
+
+2. Press **Inspect** (the info button on a table row) to read the notes, features and addresses of a build.
+
+![Details of a build](/wiki/shots/flasher-inspect.png)
+
+3. Press **Load** (or **Load Preset** / **Load into flasher**). The files are downloaded in the browser, GitHub release files through a CORS proxy, and replace the rows of the Download view. Then flash as above.
+
+## How to merge images into one file
+
+1. Load the images and make sure nothing is red.
+2. Press **Merge .bin**. One file is saved with every ticked image at its offset and \`0xFF\` in between, to be written at \`0x0\`. The limit is 32 MB, and header options are not applied to it.
+
+![The merged file is saved](/wiki/shots/flasher-merge.png)
+
+## Limits
+
+- ROM bootloader only, no RAM stub: reading flash back is not offered here (use **ESP Flash Dump**).
+- **Erase all** works by announcing an erase of the whole flash to the ROM; it needs a detected or chosen flash size and is not available on the ESP8266. It has been tested against a simulated ROM, not on every chip.
+- The ESP8266 and USB-Serial/JTAG ports stay at 115200 baud. The ESP8266 ROM cannot report an MD5, so its images read **Not verified**, and it always writes uncompressed.
+- ESP32-C5 and P4 are not identified by name; they are flashed as "ESP32-family".
+- **Raw UART stream** sends the bytes with no protocol, erase or verify. It can only report what was sent.
+- The built-in Proxmark flash manifests are disabled: they have no published SHA-256 hashes.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| :--- | :--- |
+| "The chip did not answer SYNC" | Hold **BOOT** (IO0), tap **RESET**, keep BOOT held and press **START**. Try a longer reset pulse, another cable or port. |
+| Falls back to 115200 | The adapter or cable cannot do the faster rate. Leave **BAUD** at 115200. |
+| "verify failed" | Flash again at 115200; if it repeats, the flash chip or power supply is suspect. |
+| Board bootloops with "flash read err" | Set **SPI mode** to DIO and **Flash size** to Detect, or use an image built for the board. |
+| "past the detected flash" | The layout is for a bigger board. Use a smaller partition scheme. |
+| "Port is busy" or cannot open | Close other serial programs; on Linux add yourself to the \`dialout\` group. |
+
+## Partition tables
 
 <details>
 <summary>Deep-Dive: Partition Table CSV Syntax & 32-Byte Binary Layout</summary>
@@ -427,55 +537,7 @@ coredump, data, coredump,0x3F0000,0x10000,
 
 </details>
 
-<details>
-<summary>Flash mode, frequency and size (QIO, DIO, ...)</summary>
-
-The flasher has **no** flash-mode, flash-frequency or flash-size options, and it does not patch the image header: bytes are written exactly as found in your file. The SPI mode (QIO / QOUT / DIO / DOUT), frequency and size are stored in the second-stage bootloader's header at build time. If a board bootloops with \`flash read err, 1000\` after flashing, rebuild with the correct flash mode for that board (DIO is the safest default) or use an image built for it.
-
-</details>
-
----
-
-### 4. Step-by-Step Flashing Procedure
-
-The tool has two sub-tabs: **Cloud Firmware Catalog (400+ Presets)** (the default) and **Multi-Slot Partition Flasher**. The serial port is connected with the normal **CONNECT** button (BAUD strip), not from inside this tool.
-
-#### Method A: Cloud Firmware Catalog
-1. Plug your ESP board in and click **CONNECT** (choose the baud first; the ROM flasher uses it).
-2. In **Cloud Firmware Catalog**, search ("Search 400+ cloud firmwares (Marauder, Meshtastic, Bruce, Piglet...)") and pick a suite and board variant. The list is downloaded from the ESP Terminator manifest (\`espterminator.com\`); **Refresh** reloads it, and a small bundled fallback list (Piglet builds) is used if it cannot be fetched.
-3. Click **Load into Flasher Slots**. The firmware is downloaded in the browser (GitHub release files go through a CORS proxy) and the tool switches to the Multi-Slot tab with the files and their addresses filled in.
-4. Click **FLASH n PARTITION(S)**.
-
-#### Method B: Multi-Slot Partition Flasher (your own files)
-1. Optionally click a layout preset: **ESP32 (Classic)**, **ESP32-S3 / C3 / C2 / C6**, **ESP8266 / NodeMCU** or **Single Custom Binary**. Presets fill in slot labels and offsets (bootloader \`0x1000\` or \`0x0000\`, partition table \`0x8000\`, app \`0x10000\`; optional storage slots are unticked by default).
-2. For each slot, set the **OFFSET** (hex, e.g. \`0x10000\`; "Invalid Hex" is shown otherwise), tick or untick it, and select a \`.bin\`, \`.hex\` (Intel HEX) or \`.uf2\` file. For HEX/UF2 files with a start address, the offset is filled in automatically.
-3. Use the add-slot button (up to **4** slots) or the trash icon on a slot (at least one must remain).
-4. Under **BOOTLOADER ENGINE & TIMING CONTROLS**, leave **PROTOCOL** on **ESP ROM Bootloader (SLIP / Sync)**. **Reset Pulse Duration** (50–500 ms, default 150) and **Boot Pin (IO0) Hold Duration** (20–250 ms, default 50) tune the DTR/RTS auto-reset. **BAUD** (115200–921600) and **COMPRESS** sit in the same strip. **BLOCK SIZE** offers 256–4096 bytes but the ROM mode caps writes at 1024.
-5. Click **FLASH n PARTITION(S) [size]**. The tool resets into the bootloader, syncs, detects the chip, negotiates the baud rate (falling back to 115200 on failure), checks the images against the detected flash size before erasing, flashes each enabled slot in order with a per-slot MD5 check, then resets the chip into the application. The final log line reports the baud rate used (and "fallback from ..." if it dropped), whether the write was compressed, and whether it was MD5-verified. Progress, speed, elapsed time and ETA are shown; **ABORT** (shown while flashing) stops both modes between blocks: an ESP ROM flash stops after the block in flight, skips the MD5 check and the reset, logs "Aborted", restores the port's baud rate and leaves the port connected and usable. The chip may be left with a partial image, so flash again before relying on it.
-
-The alternative **PROTOCOL: Raw UART Block Streamer** simply writes the file bytes to the serial port in blocks (with a configurable delay). It does not talk to any bootloader, does not erase or verify, and is for custom targets that accept a raw byte stream. The dropdown labels it "Raw UART stream (no protocol, unverified)", and the final log says the target gave no acknowledgement, so it does not prove the bytes were written.
-
-**Proxmark and other WebFlashService targets:** the built-in Proxmark flash manifests carry no real published SHA-256 hashes yet (the earlier placeholders were hashes of test strings), so those entries are disabled and flashing is refused until a real hash is supplied through a manifest generated from the release files.
-
-<details>
-<summary>Troubleshooting: Unbricking Boards with Failed Auto-Reset (Button Dance)</summary>
-
-If the flasher fails with:
-\`\`\`text
-The chip did not answer SYNC. Check that it is an ESP chip, the port and cable, and hold BOOT (IO0) while resetting if auto-reset does not work.
-\`\`\`
-**Perform the Manual Button Dance**:
-1. Locate the two physical push buttons on your board: **BOOT** (or GPIO0) and **RESET** (or EN).
-2. **Press and HOLD the BOOT button**.
-3. While continuing to hold BOOT, **press the RESET button once** and release it.
-4. Keep holding **BOOT** and click **FLASH** again (the tool's own reset pulse is harmless while BOOT is held); release BOOT once flashing starts.
-
-Boards with native USB (ESP32-S2/S3/C3 using USB-Serial/JTAG, VID \`0x303A\` PID \`0x1001\`) use a dedicated reset sequence automatically. Also try a longer reset pulse and a different baud rate.
-</details>
-
----
-
-### 5. Upstream Project & Engineering Attribution
+## Upstream Project & Engineering Attribution
 
 | Project / Entity | Role & Contribution | Repository / License |
 | :--- | :--- | :--- |
@@ -488,143 +550,147 @@ Boards with native USB (ESP32-S2/S3/C3 using USB-Serial/JTAG, VID \`0x303A\` PID
     id: 'hardware',
     toolId: 'hardware',
     category: 'core',
-    title: 'Hardware Controls — Pin Strapping, DTR/RTS & U-Boot Interrupter',
-    summary: 'Hardware-level control of USB-UART modem signals, auto-reset timing manipulation, ESP strapping pin voltages, and automated bootloader interrupts.',
-    tags: ['Hardware Controls', 'DTR', 'RTS', 'Strapping Pins', 'U-Boot', 'Reset Timing', 'GPIO0', 'EN'],
-    readTime: '20 min read',
+    title: 'Hardware Controls: DTR/RTS, Bootloader Entry and U-Boot Catcher',
+    summary: 'A DTR/RTS front panel with reset and bootloader profiles, timing diagrams, a UART break button, input line lamps and an autoboot prompt catcher.',
+    tags: ['Hardware Controls', 'DTR', 'RTS', 'Strapping Pins', 'Bootloader', 'U-Boot', 'ESP32', 'STM32', 'RP2040', 'Arduino'],
+    readTime: '8 min read',
     content: `
-# Hardware Controls — Pin Strapping & Signal Timing
+# Hardware Controls
 
-The **Hardware Controls** workbench gives you physical-level authority over the modem status signals of your USB-to-UART adapter. It is essential for troubleshooting stubborn boot sequences, unbricking development boards, testing power resets, and breaking into bootloader consoles.
+A front panel for the modem lines of a serial adapter: **DTR** and **RTS** switches with lamps, a UART **break** button, **CTS / DSR / DCD / RI** input lamps, one-press reset and bootloader sequences, and a catcher that halts an autoboot countdown. In hardware terms it replaces a jumper wire on the boot pin, a finger on the reset button and the space bar you hammer while powering up a router.
 
----
+## What you need
 
-### 1. What Is This Tool & Why Do You Need It?
+- A browser with Web Serial (Chrome, Edge or Opera on a computer). On Android the app falls back to WebUSB serial.
+- A USB-UART adapter or a board with one built in (CP210x, CH340, FTDI and similar), or a board with a native USB serial port.
+- For reset and bootloader profiles, DTR and RTS must actually be wired to the reset and boot pins. Most ESP and Arduino development boards do this for you; a bare 3-wire adapter does not.
+- The adapter's driver, if your operating system needs one (common for CH340 on macOS and Windows).
 
-USB-to-UART bridge ICs (such as the CH340, CP2102, or FT232R) have more than just TX and RX pins. They include hardware handshaking lines:
-- **DTR (Data Terminal Ready)**
-- **RTS (Request To Send)**
+No hardware yet? Every profile, timing diagram and editor works with nothing connected; the buttons that would drive a line are disabled and say why.
 
-On almost all microcontroller development boards (NodeMCU, ESP32 DevKit, Arduino), these two pins are wired to a pair of bipolar junction transistors (BJTs) that control the microcontroller's **EN (RESET)** and **GPIO0 (BOOT)** pins.
+## Put a board into its bootloader
 
-The **Hardware Controls** workbench lets you bypass software automation and manually command these physical pins, run timed bootloader-entry and reset sequences, assert a UART line break, watch the input handshake lines, or spam interrupt keys to catch bootloader shells on embedded Linux systems. It needs a connected WebSerial port; the signals are driven with \`port.setSignals()\`.
+1. Open **Hardware Controls**. Press **Connect port** and choose your adapter. The lamp at the top changes from **No port** to **Lines ready**.
 
----
+![The panel before a port is connected](/wiki/shots/hardware-start.png)
 
-### 2. The Classic Auto-Reset Transistor Circuit
+2. Press the platform key for your board. When the adapter's USB ID is recognised, one key is marked **suggested** and pre-selected. Nothing runs until you press a button.
 
-To understand what happens when you click buttons in this workbench, examine the standard transistor auto-reset circuit used across the industry:
+![Choosing a platform key](/wiki/shots/hardware-platform.png)
 
-\`\`\`text
-           +3.3V
-             |
-            [10k Pull-Up]
-             |
-DTR ----\\___/---- Base Q1 ---> Collector connected to ESP RESET (EN)
-RTS ----/   \\---- Base Q2 ---> Collector connected to ESP GPIO0 (BOOT)
-\`\`\`
+3. Check the timing diagram. A high trace is a released line and a low trace is an asserted one, which is what the pin sees on a typical adapter.
 
-<details>
-<summary>Deep-Dive: Complete Auto-Reset Transistor Truth Table & Signal States</summary>
+![The diagram for the reset-to-application pulse](/wiki/shots/hardware-reset-mode.png)
 
-| DTR Line | RTS Line | Transistor Q1 (EN) | Transistor Q2 (GPIO0) | Resulting Silicon State |
-| :---: | :---: | :---: | :---: | :--- |
-| **1 (HIGH)** | **1 (HIGH)** | OFF (EN pulled HIGH via 10k) | OFF (GPIO0 pulled HIGH) | **Normal Run Mode** (Executes user app) |
-| **0 (LOW)** | **1 (HIGH)** | **ON (Pulls EN to 0V)** | OFF (GPIO0 remains HIGH) | **Hardware Reset** (Held in reset) |
-| **1 (HIGH)** | **0 (LOW)** | OFF (EN remains HIGH) | **ON (Pulls GPIO0 to 0V)** | GPIO0 pulled LOW (Prepares for download) |
-| **0 (LOW)** | **0 (LOW)** | OFF (Both cancel out) | OFF (Both cancel out) | Idle protected state |
+4. If a board is slow to reset (large capacitor on EN), lengthen **Reset hold** or **Boot pin hold**. The diagram follows the sliders.
 
-> **Polarity note:** the buttons in the tool report \`ASSERTED (HIGH)\` / \`IDLE (LOW)\` for the *software* flag passed to WebSerial (\`dataTerminalReady\` / \`requestToSend\` = true). USB-UART bridges invert these lines, so asserted means the physical pin is driven **low**. With the standard two-transistor circuit above, wiring conventions differ between boards; use a multimeter if you need to be sure.
-</details>
+![Longer hold times in the diagram](/wiki/shots/hardware-timing.png)
 
----
+5. Press **Enter bootloader**. The measured hold of each step appears beside the button and under the diagram. Press **Reset board** to start the application again.
 
-### 3. Critical Strapping Pins by Architecture
+### STM32 wiring
 
-When the \`EN\` pin rises from 0V to 3.3V (power-on or reset release), the internal hardware ROM samples the voltage on several specific GPIOs known as **Strapping Pins**.
+1. Press **STM32**, then say which line drives BOOT0 and tick **invert BOOT0** or **invert NRST** to match your circuit.
 
-#### ESP32 Classic Strapping Pins
-- **GPIO0**:
-  - \`HIGH (3.3V)\`: Boots from internal SPI flash.
-  - \`LOW (0V)\`: Enters ROM serial download bootloader mode.
-- **GPIO2**: Must be left floating or pulled LOW during boot. If pulled HIGH, entering download mode will fail on some silicon revisions.
-- **GPIO12 (MTDI)**: Selects internal SPI flash voltage regulator:
-  - \`LOW (0V)\`: 3.3V flash (Standard for 99% of modules).
-  - \`HIGH (3.3V)\`: 1.8V flash.
-  - *Warning: If an external sensor pulls GPIO12 HIGH during boot, the ESP32 under-volts its own flash chip and bootloops with a flash read error!*
-- **GPIO15**: Must be pulled HIGH (or floating) during boot. Outputs UART boot log clock.
+![STM32 with BOOT0 on RTS and NRST inverted](/wiki/shots/hardware-stm32-wiring.png)
 
-<details>
-<summary>Deep-Dive: ESP32-S3 / C3 / C6 Modern Strapping Differences</summary>
+### ESP32-S / C native USB
 
-In newer RISC-V and Xtensa architectures (ESP32-S3, C3, C6):
-- **GPIO0 (S3) / GPIO9 (C3 / C6)**: Serves as the primary bootloader strapping pin.
-- **Internal Weak Pull-Ups**: Modern Espressif SoCs integrate 45kΩ internal pull-up resistors on boot pins to eliminate floating states.
-- **Native USB-JTAG/Serial Mode**: If GPIO0/GPIO9 is pulled LOW on boot, the native USB peripheral exposes the built-in USB bootloader directly, bypassing external USB-UART chips!
-</details>
+1. Press **ESP32-S/C** when the cable goes to the chip's own USB port. The chip re-enumerates, so connect again if the port drops.
 
----
+![The native USB sequence](/wiki/shots/hardware-native.png)
 
-### 4. Interactive Workbench Features
+### Arduino
 
-#### 1. Hardware Strapping Timing Controls (ESP32 / bootloader)
-Two sliders set the timing: **Reset Hold Duration** (50–500 ms, default 150) and **Boot Pin Hold Duration** (20–250 ms, default 50). Then:
-- **TRIGGER ESP32 BOOTLOADER MODE** runs the sequence shown in the tool: (1) EN low, IO0 low, wait the reset duration; (2) release EN while IO0 stays low, wait the boot-pin duration; (3) release IO0. It uses RTS for EN and DTR for IO0, the common auto-reset wiring.
-- **NORMAL REBOOT TO APP** pulses EN low for 120 ms and releases it with IO0 idle so the board boots its application.
-- **Pro Tip**: if your board has a large capacitor on the reset line (e.g. 10uF), the default 150 ms may be marginal; raise the reset slider to **250 ms** or more.
+1. Press **Arduino**. One DTR pulse resets the board and the serial bootloader runs first.
 
-#### 2. Reset & Bootloader Profiles
-The **RESET & BOOTLOADER PROFILES** panel runs a ready-made DTR/RTS sequence for a family of boards, using the same two hold sliders as above. Pick one in **PROFILE:**; when the connected adapter's USB vendor/product ID is recognised the panel shows a **Suggested for this USB ID** badge and pre-selects it (only a suggestion, nothing runs by itself):
-- **ESP32 / ESP8266 (UART bridge, DTR=IO0 RTS=EN)**: the classic auto-reset wiring.
-- **ESP32-S/C native USB (USB-Serial/JTAG)**: the sequence for chips whose USB port is the built-in USB-Serial/JTAG peripheral.
-- **Arduino (DTR auto-reset, serial bootloader)**: one DTR pulse; bootloader entry and reset are the same pulse because the bootloader runs after any reset.
-- **STM32 (BOOT0 + NRST on DTR/RTS)**: choose which signal drives BOOT0 (**DTR (NRST on RTS)** or **RTS (NRST on DTR)**) and tick **invert BOOT0** / **invert NRST** to match your adapter.
-- **RP2040 / nRF52 / Adafruit / Teensy (1200-baud touch)**: no signal sequence; the button becomes **SEND 1200-BAUD TOUCH**, which opens the port at 1200 baud with DTR/RTS low and closes it. The board re-enumerates (an RP2040 shows up as a USB drive such as RPI-RP2), so a notice appears with a **CONNECT NEW PORT** button for the new serial port.
+![The Arduino auto-reset pulse](/wiki/shots/hardware-arduino.png)
 
-**ENTER BOOTLOADER (PROFILE)** and **RESET (PROFILE)** run the selected profile, and **Invert DTR/RTS polarity** flips the whole sequence if your adapter or circuit is wired the other way. After a run the panel prints the measured hold times, since browser timers are not exact.
+### RP2040, nRF52, 32u4, Adafruit, Teensy
 
-The **Custom sequence editor** (expand it) lets you build your own: each step sets DTR and RTS to **keep / assert / release** and a **hold** time; use **+ step** and **remove**, then **Run**. **Save** stores it by name in the browser (click a name under **Saved:** to reload it), and **Export JSON** / **Import JSON** exchange sequences as \`{"name":"...","steps":[{"dtr":false,"rts":true,"waitMs":100}]}\`.
+1. Press **RP2040 & co**, then **Send 1200-baud touch**. The port is opened at 1200 baud, DTR dropped and the port closed. The board re-enumerates (an RP2040 shows up as a drive such as RPI-RP2). If it returns as a serial port, press **Connect new port**.
 
-#### 3. Manual UART Pin Toggles
-- **DTR PIN** and **RTS PIN** are toggle buttons. Each shows \`ASSERTED (HIGH)\` or \`IDLE (LOW)\` (see the polarity note above). Use them to hold EN (reset) or IO0 (boot) while you probe voltages with a multimeter, then toggle again to release.
-- **UART Line Break**: a slider (50–1000 ms, default 250) and an **ASSERT n ms UART BREAK** button that holds TXD low for that long.
+![The 1200-baud touch profile](/wiki/shots/hardware-touch.png)
 
-#### 4. Live Hardware Input Signals
-**CTS, DSR, DCD and RI** are polled from the adapter every 250 ms (\`port.getSignals()\`) and shown as HIGH/LOW.
+## Stop U-Boot autoboot
 
-#### 5. U-Boot Interrupt Spammer & Bootloader Halter
-When working with Linux Single Board Computers (Raspberry Pi, Orange Pi, Banana Pi, OpenWrt Wi-Fi routers, IP cameras):
-- The U-Boot bootloader provides a recovery shell to re-flash Linux kernels, dump flash memory, or bypass root passwords.
-- U-Boot only pauses autoboot if it receives a keypress (Space, Enter, or \`Ctrl+C\`) within its autoboot countdown after power-on.
-- **How to Use**: choose an **INTERRUPT KEY** (Spacebar \`0x20\`, Enter \`\\r\\n\`, Ctrl+C \`0x03\`, Escape \`0x1B\` or a custom string), set the **BURST INTERVAL** (10–100 ms, default 25 ms) and click **START SPAMMER**. Power cycle or reset your board. A burst counter runs until the tool sees one of these prompts in the received text (even without a trailing newline) and stops itself: \`=>\`, \`u-boot>\`, \`cfe>\`, \`redboot>\`, \`# \` or \`$ \` (a "Caught" badge shows the match). It never sends after the catch. Click **STOP SPAMMER** to stop manually.
-- **Quick Bootloader Actions** (send commands with an LF ending): **Bypass Root Password (init=/bin/sh)** (asks for confirmation first, because it changes the target's boot behaviour) sends \`setenv bootargs "\${bootargs} init=/bin/sh"\` then \`boot\`; **Dump Environment (printenv)**; **Target Version (version)**; **Memory Hexdump (md.b)** sends \`md.b 0x80000000 0x100\` (adjust the address in the Terminal for your SoC).
+1. Connect the target's UART, set the header baud rate to its console speed (often 115200) and open **Prompt catcher**.
 
-<details>
-<summary>U-Boot Command Prompt Environment Variable Reference & Kernel Boot Commands</summary>
+![The prompt catcher on standby](/wiki/shots/hardware-catcher.png)
 
-Once halted at the \`=>\` prompt, engineers use these low-level U-Boot commands to recover routers and single-board computers:
+2. Choose the **Key to send** (space, Enter, Ctrl+C, Escape or your own text), the **Burst interval**, the prompts to stop on (add your own, such as \`ar7240>\`) and how long to **Give up after**.
 
-| Command | Action & Example | Diagnostic Purpose |
-| :--- | :--- | :--- |
-| **\`printenv\`** | Dumps all active bootloader environment variables. | Inspects kernel boot arguments, MAC addresses, and memory load addresses. |
-| **\`setenv bootargs\`** | \`setenv bootargs "console=ttyS0,115200 root=/dev/mmcblk0p2 rw init=/bin/sh"\` | Bypasses Linux password authentication by booting directly into root single-user shell. |
-| **\`md.b <addr> <count>\`** | \`md.b 0x20000000 0x100\` | Memory Dump: Reads and prints raw hexadecimal bytes directly from physical RAM. |
-| **\`mw.b <addr> <val> <cnt>\`**| \`mw.b 0x20000000 0x00 0x100\` | Memory Write: Writes byte values directly to peripheral registers or SRAM. |
-| **\`tftpboot <addr> <file>\`** | \`tftpboot 0x82000000 uImage\` | Downloads recovery kernel image over Ethernet via TFTP without booting operating system. |
-| **\`bootm <addr>\`** | \`bootm 0x82000000\` | Executes application or Linux kernel residing at the specified memory address. |
-| **\`reset\`** | Restarts CPU and re-executes cold hardware initialization. | Reboot target. |
+![Custom key, extra prompt and a 30 second limit](/wiki/shots/hardware-catcher-setup.png)
 
-</details>
+3. Press **Start catcher**, then power-cycle the target (or press **Reset board now** if DTR/RTS are wired to its reset). The status goes from **SENDING** to **CAUGHT** as soon as a line ends with one of the prompts, even without a newline. The target's output is shown under the counters and no key is sent after the catch.
 
----
+![Counters, target output area and prompt commands](/wiki/shots/hardware-catcher-status.png)
 
-### 5. Upstream Project & Engineering Attribution
+4. At the prompt, **printenv**, **version** and **md.b** send those commands; read the replies in the Terminal tool. **Security test: boot with init=/bin/sh** asks for confirmation, then changes the boot arguments in RAM and boots to a root shell. Use it only on equipment you own or are authorised to test.
 
-| Project / Hardware Standard | Role & Contribution | Reference & License |
-| :--- | :--- | :--- |
-| **NodeMCU & Espressif Dual-BJT Auto-Reset Circuit** | Open-source hardware circuit design utilizing cross-coupled NPN transistors (Q1/Q2) on DTR/RTS lines to automate EN/GPIO0 sequencing without manual button interaction. | [NodeMCU Hardware DevKit](https://github.com/nodemcu/nodemcu-devkit-v1.0) (MIT / OSHWA) |
-| **Das U-Boot (Universal Boot Loader)** | The embedded Linux bootloader created by Wolfgang Denk and maintained by DENX Software Engineering. Defines the autoboot countdown interruption sequence (\`Space\` / \`Enter\` / \`Ctrl+C\`) and environment manipulation shell. | [source.denx.de/u-boot/u-boot](https://source.denx.de/u-boot/u-boot) (GPL-2.0) |
-| **W3C WebSerial Signal Control API** | The \`SerialPort.prototype.setSignals()\` specification allowing direct software manipulation of DTR and RTS modem control lines from the browser. | [W3C Serial API Signals Spec](https://wicg.github.io/serial/#dom-serialport-setsignals) |
+## Build your own pulse sequence
+
+1. Open **Sequence editor**. Each row sets DTR and RTS to keep, assert or release, then holds for the given time (0 to 5000 ms, up to 64 steps).
+
+![The sequence editor and its diagram](/wiki/shots/hardware-sequence.png)
+
+2. Press **+ step** to add a row and **Remove** to delete one.
+
+![A third step added](/wiki/shots/hardware-sequence-edit.png)
+
+3. Name it and press **Save** to keep it in this browser. **Export JSON** and **Import JSON** move sequences between machines as \`{"name":"...","steps":[{"dtr":false,"rts":true,"waitMs":100}]}\`.
+
+![A saved sequence and its JSON](/wiki/shots/hardware-sequence-library.png)
+
+4. Press **Run sequence** with a port connected. Measured holds appear under the diagram.
+
+## Probe lines by hand
+
+- **DTR** and **RTS** rockers set one line each. They read **not set** until this app drives them: the operating system often asserts both when a port opens, and Web Serial cannot read outputs back.
+- **Send break** holds TXD low for the chosen 50 to 1000 ms.
+- **CTS, DSR, DCD, RI** lamps are polled every 250 ms.
+- **Line log** records switch flips, sequence steps, input changes and catcher results, newest first. **Save CSV** downloads it.
+
+![The line log before anything has happened](/wiki/shots/hardware-log.png)
+
+## In a narrow window
+
+The panels stack and the diagram stays readable.
+
+![Front panel at phone width](/wiki/shots/hardware-narrow.png)
+
+![Timing diagram at phone width](/wiki/shots/hardware-narrow-profile.png)
+
+## Signals on the classic ESP auto-reset circuit
+
+| DTR | RTS | EN (reset) | GPIO0 (boot) |
+| :--- | :--- | :--- | :--- |
+| released | released | high | high (runs the application) |
+| released | asserted | low (held in reset) | high |
+| asserted | released | high | low (download mode if reset is released now) |
+| asserted | asserted | high | high (the two transistors cancel) |
+
+Newer chips use a different boot pin (GPIO9 on C3 and C6). Keep GPIO12 low during reset on classic ESP32 modules, or the flash may be powered at the wrong voltage.
+
+## Limits
+
+- Timing comes from browser timers, so pulses can be a few milliseconds long, more in a background tab. Keep this window in front while running a sequence.
+- CTS, DSR, DCD and RI are sampled, so pulses shorter than 250 ms can be missed. This is not a logic analyser.
+- Outputs cannot be read back. The DTR and RTS lamps show what this app last set.
+- Bluetooth serial links have no DTR, RTS or break lines. The catcher still works over them.
+- No RS-485 direction control, 9-bit modes or GPIO beyond the modem lines.
+
+## Troubleshooting
+
+- **The board does not enter the bootloader.** Check DTR and RTS are wired to the boot and reset pins, try **Invert DTR/RTS polarity**, then lengthen **Reset hold** to 250 ms or more.
+- **The catcher gives NO PROMPT.** Check the baud rate, that the adapter's TX reaches the target's RX, and that autoboot is not disabled or protected by a special key.
+- **The catcher stops too early.** A boot log line ended in \`#\` or \`$\`. Switch those prompt buttons off.
+- **Action failed.** The message under the tabs names the step. Reconnect the adapter.
+- **Adapter unplugged.** Press **Disconnect** in the header, plug it back in and connect again.
+
+## Credits
+
+[NodeMCU DevKit](https://github.com/nodemcu/nodemcu-devkit-v1.0) (auto-reset circuit), [Das U-Boot](https://source.denx.de/u-boot/u-boot) (GPL-2.0), [Web Serial specification](https://wicg.github.io/serial/#dom-serialport-setsignals).
 `
   }
 ];

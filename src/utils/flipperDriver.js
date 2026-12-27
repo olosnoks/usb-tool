@@ -297,12 +297,16 @@ export class FlipperZeroDriver {
       intTotalKb: null,
       intFreeKb: null,
 
+      // Every key/value the device reported (device info and power info)
+      properties: {},
+
       // Screen
       screenBuffer: null, // Uint8Array(1024)
       lastLog: null
     };
 
     this.cliLogs = [];
+    this.properties = {};
     this.incomingBuffer = '';
     this.commandAccumulator = '';
     this.pendingCommandResolve = null;
@@ -435,6 +439,9 @@ export class FlipperZeroDriver {
       }
     } finally {
       try { reader.releaseLock(); } catch(e){}
+      // disconnect() clears this.reader first, so still owning it here means the
+      // stream ended by itself: the Flipper was unplugged or rebooted.
+      if (this.reader === reader && this.isConnected) this.disconnect();
     }
   }
 
@@ -486,6 +493,14 @@ export class FlipperZeroDriver {
    */
   async ensureRpcSession() {
     if (this.isRpcMode) return true;
+    // Callers that arrive mid-handshake share it instead of sending a second one.
+    if (!this._rpcStarting) {
+      this._rpcStarting = this.startRpcSession().finally(() => { this._rpcStarting = null; });
+    }
+    return this._rpcStarting;
+  }
+
+  async startRpcSession() {
     this.log('[RPC] Handshaking Flipper Protobuf RPC session...', 'info');
 
     // Drain and clear any interrupted CLI line
@@ -518,15 +533,18 @@ export class FlipperZeroDriver {
     const packet = buildRpcPacket(commandId, fieldNum, subBytes, hasNext);
 
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const onTimeout = () => {
         this.pendingRpc.delete(commandId);
         reject(new Error(`RPC request timeout (cmdId: ${commandId}, tag: ${fieldNum})`));
-      }, timeoutMs);
+      };
+      const timer = setTimeout(onTimeout, timeoutMs);
 
       this.pendingRpc.set(commandId, {
         resolve,
         reject,
         timer,
+        timeoutMs,
+        onTimeout,
         fieldNum,
         accumulator: []
       });
@@ -657,6 +675,13 @@ export class FlipperZeroDriver {
     if (this.pendingRpc.has(commandId)) {
       const pending = this.pendingRpc.get(commandId);
 
+      // A multi-part answer (large file, long folder) is alive while parts keep
+      // arriving, so the timeout is an idle timeout, not a total one.
+      if (hasNext && pending.onTimeout) {
+        clearTimeout(pending.timer);
+        pending.timer = setTimeout(pending.onTimeout, pending.timeoutMs);
+      }
+
       if (commandStatus !== 0) {
         clearTimeout(pending.timer);
         this.pendingRpc.delete(commandId);
@@ -728,6 +753,16 @@ export class FlipperZeroDriver {
         clearTimeout(pending.timer);
         this.pendingRpc.delete(commandId);
         pending.resolve({ total_space: total, free_space: free });
+        return;
+      }
+
+      // Field 60: storage_timestamp_response (.PB_Storage.TimestampResponse)
+      const stampField = mainFields.find(f => f.fieldNum === 60);
+      if (stampField && pending.fieldNum === 59) {
+        const ts = parseFields(stampField.data).find(f => f.fieldNum === 1);
+        clearTimeout(pending.timer);
+        this.pendingRpc.delete(commandId);
+        pending.resolve({ timestamp: ts ? Number(ts.value) : 0 });
         return;
       }
 
@@ -943,9 +978,19 @@ export class FlipperZeroDriver {
       const k = key.trim().toLowerCase();
       const v = value ? value.trim() : '';
 
+      this.properties[k] = v;
+
+      // Power keys differ between firmwares and RPC calls ("charge_level",
+      // "charge.level", "power.charge.level"): compare one normalised spelling,
+      // exactly, so "capacity_design" is never taken for a charge percentage.
+      const pk = k.replace(/\./g, '_').replace(/^power_/, '');
+
       // Model & Hardware
-      if (k === 'hardware_target' || k === 'hardware_model' || k === 'target' || k === 'model') {
-        this.state.hardwareModel = `Flipper ${v} (F7B4C2)`;
+      if (k === 'hardware_model' || k === 'model') {
+        this.state.hardwareModel = v;
+      }
+      if ((k === 'hardware_target' || k === 'target') && !this.properties.hardware_model) {
+        this.state.hardwareModel = `Target ${v}`;
       }
       if (k === 'hardware_color' || k === 'color') {
         this.state.hardwareColor = (v === '1' || v.toLowerCase().includes('black')) ? 'Black' : (v.toLowerCase().includes('transp') ? 'Transparent' : 'White');
@@ -956,7 +1001,7 @@ export class FlipperZeroDriver {
       if (k === 'hardware_name' || k === 'device_name' || k === 'name') {
         this.state.deviceName = v;
       }
-      if (k === 'serial_number' || k === 'serial') {
+      if (k === 'serial_number' || k === 'serial' || k === 'hardware_uid') {
         this.state.serialNumber = v;
       }
 
@@ -976,41 +1021,32 @@ export class FlipperZeroDriver {
       if (k === 'radio_alive') {
         this.state.radioAlive = v.toLowerCase().includes('true') || v === '1';
       }
-      if (k === 'ble_mac' || k === 'ble_mac_address') {
+      if (k === 'ble_mac' || k === 'ble_mac_address' || k === 'radio_ble_mac') {
         this.state.bleMac = v;
       }
 
       // Battery & Power
-      if (k.includes('charge_level') || k.includes('battery_charge') || k.includes('charge') || k === 'level' || k.includes('capacity') || k.includes('percent')) {
-        const m = v.match(/(\d+)/);
-        if (m) this.state.batteryPercent = parseInt(m[1]);
+      const num = parseFloat((v.match(/-?\d+(?:\.\d+)?/) || [])[0]);
+      if (['charge_level', 'battery_charge', 'battery_charge_level', 'charge', 'level', 'battery_percent'].includes(pk)) {
+        if (num >= 0 && num <= 100) this.state.batteryPercent = Math.round(num);
       }
-      if (k.includes('battery_voltage') || k.includes('voltage') || k.includes('vbat')) {
-        const m = v.match(/(\d+)/);
-        if (m) this.state.batteryVoltageMv = parseInt(m[1]);
+      if (['battery_voltage', 'voltage', 'vbat'].includes(pk) && !Number.isNaN(num)) {
+        this.state.batteryVoltageMv = Math.round(num);
       }
-      if (k.includes('battery_current') || k.includes('current') || k.includes('ibat')) {
-        const m = v.match(/(-?\d+)/);
-        if (m) this.state.batteryCurrentMa = parseInt(m[1]);
+      if (['battery_current', 'current', 'ibat'].includes(pk) && !Number.isNaN(num)) {
+        this.state.batteryCurrentMa = Math.round(num);
       }
-      if (k.includes('battery_temp') || k.includes('temperature') || k.includes('temp')) {
-        const m = v.match(/(\d+(?:\.\d+)?)/);
-        if (m) {
-          let t = parseFloat(m[1]);
-          if (t > 1000) t = t / 1000;
-          else if (t > 150) t = t / 10;
-          this.state.batteryTempC = Math.round(t * 10) / 10;
-        }
+      if (['battery_temp', 'battery_temperature', 'temperature'].includes(pk) && !Number.isNaN(num)) {
+        let t = num;
+        if (t > 1000) t = t / 1000;
+        else if (t > 150) t = t / 10;
+        this.state.batteryTempC = Math.round(t * 10) / 10;
       }
-      if (k.includes('battery_health') || k.includes('health') || k.includes('soh') || k.includes('state_of_health')) {
-        const m = v.match(/(\d+)/);
-        if (m) {
-          this.state.batteryHealth = parseInt(m[1]);
-        } else if (v) {
-          this.state.batteryHealth = v;
-        }
+      if (['battery_health', 'health', 'soh'].includes(pk)) {
+        if (!Number.isNaN(num)) this.state.batteryHealth = Math.round(num);
+        else if (v) this.state.batteryHealth = v;
       }
-      if (k.includes('charge_state') || k === 'state' || k.includes('charging_status')) {
+      if (['charge_state', 'charging_status', 'state'].includes(pk)) {
         this.state.chargeState = v;
       }
 
@@ -1044,6 +1080,8 @@ export class FlipperZeroDriver {
       }
     }
 
+    this.state.properties = { ...this.properties };
+
     if (this.state.deviceName) {
       this.log(`[Device RPC] Physical Flipper identified: "${this.state.deviceName}" (${this.state.hardwareModel || 'F7'}, FW: ${this.state.firmwareVersion || 'FuriOS'})`, 'success');
     }
@@ -1056,7 +1094,7 @@ export class FlipperZeroDriver {
   /**
    * List real files & folders on physical Flipper MicroSD or Internal Storage
    */
-  async listRealDirectory(dirPath = '/ext') {
+  async listRealDirectory(dirPath = '/ext', onError) {
     if (!this.isConnected) return [];
     try {
       await this.ensureRpcSession();
@@ -1086,8 +1124,46 @@ export class FlipperZeroDriver {
       return items;
     } catch (err) {
       this.log(`[Storage RPC] Failed to list ${dirPath}: ${err.message}`, 'error');
+      onError?.(err);
       return [];
     }
+  }
+
+  /**
+   * Like listRealDirectory, but a failed read throws instead of looking like an
+   * empty folder.
+   */
+  async listDirectoryStrict(dirPath) {
+    let failure = null;
+    const items = await this.listRealDirectory(dirPath, (err) => { failure = err; });
+    if (failure) throw failure;
+    return items;
+  }
+
+  /** Rename or move a file or folder (Storage.RenameRequest, tag 30). */
+  async renameRealFile(oldPath, newPath) {
+    if (!this.isConnected) throw new Error('Not connected to Flipper');
+    await this.ensureRpcSession();
+    this.log(`[Storage RPC] Renaming ${oldPath} to ${newPath}...`, 'info');
+    try {
+      await this.sendRpcRequest(30, [...encodeString(1, oldPath), ...encodeString(2, newPath)], false, 8000);
+    } catch (err) {
+      this.log(`[Storage RPC] Failed to rename ${oldPath}: ${err.message}`, 'error');
+      throw err;
+    }
+    this.log(`[Storage RPC] Renamed to ${newPath}`, 'success');
+    return true;
+  }
+
+  /**
+   * Modification time (Unix seconds) of a path (Storage.TimestampRequest, tag 59).
+   * Throws on firmware that does not implement it.
+   */
+  async getFileTimestamp(path) {
+    if (!this.isConnected) throw new Error('Not connected to Flipper');
+    await this.ensureRpcSession();
+    const res = await this.sendRpcRequest(59, encodeString(1, path), false, 3000);
+    return res && res.timestamp ? res.timestamp : null;
   }
 
   /**
@@ -1281,14 +1357,13 @@ export class FlipperZeroDriver {
 
     try {
       if (this.isRpcMode) {
-        // Tag 23: .PB_Gui.SendInputEventRequest
-        const subBytes = [
-          ...encodeUint32(1, keyVal),
-          ...encodeUint32(2, typeVal)
-        ];
-        const cmdId = ++this.rpcCommandId;
-        const packet = buildRpcPacket(cmdId, 23, subBytes);
-        await this.writeBinary(packet);
+        // Tag 23: .PB_Gui.SendInputEventRequest. The GUI drops a short or long
+        // event that is not between a press and a release, so send all three.
+        const sequence = typeVal === 2 || typeVal === 3 ? [0, typeVal, 1] : [typeVal];
+        for (const t of sequence) {
+          const subBytes = [...encodeUint32(1, keyVal), ...encodeUint32(2, t)];
+          await this.writeBinary(buildRpcPacket(++this.rpcCommandId, 23, subBytes));
+        }
         this.log(`[Input RPC] Injected '${key.toUpperCase()}' (${type}) to physical Flipper`, 'info');
         return true;
       } else {
@@ -1309,9 +1384,10 @@ export class FlipperZeroDriver {
     this.log('Rebooting physical Flipper Zero OS (FuriOS)...', 'warning');
     try {
       if (this.isRpcMode) {
-        // Tag 34: .PB_System.RebootRequest mode 0 = OS
+        // Tag 31: PB_Main.system_reboot_request (PB_System.RebootRequest), mode 0 = OS.
+        // Tag 34 is system_factory_reset_request and must never be sent from here.
         const cmdId = ++this.rpcCommandId;
-        const packet = buildRpcPacket(cmdId, 34, encodeUint32(1, 0));
+        const packet = buildRpcPacket(cmdId, 31, encodeUint32(1, 0));
         await this.writeBinary(packet);
       } else {
         await this.executeCommand('reboot', 1500);
@@ -1329,9 +1405,9 @@ export class FlipperZeroDriver {
     this.log('Entering STM32WB55 DFU Bootloader Mode...', 'warning');
     try {
       if (this.isRpcMode) {
-        // Tag 34: .PB_System.RebootRequest mode 1 = DFU
+        // Tag 31: PB_Main.system_reboot_request, mode 1 = DFU (never tag 34, factory reset).
         const cmdId = ++this.rpcCommandId;
-        const packet = buildRpcPacket(cmdId, 34, encodeUint32(1, 1));
+        const packet = buildRpcPacket(cmdId, 31, encodeUint32(1, 1));
         await this.writeBinary(packet);
       } else {
         await this.executeCommand('dfu', 1500);
@@ -1414,44 +1490,6 @@ export class FlipperZeroDriver {
     });
   }
 
-  /**
-   * Virtual Demo Simulator (only invoked if user explicitly tests offline mode)
-   */
-  enableDemoMode() {
-    this.isConnected = true;
-    this.isDemo = true;
-    this.state = {
-      isConnected: true,
-      isDemo: true,
-      deviceName: 'Flipper Demo (Virtual)',
-      hardwareModel: 'Flipper F7 (F7B4C2)',
-      hardwareColor: 'White',
-      hardwareVer: 'v12',
-      firmwareVersion: '0.104.1 (Simulated)',
-      firmwareBranch: 'release',
-      firmwareCommit: '9f8a21d',
-      firmwareBuildDate: '2026-10-18',
-      radioAlive: true,
-      batteryPercent: 92,
-      batteryVoltageMv: 4150,
-      batteryCurrentMa: -120,
-      batteryTempC: 27.8,
-      batteryHealth: 99,
-      chargeState: 'Discharging',
-      sdMounted: true,
-      sdTotalBytes: 32686211072n,
-      sdFreeBytes: 29094799360n,
-      sdTotalKb: 31920128,
-      sdFreeKb: 28412890,
-      intTotalBytes: 262144n,
-      intFreeBytes: 188416n,
-      intTotalKb: 256,
-      intFreeKb: 184
-    };
-    this.log('[DEMO MODE] Initialized virtual Flipper Zero simulator', 'warning');
-    this.notifyState();
-  }
-
   disconnect() {
     // Grab what the session holds, mark disconnected now (UI updates at once),
     // then tear the port down in order in the background. Returns that promise.
@@ -1460,6 +1498,13 @@ export class FlipperZeroDriver {
     const teardown = port
       ? closeSerialPort(port, { reader, readLoop, writer }).finally(() => releasePort(port, this._portOwner))
       : Promise.resolve();
+
+    for (const pending of this.pendingRpc.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error('Flipper Zero disconnected.'));
+    }
+    this.pendingRpc.clear();
+    this.properties = {};
 
     if (this.isScreenStreaming || this.isRpcMode) {
       this.isRpcMode = false;
@@ -1487,7 +1532,8 @@ export class FlipperZeroDriver {
       intFreeBytes: null,
       intTotalKb: null,
       intFreeKb: null,
-      screenBuffer: null
+      screenBuffer: null,
+      properties: {}
     };
 
     this.log('Disconnected from Flipper Zero.', 'info');

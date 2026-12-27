@@ -131,3 +131,53 @@ describe('session log redaction (DAT-9)', () => {
     expect(md).toContain('Web Serial / WebUSB / WebHID:** yes / yes / no');
   });
 });
+
+import { annotate, setSessionNote, getSessionNote, storageProblem } from '../src/utils/sessionLog';
+
+describe('session log: secrets, notes and storage', () => {
+  it('masks prefixed key names, Wi-Fi credentials, URL passwords and known token shapes', () => {
+    const secrets = [
+      'wifi_password=hunter2x', 'WIFI_PASS: hunter2x', 'wpa_passphrase=hunter2x', 'DB_SECRET="hunter2x"',
+      'WIFI:T:WPA;S:bench;P:hunter2x;;', 'AT+CWJAP="bench","hunter2x"', 'mqtt://bob:hunter2x@broker.example.com',
+      'pass=hunter2x', 'Set-Cookie: hunter2x', `use ghp_${'hunter2x'.repeat(4)}`,
+    ];
+    for (const s of secrets) {
+      expect(redact(s), s).not.toContain('hunter2x');
+      expect(redact(redact(s))).toBe(redact(s));
+    }
+    expect(redact('All tests pass: 12 of 12, bypass: off')).toBe('All tests pass: 12 of 12, bypass: off');
+    expect(redact('WIFI:T:nopass;S:open;;')).toBe('WIFI:T:nopass;S:open;;');
+    record('x', 'info', 'd', { password: 'short', vid: '18d1' });
+    expect(redactEntries(getEntries())[0].data).toEqual({ password: '[REDACTED]', vid: '18d1' });
+  });
+
+  it('never writes secrets to browser storage, and reports a failed save', () => {
+    vi.useFakeTimers();
+    const store = {};
+    let full = false;
+    vi.stubGlobal('sessionStorage', { getItem: (k) => store[k] ?? null, setItem: (k, v) => { if (full) throw new Error('quota'); store[k] = v; } });
+    record('x', 'info', 'password=hunter2');
+    annotate(getEntries()[0].seq, { note: 'token=hunter3', pinned: true });
+    setSessionNote('psk=hunter4');
+    vi.advanceTimersByTime(300);
+    expect(JSON.stringify(store)).not.toMatch(/hunter[234]/);
+    expect(getEntries()[0]).toMatchObject({ pinned: true, note: 'token=hunter3' });
+    expect(getSessionNote()).toBe('psk=hunter4');
+    expect(storageProblem()).toBe(false);
+    full = true;
+    record('x', 'info', 'more');
+    vi.advanceTimersByTime(300);
+    expect(storageProblem()).toBe(true);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('removes an emptied note and pin', () => {
+    record('x', 'info', 'a');
+    const { seq } = getEntries()[0];
+    annotate(seq, { note: 'n', pinned: true });
+    annotate(seq, { note: '  ', pinned: false });
+    expect(Object.keys(getEntries()[0])).not.toContain('note');
+    expect(Object.keys(getEntries()[0])).not.toContain('pinned');
+  });
+});

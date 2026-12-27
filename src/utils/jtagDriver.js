@@ -9,14 +9,14 @@
 import { DapProbe, DAP, PIN, requestDapTransport } from './dapLink';
 
 export const JTAG_DEVICE_DATABASE = {
-  0x03628093: { mfr: 'Xilinx', family: 'Spartan-6', part: 'XC6SLX9', package: 'TQG144', pins: 144, irlen: 6 },
+  0x04001093: { mfr: 'Xilinx', family: 'Spartan-6', part: 'XC6SLX9', package: 'various', pins: null, irlen: 6 },
   0x0362D093: { mfr: 'Xilinx', family: 'Artix-7', part: 'XC7A35T', package: 'various', pins: null, irlen: 6 },
-  0x0364C093: { mfr: 'Xilinx', family: 'Artix-7', part: 'XC7A100T', package: 'various', pins: null, irlen: 6 },
+  0x03631093: { mfr: 'Xilinx', family: 'Artix-7', part: 'XC7A100T', package: 'various', pins: null, irlen: 6 },
   0x020F10DD: { mfr: 'Altera / Intel', family: 'Cyclone IV E', part: 'EP4CE6 / EP4CE10', package: 'various', pins: null, irlen: 10 },
   0x06410041: { mfr: 'STMicroelectronics', family: 'STM32', part: 'STM32F1 medium-density (boundary-scan TAP)', package: 'various', pins: null, irlen: 5 },
   0x06413041: { mfr: 'STMicroelectronics', family: 'STM32', part: 'STM32F405/407 (boundary-scan TAP)', package: 'various', pins: null, irlen: 5 },
-  0x3BA00477: { mfr: 'ARM', family: 'CoreSight', part: 'Cortex-M3/M4 JTAG-DP', package: '-', pins: null, irlen: 4 },
-  0x4BA00477: { mfr: 'ARM', family: 'CoreSight', part: 'Cortex-M7 / A-class JTAG-DP', package: '-', pins: null, irlen: 4 },
+  0x3BA00477: { mfr: 'ARM', family: 'CoreSight', part: 'Cortex-M JTAG-DP (ADIv5)', package: '-', pins: null, irlen: 4 },
+  0x4BA00477: { mfr: 'ARM', family: 'CoreSight', part: 'Cortex-M / A JTAG-DP (ADIv5)', package: '-', pins: null, irlen: 4 },
   0x120034E5: { mfr: 'Espressif', family: 'ESP32', part: 'ESP32 (Xtensa TAP)', package: '-', pins: null, irlen: 5 }
 };
 
@@ -286,16 +286,26 @@ function scanArgs(text, line) {
 }
 
 /**
- * Run SVF statements on a JtagEngine. Checks TDO against MASK and stops at the
- * first mismatch. Returns { statements, checks }.
+ * Run SVF statements on a JtagEngine. TDO is compared under MASK.
+ * With `stopOnError` (default) the first mismatch throws; the Error carries it
+ * as `.mismatch`. Without it every mismatch is collected and the script runs on.
+ * `shouldAbort()` is asked before each statement. `dryRun` checks syntax and
+ * arguments only: nothing is compared and no time is spent waiting.
+ * Returns { statements, checks, mismatches, aborted, played }.
  */
-export async function runSvf(engine, text, { onProgress, setClock, setTrst, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+export async function runSvf(engine, text, {
+  onProgress, setClock, setTrst, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  stopOnError = true, shouldAbort, dryRun = false, stats = null
+} = {}) {
   const stmts = parseSvf(text);
   const regs = { SIR: {}, SDR: {}, HIR: {}, HDR: {}, TIR: {}, TDR: {} };
   let endIr = 'IDLE';
   let endDr = 'IDLE';
   let runState = 'IDLE';
   let checks = 0;
+  const mismatches = [];
+  let played = 0;
+  let aborted = false;
 
   const pattern = (name, a, line) => {
     const prev = regs[name];
@@ -317,9 +327,12 @@ export async function runSvf(engine, text, { onProgress, setClock, setTrst, slee
   for (let i = 0; i < stmts.length; i++) {
     const { cmd, text: t, line } = stmts[i];
     const words = t.split(/\s+/).slice(1);
+    if (shouldAbort?.()) { aborted = true; break; }
+    try {
     switch (cmd) {
       case 'FREQUENCY': {
         const hz = words[0] ? Number(words[0]) : null;
+        if (stats && hz) stats.hz = hz;
         if (hz && setClock) { await engine.flush(); await setClock(Math.min(hz, 10_000_000)); }
         break;
       }
@@ -346,6 +359,11 @@ export async function runSvf(engine, text, { onProgress, setClock, setTrst, slee
         const tailBits = tail.length ? hexToBits(tail.TDI, tail.length) : [];
         const tdi = [...headBits, ...hexToBits(body.TDI, body.length), ...tailBits];
         const check = body.TDO !== undefined;
+        if (stats) { stats[cmd]++; stats.bits += tdi.length; }
+        if (dryRun) {
+          if (check) { hexToBits(body.TDO, body.length); if (body.MASK !== undefined) hexToBits(body.MASK, body.length); checks++; }
+          break;
+        }
         const p = engine.shift(isIr ? 'IR' : 'DR', tdi, { capture: check, endState: isIr ? endIr : endDr });
         if (check) {
           await engine.flush();
@@ -355,9 +373,16 @@ export async function runSvf(engine, text, { onProgress, setClock, setTrst, slee
           const bad = want.findIndex((w, k) => mask[k] && got[k] !== w);
           checks++;
           if (bad >= 0) {
-            const e = new Error(`Line ${line}: ${cmd} TDO mismatch at bit ${bad}. Expected ${bitsToHex(want.map((w, k) => (mask[k] ? w : 0)))}, got ${bitsToHex(got.map((g, k) => (mask[k] ? g : 0)))} (masked).`);
-            e.svfLine = line;
-            throw e;
+            const under = (v) => bitsToHex(v.map((x, k) => (mask[k] ? x : 0)));
+            const mismatch = { line, cmd, bit: bad, expected: under(want), got: under(got), mask: bitsToHex(mask), length: body.length };
+            mismatches.push(mismatch);
+            if (stopOnError) {
+              const e = new Error(`Line ${line}: ${cmd} TDO mismatch at bit ${bad}. Expected ${mismatch.expected}, got ${mismatch.got} (masked).`);
+              e.svfLine = line;
+              e.mismatch = mismatch;
+              e.checks = checks;
+              throw e;
+            }
           }
         }
         break;
@@ -381,8 +406,9 @@ export async function runSvf(engine, text, { onProgress, setClock, setTrst, slee
           k += 2;
         }
         engine.goto(runState);
+        if (stats) { stats.clocks += clocks; stats.seconds += seconds; }
         if (clocks) engine.idleClocks(clocks);
-        if (seconds) { await engine.flush(); await sleep(Math.ceil(seconds * 1000)); }
+        if (seconds && !dryRun) { await engine.flush(); await sleep(Math.ceil(seconds * 1000)); }
         engine.goto(end);
         break;
       }
@@ -391,13 +417,47 @@ export async function runSvf(engine, text, { onProgress, setClock, setTrst, slee
       default:
         throw new Error(`Line ${line}: unknown SVF command "${cmd}".`);
     }
-    if (onProgress && (i % 20 === 0 || i === stmts.length - 1)) {
+    } catch (e) {
+      if (!e.svfLine) {
+        if (!/^Line \d+:/.test(e.message)) e.message = `Line ${line}: ${e.message}`;
+        e.svfLine = line;
+      }
+      e.svfIndex = i; // which statement failed, for the progress bar
+      throw e;
+    }
+    played = i + 1;
+    // Short scripts report every statement; long ones every 20th, to save round trips.
+    if (onProgress && (i % (stmts.length > 200 ? 20 : 1) === 0 || i === stmts.length - 1)) {
       await engine.flush();
-      onProgress({ current: i + 1, total: stmts.length, percent: Math.round(((i + 1) / stmts.length) * 100), lastCmd: t.slice(0, 30) });
+      onProgress({ current: i + 1, total: stmts.length, line, percent: Math.round(((i + 1) / stmts.length) * 100), lastCmd: t.slice(0, 30) });
     }
   }
   await engine.flush();
-  return { statements: stmts.length, checks };
+  return { statements: stmts.length, checks, mismatches, aborted, played };
+}
+
+/**
+ * Check an SVF script without a probe and describe it. Returns
+ * { ok, error, line, statements: [{cmd,text,line}], SIR, SDR, bits, checks, clocks, seconds, hz }.
+ */
+export async function validateSvf(text) {
+  const stats = { SIR: 0, SDR: 0, bits: 0, clocks: 0, seconds: 0, hz: null };
+  let statements = [];
+  const engine = {
+    state: 'RESET',
+    goto(s) { this.state = s; },
+    idleClocks() { if (TAP_NEXT[this.state][this.state === 'RESET' ? 1 : 0] !== this.state) throw new Error(`Can't clock in place in ${this.state}.`); },
+    shift(reg, tdi, { endState = 'IDLE' } = {}) { this.state = endState; return Promise.resolve([]); },
+    async flush() {}
+  };
+  try {
+    statements = parseSvf(text);
+    if (!statements.length) return { ok: false, error: 'No SVF statements found.', line: null, statements, checks: 0, ...stats };
+    const r = await runSvf(engine, text, { dryRun: true, stats });
+    return { ok: true, error: '', line: null, statements, checks: r.checks, ...stats };
+  } catch (e) {
+    return { ok: false, error: e.message, line: e.svfLine ?? null, statements, checks: 0, ...stats };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -429,7 +489,7 @@ export class JtagClient {
       this.detectedDevices = [];
       this.pins = [];
       this.log(`Connected to ${p.product}${p.firmware ? ` (firmware ${p.firmware})` : ''} in JTAG mode at ${clockHz / 1e6} MHz.`);
-      return { product: p.product, firmware: p.firmware };
+      return { product: p.product, firmware: p.firmware, transport: p.transport?.kind, packetSize: p.packetSize };
     } catch (e) {
       try { await p.close(); } catch (x) { /* ignore */ }
       throw e;
@@ -469,15 +529,53 @@ export class JtagClient {
     return this.detectedDevices;
   }
 
-  async playSvf(svfText, onProgress) {
+  /** TCK frequency the probe is asked to use. */
+  async setClock(hz) {
+    if (!this.isConnected) throw new Error('Connect a probe first.');
+    await this.probe.setClock(hz);
+    this.log(`TCK set to ${hz / 1e6} MHz.`);
+  }
+
+  /** Walk the TAPs to a state along the shortest TMS path. */
+  async gotoState(state) {
+    if (!this.isConnected) throw new Error('Connect a probe first.');
+    this.engine.goto(state);
+    await this.engine.flush();
+    this._syncState();
+  }
+
+  /**
+   * Shift `length` bits through the whole chain's IR or DR (UrJTAG-style
+   * irscan / drscan) and return the captured TDO as hex. Ends in Run-Test/Idle.
+   */
+  async shiftRegister(reg, hexText, length) {
+    if (!this.isConnected) throw new Error('Connect a probe first.');
+    const n = Number(length);
+    if (!Number.isInteger(n) || n < 1 || n > 4096) throw new Error('Bit length must be a whole number from 1 to 4096.');
+    const clean = String(hexText).replace(/^0x/i, '').replace(/[\s_]/g, '');
+    const badAt = clean.search(/[^0-9a-f]/i);
+    if (!clean || badAt >= 0) throw new Error(badAt >= 0 ? `TDI: "${clean[badAt]}" at position ${badAt + 1} is not a hex digit.` : 'TDI: enter a hex value.');
+    const p = this.engine.shift(reg === 'IR' ? 'IR' : 'DR', hexToBits(clean, n), { capture: true, endState: 'IDLE' });
+    await this.engine.flush();
+    const tdo = bitsToHex(await p);
+    this._syncState();
+    this.log(`${reg === 'IR' ? 'IR' : 'DR'} scan ${n} bits: TDI ${clean.toUpperCase()} -> TDO ${tdo}`);
+    return tdo;
+  }
+
+  async playSvf(svfText, onProgress, { stopOnError = true, shouldAbort } = {}) {
     if (!this.isConnected) throw new Error('JTAG interface not connected.');
     try {
       const r = await runSvf(this.engine, svfText, {
         onProgress,
+        stopOnError,
+        shouldAbort,
         setClock: (hz) => this.probe.setClock(hz),
         setTrst: (on) => this.probe.swjPins(on ? 0 : PIN.nTRST, PIN.nTRST)
       });
-      this.log(`SVF finished: ${r.statements} statements, ${r.checks} TDO check(s) passed.`);
+      this.log(r.aborted
+        ? `SVF stopped by user after ${r.played} of ${r.statements} statements.`
+        : `SVF finished: ${r.statements} statements, ${r.checks - r.mismatches.length} of ${r.checks} TDO check(s) passed.`);
       return r;
     } finally {
       this._syncState();

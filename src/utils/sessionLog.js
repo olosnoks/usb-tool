@@ -30,13 +30,27 @@ function load() {
 }
 
 let saveTimer = null;
+let storageFailed = false;
 function save() {
   if (typeof sessionStorage === 'undefined' || saveTimer) return;
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); } catch (e) { /* storage full: keep in memory */ }
+    // Secret-shaped text is masked before it is written to browser storage.
+    try {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(redactEntries(entries)));
+      setStorageFailed(false);
+    } catch (e) { setStorageFailed(true); /* storage full: keep in memory */ }
   }, 250);
 }
+
+function setStorageFailed(failed) {
+  if (failed === storageFailed) return;
+  storageFailed = failed;
+  listeners.forEach((fn) => fn([...entries]));
+}
+
+/** True when the last attempt to keep the log across a reload failed (storage full or blocked). */
+export function storageProblem() { return storageFailed; }
 
 function emit() {
   listeners.forEach((fn) => fn(entries));
@@ -77,6 +91,34 @@ export function clearLog() {
 export function subscribe(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+/** Attach the user's note and/or pin to one entry. An empty note or pin=false removes it. */
+export function annotate(seqNo, { note, pinned } = {}) {
+  entries = entries.map((e) => {
+    if (e.seq !== seqNo) return e;
+    const next = { ...e };
+    if (note !== undefined) { if (String(note).trim()) next.note = String(note).slice(0, 2000); else delete next.note; }
+    if (pinned !== undefined) { if (pinned) next.pinned = true; else delete next.pinned; }
+    return next;
+  });
+  emit();
+}
+
+const NOTE_KEY = 'skon_session_note';
+let sessionNote = null;
+
+/** Free text about the whole session, shown in reports. */
+export function getSessionNote() {
+  if (sessionNote === null) {
+    try { sessionNote = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(NOTE_KEY)) || ''; } catch (e) { sessionNote = ''; }
+  }
+  return sessionNote;
+}
+
+export function setSessionNote(text) {
+  sessionNote = String(text ?? '').slice(0, 4000);
+  try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(NOTE_KEY, redact(sessionNote)); } catch (e) { setStorageFailed(true); }
 }
 
 /** window.confirm that records what was asked and what the user answered. */
@@ -179,8 +221,18 @@ const MASK = '[REDACTED]';
 const SECRET_RULES = [
   // Authorization headers and bearer tokens
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, (m, scheme) => `${scheme} ${MASK}`],
-  // key=value / key: value pairs for common secret names
-  [/\b((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|secret|client[_-]?secret|passwd|password|pwd|passphrase|psk)["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)/gi, (m, pre) => `${pre}${MASK}`],
+  // key=value / key: value pairs for common secret names, also with a prefix (wifi_password, DB_SECRET)
+  [/(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|secret|client[_-]?secret|private[_-]?key|passwd|password|pwd|passphrase|psk|cookie)["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)/gi, (m, pre) => `${pre}${MASK}`],
+  // wifi_pass= / mqtt-pass: / pass= (a bare "pass:" is ordinary English, so it needs a prefix or "=")
+  [/(?<![A-Za-z0-9])((?:(?:[A-Za-z0-9]+[_-])+pass["']?\s*[=:]|pass["']?=)\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)/gi, (m, pre) => `${pre}${MASK}`],
+  // Wi-Fi QR payloads: WIFI:T:WPA;S:name;P:secret;;
+  [/(WIFI:(?:(?!;;)[^\n])*?(?<=[:;])P:)((?:\\.|[^;\\\n])+)/g, (m, pre) => `${pre}${MASK}`],
+  // ESP AT join command: AT+CWJAP="ssid","password"
+  [/(AT\+CW(?:JAP|SAP)(?:_CUR|_DEF)?="(?:\\.|[^"\\])*",")((?:\\.|[^"\\])+)/g, (m, pre) => `${pre}${MASK}`],
+  // Passwords inside URLs: scheme://user:secret@host
+  [/\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)([^\s/@]+)(?=@)/gi, (m, pre) => `${pre}${MASK}`],
+  // Well-known token prefixes (GitHub, OpenAI-style, AWS access key id, Slack, Google)
+  [/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,})/g, MASK],
   // JWT-shaped strings
   [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g, MASK],
   // Private key blocks
@@ -209,10 +261,14 @@ export function redact(text, { network = false } = {}) {
   return out;
 }
 
+const SECRET_KEY = /(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|^psk$|^pwd$|^pass$|cookie|authorization)$/i;
+
 function redactValue(v, opts) {
   if (typeof v === 'string') return redact(v, opts);
   if (Array.isArray(v)) return v.map((x) => redactValue(x, opts));
-  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactValue(x, opts)]));
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === 'string' && x && SECRET_KEY.test(k) ? MASK : redactValue(x, opts)]));
+  }
   return v;
 }
 
@@ -221,6 +277,7 @@ export function redactEntries(list, opts) {
   return list.map((e) => {
     const out = { ...e, text: redact(e.text, opts) };
     if (e.data !== undefined) out.data = redactValue(e.data, opts);
+    if (e.note !== undefined) out.note = redact(e.note, opts);
     return out;
   });
 }
@@ -304,5 +361,7 @@ export function _resetForTests() {
   seq = 0;
   currentTool = 'app';
   installed = false;
+  sessionNote = null;
+  storageFailed = false;
   listeners.clear();
 }

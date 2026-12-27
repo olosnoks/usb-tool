@@ -1,6 +1,6 @@
 // Dependency-free JWT decoding, signing and signature verification (jwt.io-style),
-// using the Web Crypto API. Fully client-side; nothing is sent anywhere unless the
-// caller explicitly fetches a JWKS through a fetch function it passes in.
+// using the Web Crypto API. Fully client-side: nothing is sent anywhere, and keys
+// are only ever the ones the caller passes in (never fetched from the token).
 
 import { parseCertificate, toDER } from './x509.js';
 
@@ -31,26 +31,62 @@ export function b64urlToString(s) {
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/** Strip a pasted "Authorization: Bearer" prefix, quotes and line wrapping. */
+export function cleanToken(token) {
+  return String(token || '')
+    .trim()
+    .replace(/^authorization\s*:\s*/i, '')
+    .replace(/^bearer\s+/i, '')
+    .replace(/^["']|["']$/g, '')
+    .replace(/\s+/g, '');
+}
+
+const JWE_MESSAGE = 'This looks like a JWE (5 segments: encrypted JWT). The payload is encrypted, so it cannot be decoded here without the decryption key.';
+
 /**
  * Split and decode a JWT into { header, payload, signature, parts, raw }.
  * Throws if the structure is not three dot-separated segments or the header /
- * payload are not JSON objects. A 5-part token is reported as a JWE.
+ * payload are not JSON objects. A 5-part token is reported as a JWE. A nested
+ * JWT (cty "JWT") has the inner token in `nested` and an empty payload.
  */
 export function decodeJwt(token) {
-  const raw = (token || '').trim();
+  const raw = cleanToken(token);
   const parts = raw.split('.');
   if (parts.length === 5) {
-    const e = new Error('This looks like a JWE (5 segments: encrypted JWT). The payload is encrypted, so it cannot be decoded here without the decryption key.');
+    const e = new Error(JWE_MESSAGE);
     e.code = 'JWE';
     throw e;
   }
   if (parts.length !== 3) throw new Error(`Expected 3 segments (header.payload.signature), got ${parts.length}.`);
-  let header; let payload;
+  let header; let payload; let text;
   try { header = JSON.parse(b64urlToString(parts[0])); } catch { throw new Error('Header is not valid base64url JSON.'); }
-  try { payload = JSON.parse(b64urlToString(parts[1])); } catch { throw new Error('Payload is not valid base64url JSON.'); }
   if (!isPlainObject(header)) throw new Error('Header is not a JSON object.');
+  try { text = b64urlToString(parts[1]); } catch { throw new Error('Payload is not valid base64url JSON.'); }
+  if (typeof header.cty === 'string' && header.cty.toUpperCase() === 'JWT') {
+    const segments = text.split('.').length;
+    if (segments === 3 || segments === 5) return { header, payload: {}, nested: text, signature: parts[2], parts, raw };
+  }
+  try { payload = JSON.parse(text); } catch { throw new Error('Payload is not valid base64url JSON.'); }
   if (!isPlainObject(payload)) throw new Error('Payload is not a JSON object (claims must be an object).');
   return { header, payload, signature: parts[2], parts, raw };
+}
+
+/**
+ * The readable outside of a 5-part JWE: protected header and segment sizes.
+ * Nothing is decrypted.
+ */
+export function decodeJwe(token) {
+  const parts = cleanToken(token).split('.');
+  if (parts.length !== 5) throw new Error(`A compact JWE has 5 segments, got ${parts.length}.`);
+  let header;
+  try { header = JSON.parse(b64urlToString(parts[0])); } catch { throw new Error('JWE protected header is not valid base64url JSON.'); }
+  if (!isPlainObject(header)) throw new Error('JWE protected header is not a JSON object.');
+  const names = ['Protected header', 'Encrypted key', 'Initialisation vector', 'Ciphertext', 'Authentication tag'];
+  const segments = parts.map((p, i) => {
+    try { return { name: names[i], chars: p.length, bytes: b64urlToBytes(p).length }; }
+    catch { throw new Error(`JWE segment ${i + 1} (${names[i]}) is not valid base64url.`); }
+  });
+  return { header, segments, parts };
 }
 
 function fmtDuration(sec) {
@@ -123,7 +159,7 @@ export function headerWarnings(header) {
   const alg = header?.alg;
   if (typeof alg === 'string') {
     if (alg.toLowerCase() === 'none' && alg !== 'none') w.push(`alg "${alg}" is a casing variant of "none": a classic bypass of naive "none" filters. Reject it.`);
-    else if (alg !== 'none' && !(alg in ALG_FAMILY) && ALG_LOWER[alg.toLowerCase()]) w.push(`alg "${alg}" differs only by case from "${ALG_LOWER[alg.toLowerCase()]}". Algorithm names are case-sensitive; strict verifiers must reject it.`);
+    else if (alg !== 'none' && !has(ALG_FAMILY, alg) && has(ALG_LOWER, alg.toLowerCase())) w.push(`alg "${alg}" differs only by case from "${ALG_LOWER[alg.toLowerCase()]}". Algorithm names are case-sensitive; strict verifiers must reject it.`);
   } else if (alg !== undefined) w.push('alg is not a string.');
   if ('jku' in header) w.push(`jku header present (${String(header.jku).slice(0, 80)}): the token tells the verifier where to fetch keys. Only fetch from an allow-listed URL; attacker-controlled jku is a known key-substitution attack.`);
   if ('x5u' in header) w.push(`x5u header present (${String(header.x5u).slice(0, 80)}): same risk as jku.`);
@@ -144,8 +180,13 @@ const HMAC_HASH = { HS256: 'SHA-256', HS384: 'SHA-384', HS512: 'SHA-512' };
 const RSA_HASH = { RS256: 'SHA-256', RS384: 'SHA-384', RS512: 'SHA-512', PS256: 'SHA-256', PS384: 'SHA-384', PS512: 'SHA-512' };
 const EC_PARAMS = { ES256: { namedCurve: 'P-256', hash: 'SHA-256', size: 32 }, ES384: { namedCurve: 'P-384', hash: 'SHA-384', size: 48 }, ES512: { namedCurve: 'P-521', hash: 'SHA-512', size: 66 } };
 const SALT = { PS256: 32, PS384: 48, PS512: 64 };
+// Own-property test: an attacker-chosen alg such as "constructor" is not an algorithm.
+const has = (table, key) => Object.prototype.hasOwnProperty.call(table, key);
 const ALG_FAMILY = Object.fromEntries([...Object.keys(HMAC_HASH), ...Object.keys(RSA_HASH), ...Object.keys(EC_PARAMS), 'EdDSA', 'none'].map((a) => [a, true]));
 const ALG_LOWER = Object.fromEntries(Object.keys(ALG_FAMILY).map((a) => [a.toLowerCase(), a]));
+
+/** Is `alg` a signature algorithm this tool can verify? */
+export const isSupportedAlg = (alg) => typeof alg === 'string' && alg !== 'none' && has(ALG_FAMILY, alg);
 
 /** Algorithms the Sign tab can produce. */
 export const SIGN_ALGS = [...Object.keys(HMAC_HASH), ...Object.keys(RSA_HASH), ...Object.keys(EC_PARAMS), 'EdDSA'];
@@ -204,7 +245,7 @@ function publicJwk(jwk) {
  * Returns { jwk } or { error }.
  */
 export function selectJwk(jwks, header) {
-  const keys = Array.isArray(jwks?.keys) ? jwks.keys : [];
+  const keys = Array.isArray(jwks?.keys) ? jwks.keys.filter(isPlainObject) : [];
   if (keys.length === 0) return { error: 'The JWKS contains no keys.' };
   const kid = header?.kid;
   const ids = keys.map((k) => k.kid).filter((x) => x !== undefined);
@@ -268,18 +309,57 @@ async function importVerifyKey(alg, keyInput, header, enc) {
 }
 
 /**
+ * What kind of key material was typed: 'public' (PEM, or an RSA/EC/OKP JWK or
+ * JWKS), 'private', 'oct' (a symmetric JWK), 'text' or '' (nothing).
+ */
+export function keyKind(input) {
+  const s = String(input || '').trim();
+  if (!s) return '';
+  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(s)) return 'private';
+  if (looksLikePem(s)) return 'public';
+  if (s.startsWith('{')) {
+    try {
+      const doc = JSON.parse(s);
+      const keys = (Array.isArray(doc.keys) ? doc.keys : [doc]).filter(isPlainObject);
+      if (keys.some((k) => k.d)) return 'private';
+      if (keys.some((k) => k.kty === 'oct')) return 'oct';
+      if (keys.some((k) => k.kty)) return 'public';
+    } catch { return 'text'; }
+  }
+  return 'text';
+}
+
+/** Summary of a pasted JWKS (no key material), with the entry the header selects; else null. */
+export function describeJwks(input, header) {
+  let doc;
+  try { doc = JSON.parse(String(input).trim()); } catch { return null; }
+  if (!doc || !Array.isArray(doc.keys)) return null;
+  const keys = doc.keys.filter(isPlainObject);
+  const { jwk, error } = selectJwk(doc, header);
+  return {
+    error: error || '',
+    keys: keys.map((k, i) => ({
+      index: i, kid: k.kid === undefined ? '' : String(k.kid), kty: String(k.kty || '?'),
+      detail: String(k.crv || k.alg || (typeof k.n === 'string' ? `${Math.floor((k.n.length * 6) / 8) * 8} bit` : '')),
+      selected: k === jwk,
+    })),
+  };
+}
+
+/**
  * Verify a decoded token's signature. `keyInput` is the HMAC secret (HS), or a
  * PEM public key / certificate / JWK / JWKS (RS / PS / ES / EdDSA).
  * options: { secretEncoding: 'text'|'hex'|'base64'|'base64url' }
- * Returns { ok, alg, reason, warnings, notes }.
+ * Returns { ok, checked, alg, reason, warnings, notes }. `checked` is true only
+ * when the signature itself was examined (false for a missing or unusable key).
  */
 export async function verifyJwt(decoded, keyInput, options = {}) {
   const alg = decoded.header?.alg;
   const warnings = headerWarnings(decoded.header || {});
-  const fail = (reason, extra = {}) => ({ ok: false, alg, reason, warnings, notes: [], ...extra });
+  const fail = (reason, extra = {}) => ({ ok: false, checked: false, alg, reason, warnings, notes: [], ...extra });
   if (!alg) return fail('No "alg" in header.');
   if (typeof alg === 'string' && alg.toLowerCase() === 'none') return fail(`"alg":"${alg}" is an unsigned token. Never accept these in production.`);
-  if (typeof alg !== 'string' || !(alg in HMAC_HASH || alg in RSA_HASH || alg in EC_PARAMS || alg === 'EdDSA')) {
+  if (!isSupportedAlg(alg)) {
     return fail(`Algorithm ${typeof alg === 'string' ? alg : JSON.stringify(alg)} not supported by this tool.`);
   }
   if (!keyInput || !keyInput.trim()) return fail('Provide a secret (HS*) or public key (RS*/PS*/ES*/EdDSA) to verify.');
@@ -291,9 +371,9 @@ export async function verifyJwt(decoded, keyInput, options = {}) {
   try {
     sig = b64urlToBytes(decoded.signature);
     signingInput = new TextEncoder().encode(`${decoded.parts[0]}.${decoded.parts[1]}`);
-  } catch (e) { return fail(`Signature segment is not valid base64url: ${e.message}`); }
+  } catch (e) { return fail(`Signature segment is not valid base64url: ${e.message}`, { checked: true }); }
   if (alg in EC_PARAMS && sig.length !== EC_PARAMS[alg].size * 2) {
-    return fail(`${alg} signatures must be ${EC_PARAMS[alg].size * 2} bytes (r||s); this one is ${sig.length}. It may be DER-encoded, which JWS does not allow.`);
+    return fail(`${alg} signatures must be ${EC_PARAMS[alg].size * 2} bytes (r||s); this one is ${sig.length}. It may be DER-encoded, which JWS does not allow.`, { checked: true });
   }
   try {
     const { key, notes } = await importVerifyKey(alg, keyInput, decoded.header, options.secretEncoding || 'text');
@@ -304,7 +384,7 @@ export async function verifyJwt(decoded, keyInput, options = {}) {
     else if (alg === 'EdDSA') verifyAlgo = { name: 'Ed25519' };
     else verifyAlgo = { name: 'ECDSA', hash: EC_PARAMS[alg].hash };
     const ok = await crypto.subtle.verify(verifyAlgo, key, sig, signingInput);
-    return { ok, alg, reason: ok ? 'Signature valid.' : 'Signature does NOT match.', warnings, notes };
+    return { ok, checked: true, alg, reason: ok ? 'Signature valid.' : 'Signature does NOT match.', warnings, notes };
   } catch (e) {
     return fail(`Verification error: ${e.message}`);
   }
@@ -374,9 +454,8 @@ export async function signJwt({ alg, header = {}, payload = {}, key = '', secret
   return `${signingInput}.${bytesToB64url(sig)}`;
 }
 
-// ---------------------------------------------------------------------------
-// JWKS fetching (caller supplies the fetch function, e.g. proxiedFetch)
-// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------- key fetching
+// Only ever called from an explicit button press in the JWT Inspector.
 
 function assertHttps(url) {
   let u;

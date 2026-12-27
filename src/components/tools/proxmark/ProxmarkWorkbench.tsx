@@ -2,48 +2,83 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   ProxmarkDevice,
   DeviceFirmwareIdentity,
-  ProxmarkState
+  ProxmarkState,
+  PORT_LOST_REASON
 } from '../../../devices/proxmark';
 import {
   WebFlashService,
-  FlashManifest,
   BUILTIN_FLASH_MANIFESTS,
   FlashTarget,
   NotImplementedError
 } from '../../../flasher';
+import { PM3_COMMANDS, ISO14A } from '../../../protocols/pm3';
 import CommandTreeForm from '../../../ui/components/proxmark/CommandTreeForm';
+import { Radio, Usb, ScanLine, FlaskConical, Download, ShieldAlert, Unplug, X } from 'lucide-react';
+import { ProductShell, SplitPane, EmptyState, ToolbarButton } from '../../common/product';
+import { DemoBanner } from '../../common/DemoNotice';
+import { downloadBlob } from '../../../utils/httpSend';
 import {
-  Radio,
-  Usb,
-  ShieldCheck,
-  ShieldAlert,
-  AlertTriangle,
-  Flame,
-  Terminal,
-  Layers,
-  Cpu,
-  RefreshCw,
-  Lock,
-  Unlock,
-  CheckCircle2,
-  HardDrive,
-  FileCheck,
-  Zap,
-  Info
-} from 'lucide-react';
+  SAMPLE_CARD, SAMPLE_IDENTITY, SAMPLE_LOG, SAMPLE_RESPONSE, sampleDumpA, sampleDumpB, sampleTagDump
+} from '../../../data/samples/proxmarkSample';
+import {
+  MAX_DUMP_FILE_BYTES, MAX_LOG_FILE_BYTES, decodeCardSelect, describeCard, dumpReport, hexSpaced,
+  parseDumpFile, parseLogIdentity, parseTuning
+} from './proxmarkData';
+import { ConsoleView, DeviceCard, DiffView, FileButton, FirmwarePane, IdentityPanel, MemoryView, NdefView } from './ProxmarkViews';
 
-export default function ProxmarkWorkbench() {
+const LOG_CAP = 1000;
+const HISTORY_CAP = 50;
+const SAMPLE_REASON = 'Sample device: exit the sample to use hardware.';
+const TABS: Array<[Tab, string]> = [
+  ['memory', 'Memory'], ['diff', 'Compare'], ['ndef', 'NDEF'], ['logs', 'Console'], ['commands', 'Commands'], ['flasher', 'Firmware']
+];
+const DUMP_ACCEPT = '.bin,.mfd,.dump,.eml,.json';
+
+type Tab = 'memory' | 'diff' | 'ndef' | 'logs' | 'commands' | 'flasher';
+type LogLine = { type: 'tx' | 'rx' | 'debug' | 'error'; text: string; time: number };
+
+/** The status lamp for the current state. SAMPLE wins over everything. */
+export function proxmarkLamp({ sample, state, level, lost, working }: {
+  sample?: boolean; state: ProxmarkState; level?: string; lost?: boolean; working?: boolean;
+}) {
+  if (sample) return { state: 'idle', label: 'SAMPLE' };
+  if (state === 'connecting' || state === 'interrogating') return { state: 'busy', label: 'Connecting' };
+  const linked = state === 'readyMatched' || state === 'readyCompatible' || state === 'lockedUnsupported' || state === 'bootloader';
+  if (linked) {
+    if (working) return { state: 'busy', label: 'Waiting for reply' };
+    if (level === 'unsupported') return { state: 'error', label: 'Commands locked' };
+    return { state: 'ready', label: level === 'compatible' ? 'Ready · other build' : 'Ready' };
+  }
+  if (state === 'error') return { state: 'error', label: 'Connect failed' };
+  return { state: 'offline', label: lost ? 'Device lost' : 'No device' };
+}
+
+const sampleState = () => ({
+  card: { ...SAMPLE_CARD, source: 'Sample card (made up)' } as any,
+  history: [{ ...SAMPLE_CARD, source: 'Sample card (made up)' }] as any[],
+  dumpA: parseDumpFile('sample-card-a.bin', sampleDumpA()) as any,
+  dumpB: parseDumpFile('sample-card-b.bin', sampleDumpB()) as any,
+  tuning: { ...parseTuning(SAMPLE_LOG), source: 'the sample log' } as any,
+  logs: SAMPLE_LOG.split('\n').map((text) => ({ type: 'debug', text, time: 0 })) as LogLine[],
+  response: SAMPLE_RESPONSE as any
+});
+
+const EMPTY = { card: null, history: [] as any[], dumpA: null, dumpB: null, tuning: null, logs: [] as LogLine[], response: null };
+
+const save = (data: any, name: string, type = 'text/plain') => downloadBlob(data, name, type);
+
+export default function ProxmarkWorkbench({ initialSample = false, initialTab = 'memory' as Tab }) {
   const [device] = useState(() => new ProxmarkDevice());
   const [deviceState, setDeviceState] = useState<ProxmarkState>('disconnected');
   const [identity, setIdentity] = useState<DeviceFirmwareIdentity | null>(null);
   const [allowOverrides, setAllowOverrides] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'commands' | 'flasher' | 'logs'>('commands');
-
-  // Logs & packet tracing
-  const [frameLogs, setFrameLogs] = useState<
-    Array<{ type: 'tx' | 'rx' | 'debug' | 'error'; text: string; time: string }>
-  >([]);
+  const [activeTab, setActiveTab] = useState<Tab>(initialTab);
+  const [sample, setSample] = useState(initialSample);
+  const [data, setData] = useState<any>(() => (initialSample ? sampleState() : EMPTY));
+  const [notice, setNotice] = useState('');
+  const [lost, setLost] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
+  const beforeSample = useRef<any>(EMPTY);
 
   // WebFlash state
   const [selectedTarget, setSelectedTarget] = useState<FlashTarget>('PM3RDV4');
@@ -51,7 +86,11 @@ export default function ProxmarkWorkbench() {
   const [flashStatus, setFlashStatus] = useState<string | null>(null);
   const [flashError, setFlashError] = useState<string | null>(null);
 
-  const logsEndRef = useRef<HTMLDivElement>(null);
+  const patch = (changes: any) => setData((prev: any) => ({ ...prev, ...changes }));
+
+  const addLog = (type: LogLine['type'], text: string) => {
+    setData((prev: any) => ({ ...prev, logs: [...prev.logs.slice(1 - LOG_CAP), { type, text, time: Date.now() }] }));
+  };
 
   useEffect(() => {
     // Subscribe to device events
@@ -62,26 +101,34 @@ export default function ProxmarkWorkbench() {
 
     const unsubDebug = device.on('debugPrint', ({ message }) => {
       addLog('debug', `[PM3 DEBUG] ${message}`);
+      const { lf, hf } = parseTuning(message);
+      if (lf !== undefined || hf !== undefined) {
+        setData((prev: any) => ({
+          ...prev,
+          tuning: { lf: lf ?? prev.tuning?.lf, hf: hf ?? prev.tuning?.hf, source: 'device messages' }
+        }));
+      }
     });
 
-    const unsubTx = device.on('packetSent', ({ packet }) => {
-      addLog(
-        'tx',
-        `TX -> CMD: 0x${(packet.cmd ?? 0).toString(16).padStart(4, '0')} | LEN: ${packet.length ?? 0} | ARG0: 0x${(packet.arg0 ?? 0).toString(16)} | ARG1: 0x${(packet.arg1 ?? 0).toString(16)}`
-      );
-    });
+    const hex = (n: number | undefined) => `0x${((n ?? 0) >>> 0).toString(16).padStart(8, '0')}`;
+    const frame = (packet: any) =>
+      `CMD: 0x${(packet.cmd ?? 0).toString(16).padStart(4, '0')} | LEN: ${packet.length ?? 0} | ARG0: ${hex(packet.arg0)} | ARG1: ${hex(packet.arg1)}`;
+
+    const unsubTx = device.on('packetSent', ({ packet }) => addLog('tx', `TX -> ${frame(packet)}`));
 
     const unsubRx = device.on('packetReceived', ({ packet }) => {
-      if (packet.cmd !== 0x0105) {
-        addLog(
-          'rx',
-          `RX <- CMD: 0x${(packet.cmd ?? 0).toString(16).padStart(4, '0')} | LEN: ${packet.length ?? 0} | ARG0: 0x${(packet.arg0 ?? 0).toString(16)} | ARG1: 0x${(packet.arg1 ?? 0).toString(16)}`
-        );
-      }
+      if (packet.cmd !== 0x0105) addLog('rx', `RX <- ${frame(packet)}`);
     });
 
     const unsubError = device.on('error', ({ error }) => {
       addLog('error', `ERROR: ${error.message}`);
+    });
+
+    const unsubLost = device.on('disconnected', ({ reason }) => {
+      if (reason === PORT_LOST_REASON) {
+        setLost(true);
+        addLog('error', reason);
+      }
     });
 
     return () => {
@@ -90,27 +137,22 @@ export default function ProxmarkWorkbench() {
       unsubTx();
       unsubRx();
       unsubError();
+      unsubLost();
       device.disconnect();
     };
   }, [device]);
 
-  useEffect(() => {
-    logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [frameLogs]);
-
-  const addLog = (type: 'tx' | 'rx' | 'debug' | 'error', text: string) => {
-    const time = new Date().toLocaleTimeString();
-    setFrameLogs((prev) => [...prev.slice(-150), { type, text, time }]);
-  };
-
   const handleConnect = async () => {
     try {
       setFlashError(null);
+      setNotice('');
+      setLost(false);
       addLog('debug', 'Requesting Web Serial port (CDC ACM 0x9ac4:0x4b8f)...');
       await device.connect();
       addLog('debug', 'Handshake completed. Firmware identity interrogated.');
     } catch (err: any) {
       addLog('error', `Connection failed: ${err.message}`);
+      setNotice(`Connection failed: ${err.message}`);
     }
   };
 
@@ -131,20 +173,127 @@ export default function ProxmarkWorkbench() {
     );
   };
 
+  const keepResponse = (name: string, res: any) =>
+    patch({ response: { name, cmd: res.cmd, status: res.status ?? 0, args: res.ng ? null : [res.arg0, res.arg1, res.arg2], payload: res.payload } });
+
+  /** Shows the card in a reader reply, or says why there is none. */
+  const readCard = (res: any) => {
+    const found = decodeCardSelect(res);
+    if (!found) {
+      setNotice('The reply is not in the expected card format. Its bytes are on the Console tab.');
+    } else if (!found.found) {
+      patch({ card: null });
+      setNotice('No card answered. Lay it flat on the HF antenna and try again.');
+    } else {
+      const entry = { ...found, source: `Read from device at ${new Date().toLocaleTimeString()}` };
+      setData((prev: any) => ({ ...prev, card: entry, history: [...prev.history.slice(1 - HISTORY_CAP), entry] }));
+      setNotice('');
+    }
+  };
+
   const handleExecuteCommand = async (commandPayload: any) => {
     setIsExecuting(true);
+    setNotice('');
     try {
       const res = await device.executeCommand(commandPayload);
-      addLog(
-        'rx',
-        `Command ${commandPayload.actionName} successful! Response Arg0: 0x${(res?.arg0 ?? 0).toString(16)}, Length: ${res?.length ?? 0} bytes`
-      );
+      keepResponse(commandPayload.actionName, res);
+      if (commandPayload.actionId === 'reader' && commandPayload.cmd === PM3_COMMANDS.CMD_HF_14A_READER) readCard(res);
+      addLog('rx', `Command ${commandPayload.actionName} answered: ${res.payload.length} data byte(s). See Last response.`);
     } catch (err: any) {
       addLog('error', `Command failed: ${err.message}`);
+      setNotice(`Command failed: ${err.message}`);
     } finally {
       setIsExecuting(false);
     }
   };
+
+  const handleIdentify = async () => {
+    setIsExecuting(true);
+    setNotice('');
+    try {
+      const res = await device.executeCommand({ cmd: PM3_COMMANDS.CMD_HF_14A_READER, arg0: ISO14A.CONNECT }, 4000);
+      keepResponse('Identify card', res);
+      readCard(res);
+    } catch (err: any) {
+      addLog('error', `Identify failed: ${err.message}`);
+      setNotice(`Identify failed: ${err.message}`);
+    } finally {
+      setIsExecuting(false);
+    }
+  };
+
+  const enterSample = () => {
+    beforeSample.current = data;
+    setData(sampleState());
+    setSample(true);
+    setNotice('');
+    setLost(false);
+  };
+  const exitSample = () => {
+    setData(beforeSample.current);
+    setSample(false);
+    setNotice('');
+  };
+
+  // Files the user picks are real data, so they end sample mode.
+  const userData = () => {
+    if (!sample) return data;
+    setSample(false);
+    setData(beforeSample.current);
+    return beforeSample.current;
+  };
+
+  const loadDump = async (slot: 'dumpA' | 'dumpB', file: File) => {
+    try {
+      if (file.size > MAX_DUMP_FILE_BYTES) throw new Error(`File is ${file.size} bytes; card dumps are at most ${MAX_DUMP_FILE_BYTES} bytes`);
+      const dump = parseDumpFile(file.name, await file.arrayBuffer());
+      userData();
+      const changes: any = { [slot]: dump };
+      if (slot === 'dumpA' && dump.card) changes.card = { ...dump.card, source: `From file ${file.name}` };
+      patch(changes);
+      setNotice('');
+    } catch (err: any) {
+      setNotice(`${file.name}: ${err.message}`);
+    }
+  };
+
+  const loadTagExample = () => {
+    if (!sample) enterSample();
+    patch({ dumpA: parseDumpFile('sample-tag-ndef.bin', sampleTagDump()), dumpB: null });
+  };
+
+  const loadClientLog = async (file: File) => {
+    try {
+      if (file.size > MAX_LOG_FILE_BYTES) throw new Error('Log is larger than 1 MB');
+      const text = await file.text();
+      const { lf, hf } = parseTuning(text);
+      const card = parseLogIdentity(text);
+      if (lf === undefined && hf === undefined && !card) throw new Error('No UID or antenna voltage lines found');
+      const base = userData();
+      const entry = card ? { ...card, source: `From log ${file.name}` } : null;
+      const lines = text.split(/\r?\n/).filter(Boolean).slice(-LOG_CAP).map((line: string) => ({ type: 'debug', text: line, time: 0 }));
+      patch({
+        logs: [...base.logs, ...lines].slice(-LOG_CAP),
+        ...(lf !== undefined || hf !== undefined ? { tuning: { lf, hf, source: file.name } } : {}),
+        ...(entry ? { card: entry, history: [...base.history, entry].slice(-HISTORY_CAP) } : {})
+      });
+      setNotice('');
+    } catch (err: any) {
+      setNotice(`${file.name}: ${err.message}`);
+    }
+  };
+
+  const saveLog = () =>
+    save(data.logs.map((l: LogLine) => `${l.time ? new Date(l.time).toISOString() : '-'} ${l.type.toUpperCase()} ${l.text}`).join('\n') + '\n', sample ? 'proxmark-SAMPLE-console.txt' : 'proxmark-console.txt');
+  const saveResponse = () => save(data.response.payload, sample ? 'proxmark-SAMPLE-response.bin' : 'proxmark-response.bin', 'application/octet-stream');
+  const saveIdentity = () => {
+    const cards = data.history.map((c: any) => {
+      const d = describeCard(c);
+      return { uid: d.uid, atqa: d.atqa, sak: d.sak, technology: d.technology, typeGuess: d.type, source: c.source, ...(c.ats?.length ? { ats: hexSpaced(c.ats) } : {}) };
+    });
+    save(JSON.stringify({ sample, exported: new Date().toISOString(), cards }, null, 2), sample ? 'proxmark-SAMPLE-cards.json' : 'proxmark-cards.json', 'application/json');
+  };
+  const saveReport = () => save((sample ? 'SAMPLE DATA (made up)\n' : '') + dumpReport(data.dumpA), `${data.dumpA.name}.report.txt`);
 
   // WebFlash file selection & SHA-256 verification
   const handleFileSelect = async (artifactName: string, file: File) => {
@@ -205,390 +354,197 @@ export default function ProxmarkWorkbench() {
     }
   };
 
-  return (
-    <div className="flex-1 flex flex-col h-full bg-[#020617] text-slate-200 overflow-y-auto p-4 md:p-6 space-y-5">
-      {/* 1. Header & Hardware Connection Bar */}
-      <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-cyan-950/80 border border-cyan-800/60 flex items-center justify-center text-cyan-400 shadow-lg shadow-cyan-950/50">
-            <Radio className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-lg font-bold text-slate-100 flex items-center gap-2">
-              <span>Proxmark3 / Proxmark5 Workbench</span>
-              <span className="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">
-                Web Serial CDC ACM
-              </span>
-            </h1>
-            <p className="text-xs text-slate-400">
-              Low-frequency & high-frequency RFID/NFC security toolkit with Little-Endian NG protocol framing
-            </p>
-          </div>
-        </div>
+  const linked = device.isConnected;
+  const level = linked ? device.compatibilityLevel : undefined;
+  const identifyReason = sample ? SAMPLE_REASON
+    : !linked ? 'Connect a Proxmark3 first.'
+    : !device.canExecute('read') ? 'This firmware is not recognised, so commands are locked.'
+    : '';
+  const shownIdentity = sample ? SAMPLE_IDENTITY : identity;
 
-        {/* Connection Action & State Badge */}
-        <div className="flex items-center gap-3">
-          {/* Status Badge */}
-          <div
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 border ${
-              deviceState === 'readyMatched'
-                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                : deviceState === 'readyCompatible'
-                ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
-                : deviceState === 'lockedUnsupported'
-                ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
-                : deviceState === 'connecting' || deviceState === 'interrogating'
-                ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                : 'bg-slate-800/60 text-slate-400 border-slate-700/50'
-            }`}
-          >
-            <div
-              className={`w-2 h-2 rounded-full ${
-                deviceState === 'readyMatched'
-                  ? 'bg-emerald-400 animate-pulse'
-                  : deviceState === 'readyCompatible'
-                  ? 'bg-cyan-400'
-                  : deviceState === 'lockedUnsupported'
-                  ? 'bg-rose-400'
-                  : deviceState === 'connecting' || deviceState === 'interrogating'
-                  ? 'bg-amber-400 animate-ping'
-                  : 'bg-slate-600'
-              }`}
-            />
-            <span className="capitalize">{deviceState.replace(/([A-Z])/g, ' $1')}</span>
-          </div>
+  const sampleButton = sample
+    ? <ToolbarButton icon={X} label="Exit sample" variant="primary" onClick={exitSample} />
+    : <ToolbarButton icon={FlaskConical} label="Sample device" onClick={enterSample} disabled={linked} title={linked ? 'Disconnect first.' : undefined} />;
 
-          {!device.isConnected ? (
-            <button
-              onClick={handleConnect}
-              disabled={deviceState === 'connecting' || deviceState === 'interrogating'}
-              className="flex items-center gap-2 px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-xs font-semibold transition shadow-lg shadow-cyan-600/20"
-            >
-              <Usb className="w-4 h-4" />
-              <span>Connect Proxmark</span>
-            </button>
-          ) : (
-            <button
-              onClick={handleDisconnect}
-              className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-rose-950/40 hover:text-rose-400 hover:border-rose-800/50 border border-slate-700 text-slate-300 rounded-lg text-xs font-semibold transition"
-            >
-              <span>Disconnect</span>
-            </button>
-          )}
-        </div>
-      </div>
+  const actions = (
+    <>
+      {sampleButton}
+      {linked ? (
+        <ToolbarButton icon={Unplug} label="Disconnect" onClick={handleDisconnect} />
+      ) : (
+        <ToolbarButton
+          icon={Usb}
+          label="Connect Proxmark"
+          variant={sample ? 'ghost' : 'primary'}
+          onClick={handleConnect}
+          disabled={sample || deviceState === 'connecting' || deviceState === 'interrogating'}
+          title={sample ? SAMPLE_REASON : undefined}
+        />
+      )}
+    </>
+  );
 
-      {/* 2. Tri-State Guard Banners */}
-      {deviceState === 'lockedUnsupported' && (
-        <div className="bg-rose-950/40 border border-rose-800/60 rounded-xl p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 text-rose-200 shadow-lg">
-          <div className="flex items-center gap-3">
-            <ShieldAlert className="w-6 h-6 text-rose-400 flex-shrink-0" />
-            <div>
-              <h4 className="text-sm font-bold text-rose-300">
-                Firmware Unsupported — Command Execution Locked
-              </h4>
-              <p className="text-xs text-rose-400 mt-0.5">
-                The connected hardware target or firmware layout does not match the client protocol specifications.
-                All operational commands are locked to prevent EEPROM corruption. Align your firmware using WebFlash.
-              </p>
-            </div>
-          </div>
+  const rail = (
+    <div className="@container space-y-3 pr-1">
+      <button
+        type="button"
+        data-testid="pm3-identify"
+        onClick={handleIdentify}
+        disabled={!!identifyReason || isExecuting}
+        className={`flex w-full items-center justify-center gap-3 rounded-lg border px-3 py-3 text-base font-bold uppercase tracking-wider transition ${
+          identifyReason
+            ? 'cursor-not-allowed border-slate-700 bg-slate-900 text-slate-400'
+            : 'border-transparent bg-teal-400 text-slate-950 hover:bg-teal-300'
+        }`}
+      >
+        <ScanLine className="h-6 w-6" aria-hidden="true" />
+        {isExecuting ? 'Reading...' : 'Identify card'}
+      </button>
+      {identifyReason && <p className="text-center text-slate-400">{identifyReason}</p>}
+      <IdentityPanel entry={data.card} />
+    </div>
+  );
+
+  const work = (
+    <div className="@container flex min-w-0 flex-col gap-2">
+      <div role="tablist" aria-label="Views" className="flex flex-wrap gap-x-1 border-b border-slate-700">
+        {TABS.map(([id, label]) => (
           <button
-            onClick={() => setActiveTab('flasher')}
-            className="flex-shrink-0 px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold rounded-lg transition shadow-md"
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === id}
+            onClick={() => setActiveTab(id)}
+            className={`border-b-2 px-2.5 py-1 text-xs font-bold uppercase tracking-wide ${activeTab === id ? 'border-teal-400 text-teal-300' : 'border-transparent text-slate-300 hover:text-slate-50'}`}
           >
-            Align Firmware via WebFlash
+            {label}
           </button>
-        </div>
-      )}
-
-      {deviceState === 'readyCompatible' && (
-        <div className="bg-cyan-950/40 border border-cyan-800/60 rounded-xl p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 text-cyan-200 shadow-lg">
-          <div className="flex items-center gap-3">
-            <Info className="w-6 h-6 text-cyan-400 flex-shrink-0" />
-            <div>
-              <h4 className="text-sm font-bold text-cyan-300">
-                Compatible Firmware Detected (Restricted Mode)
-              </h4>
-              <p className="text-xs text-cyan-400 mt-0.5">
-                Recognized Proxmark target, but commit hash differs from reference build. Read-only and diagnostic
-                commands are allowed. Write, magic, and raw transmissions require an explicit override.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <label className="flex items-center gap-2 cursor-pointer bg-slate-900/80 px-3 py-1.5 rounded-lg border border-cyan-800/50">
-              <input
-                type="checkbox"
-                checked={allowOverrides}
-                onChange={handleToggleOverride}
-                className="w-4 h-4 text-cyan-500 rounded bg-slate-950 border-slate-700"
-              />
-              <span className="text-xs font-mono text-cyan-300">Allow Risk Override</span>
-            </label>
-            <button
-              onClick={() => setActiveTab('flasher')}
-              className="text-xs text-cyan-400 underline hover:text-cyan-300"
-            >
-              Align Firmware
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 3. Device Identity Card */}
-      {identity && (
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 grid grid-cols-2 md:grid-cols-4 gap-4 text-xs font-mono">
-          <div>
-            <span className="text-slate-500 block uppercase tracking-wider text-[10px]">
-              Hardware Target
-            </span>
-            <span className="text-slate-200 font-bold">{identity.hardwareTarget}</span>
-          </div>
-          <div>
-            <span className="text-slate-500 block uppercase tracking-wider text-[10px]">
-              Git Commit Hash
-            </span>
-            <span className="text-cyan-400 font-semibold">{identity.gitHash.substring(0, 10)}</span>
-          </div>
-          <div>
-            <span className="text-slate-500 block uppercase tracking-wider text-[10px]">
-              Cleanliness
-            </span>
-            <span className={identity.isClean ? 'text-emerald-400' : 'text-amber-400'}>
-              {identity.isClean ? 'Clean Release' : 'Suspect / Dirty'}
-            </span>
-          </div>
-          <div>
-            <span className="text-slate-500 block uppercase tracking-wider text-[10px]">
-              Build Date
-            </span>
-            <span className="text-slate-300">{identity.buildDate || 'N/A'}</span>
-          </div>
-        </div>
-      )}
-
-      {/* 4. Tab Navigation */}
-      <div className="flex border-b border-slate-800 space-x-6 text-sm">
-        <button
-          onClick={() => setActiveTab('commands')}
-          className={`pb-3 font-semibold transition border-b-2 ${
-            activeTab === 'commands'
-              ? 'border-cyan-500 text-cyan-400'
-              : 'border-transparent text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Cascading Commands
-        </button>
-        <button
-          onClick={() => setActiveTab('flasher')}
-          className={`pb-3 font-semibold transition border-b-2 flex items-center gap-1.5 ${
-            activeTab === 'flasher'
-              ? 'border-cyan-500 text-cyan-400'
-              : 'border-transparent text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <HardDrive className="w-4 h-4" />
-          <span>WebFlash Alignment</span>
-        </button>
-        <button
-          onClick={() => setActiveTab('logs')}
-          className={`pb-3 font-semibold transition border-b-2 flex items-center gap-1.5 ${
-            activeTab === 'logs'
-              ? 'border-cyan-500 text-cyan-400'
-              : 'border-transparent text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Terminal className="w-4 h-4" />
-          <span>Frame Inspector & Debug</span>
-          {frameLogs.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-slate-800 text-[10px] text-slate-300">
-              {frameLogs.length}
-            </span>
-          )}
-        </button>
+        ))}
       </div>
 
-      {/* 5. Active Tab Contents */}
+      {activeTab === 'memory' && (
+        data.dumpA ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="mr-auto min-w-0 break-all text-slate-100"><b>{data.dumpA.name}</b> <span className="text-slate-400">{data.dumpA.label}, {data.dumpA.bytes.length} bytes</span></span>
+              <FileButton label="Load dump" accept={DUMP_ACCEPT} onFile={(f) => loadDump('dumpA', f)} testId="pm3-dump-a" />
+              <ToolbarButton icon={Download} label="Export report" onClick={saveReport} />
+              {sample && <ToolbarButton label="Sample tag (NDEF)" onClick={loadTagExample} />}
+            </div>
+            <MemoryView key={data.dumpA.name} dump={data.dumpA} other={data.dumpB} />
+          </>
+        ) : (
+          <EmptyState
+            icon={Radio}
+            title="No dump loaded"
+            body="Open a card dump you already have (.bin, .mfd, .eml or Proxmark .json) to see its sectors, hex, ASCII and access conditions. The file stays in this browser."
+            action={<>
+              <FileButton label="Load dump" accept={DUMP_ACCEPT} onFile={(f) => loadDump('dumpA', f)} testId="pm3-dump-a" />
+              <ToolbarButton icon={FlaskConical} label="Load sample" onClick={enterSample} disabled={linked} />
+            </>}
+          />
+        )
+      )}
+
+      {activeTab === 'diff' && (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <FileButton label="Dump A" accept={DUMP_ACCEPT} onFile={(f) => loadDump('dumpA', f)} testId="pm3-diff-a" />
+            <span className="break-all text-slate-300">{data.dumpA?.name || 'none'}</span>
+            <FileButton label="Dump B" accept={DUMP_ACCEPT} onFile={(f) => loadDump('dumpB', f)} testId="pm3-dump-b" />
+            <span className="break-all text-slate-300">{data.dumpB?.name || 'none'}</span>
+          </div>
+          <DiffView a={data.dumpA} b={data.dumpB} />
+        </>
+      )}
+
+      {activeTab === 'ndef' && <NdefView dump={data.dumpA} />}
+
+      {activeTab === 'logs' && (
+        <ConsoleView
+          logs={data.logs}
+          response={data.response}
+          history={data.history}
+          onClear={() => patch({ logs: [] })}
+          onSaveLog={saveLog}
+          onSaveResponse={saveResponse}
+          onSaveIdentity={saveIdentity}
+        />
+      )}
+
       {activeTab === 'commands' && (
         <CommandTreeForm
           device={device}
           onExecute={handleExecuteCommand}
           isExecuting={isExecuting}
+          lockReason={sample ? SAMPLE_REASON : !linked ? 'Connect a Proxmark3 to run commands.' : ''}
         />
       )}
 
       {activeTab === 'flasher' && (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-5 shadow-xl">
-          <div>
-            <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-              <HardDrive className="w-5 h-5 text-cyan-400" />
-              <span>Safe WebFlash Scaffold</span>
-            </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Target detection, in-browser cryptographic SHA-256 verification, and fail-closed bootloader flashing
-            </p>
-          </div>
-
-          {/* Flash Target Selection */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5 uppercase">
-                Flash Hardware Target
-              </label>
-              <select
-                value={selectedTarget}
-                onChange={(e) => setSelectedTarget(e.target.value as FlashTarget)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 outline-none"
-              >
-                <option value="PM3RDV4">Proxmark3 RDV4</option>
-                <option value="PM3GENERIC">Proxmark3 Generic (AT91SAM7S512)</option>
-                <option value="PM3ICOPYX">Proxmark3 iCopy-X</option>
-                <option value="PM5">Proxmark5 (Cortex-M7 DFU)</option>
-              </select>
-            </div>
-            <div className="md:col-span-2 p-3 bg-slate-950/60 border border-slate-800 rounded-lg text-xs">
-              <span className="text-slate-400 font-medium block mb-1">Target Manifest Info:</span>
-              <p className="text-slate-300">
-                {BUILTIN_FLASH_MANIFESTS[selectedTarget]?.notes || 'No notes available'}
-              </p>
-              <div className="flex gap-4 mt-2 font-mono text-[11px] text-cyan-400">
-                <span>Version: {BUILTIN_FLASH_MANIFESTS[selectedTarget]?.version}</span>
-                <span>Transport: {BUILTIN_FLASH_MANIFESTS[selectedTarget]?.requiredTransport}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Artifact Upload & Hash Verification */}
-          <div className="space-y-3">
-            <h4 className="text-xs font-medium text-slate-300 uppercase tracking-wider">
-              Required Firmware Blobs
-            </h4>
-
-            {BUILTIN_FLASH_MANIFESTS[selectedTarget]?.artifacts.map((art) => {
-              const uploaded = flashArtifacts[art.name];
-              return (
-                <div
-                  key={art.name}
-                  className="p-3 bg-slate-950 border border-slate-800 rounded-lg flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-slate-200">{art.name}</span>
-                      <span className="text-slate-500 font-mono">
-                        ({(art.byteSize / 1024).toFixed(1)} KB)
-                      </span>
-                      {art.targetAddress !== undefined && art.targetAddress !== null && (
-                        <span className="text-slate-500 font-mono">
-                          @ 0x{(art.targetAddress ?? 0).toString(16)}
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-mono text-[11px] text-slate-500 truncate max-w-md">
-                      Expected SHA-256: {art.expectedSha256 || 'none published yet (flashing disabled)'}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    {uploaded?.valid === true && (
-                      <span className="flex items-center gap-1 text-emerald-400 font-mono">
-                        <CheckCircle2 className="w-4 h-4" /> Hash Verified
-                      </span>
-                    )}
-                    {uploaded?.valid === false && (
-                      <span className="flex items-center gap-1 text-rose-400 font-mono">
-                        <AlertTriangle className="w-4 h-4" /> Hash Mismatch
-                      </span>
-                    )}
-
-                    <input
-                      type="file"
-                      id={`file-${art.name}`}
-                      className="hidden"
-                      onChange={(e) => {
-                        if (e.target.files && e.target.files[0]) {
-                          handleFileSelect(art.name, e.target.files[0]);
-                        }
-                      }}
-                    />
-                    <label
-                      htmlFor={`file-${art.name}`}
-                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded cursor-pointer transition"
-                    >
-                      {uploaded?.file ? 'Replace File' : 'Select Binary'}
-                    </label>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Flash Feedback & Fail-Closed Alerts */}
-          {flashStatus && (
-            <div className="p-3 bg-cyan-950/40 border border-cyan-800 text-cyan-300 text-xs rounded-lg flex items-center gap-2">
-              <RefreshCw className="w-4 h-4 animate-spin flex-shrink-0" />
-              <span>{flashStatus}</span>
-            </div>
-          )}
-
-          {flashError && (
-            <div className="p-3 bg-rose-950/50 border border-rose-800 text-rose-300 text-xs rounded-lg flex items-start gap-2">
-              <ShieldAlert className="w-4 h-4 flex-shrink-0 mt-0.5" />
-              <span>{flashError}</span>
-            </div>
-          )}
-
-          <div className="flex justify-end pt-2">
-            <button
-              onClick={handlePrepareFlash}
-              className="flex items-center gap-2 px-5 py-2.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-sm font-semibold transition shadow-lg shadow-amber-600/20"
-            >
-              <Zap className="w-4 h-4" />
-              <span>Verify & Flash Firmware</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {activeTab === 'logs' && (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex flex-col h-96 shadow-xl font-mono text-xs">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
-            <span className="text-slate-400 font-semibold">Live Traffic & Isolated Debug Messages</span>
-            <button
-              onClick={() => setFrameLogs([])}
-              className="text-[11px] text-slate-500 hover:text-slate-300 transition"
-            >
-              Clear Logs
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto space-y-1 pr-2">
-            {frameLogs.length === 0 ? (
-              <p className="text-slate-600 italic">No frames exchanged yet. Connect device or run commands.</p>
-            ) : (
-              frameLogs.map((log, i) => (
-                <div
-                  key={i}
-                  className={`flex gap-2 ${
-                    log.type === 'tx'
-                      ? 'text-cyan-400'
-                      : log.type === 'rx'
-                      ? 'text-emerald-400'
-                      : log.type === 'debug'
-                      ? 'text-purple-400'
-                      : 'text-rose-400'
-                  }`}
-                >
-                  <span className="text-slate-600">[{log.time}]</span>
-                  <span>{log.text}</span>
-                </div>
-              ))
-            )}
-            <div ref={logsEndRef} />
-          </div>
-        </div>
+        <FirmwarePane
+          target={selectedTarget}
+          onTarget={(t: FlashTarget) => setSelectedTarget(t)}
+          artifacts={flashArtifacts}
+          onFile={handleFileSelect}
+          status={flashStatus}
+          error={flashError}
+          onFlash={handlePrepareFlash}
+          disabledReason={sample ? SAMPLE_REASON : ''}
+        />
       )}
     </div>
+  );
+
+  return (
+    <ProductShell
+      title="Proxmark3 / PM5 Suite"
+      subtitle="RFID reader and card inspection station"
+      icon={Radio}
+      accent="teal"
+      surface="brushed"
+      brand="TAG-INSPECT"
+      status={proxmarkLamp({ sample, state: deviceState, level, lost, working: isExecuting }) as any}
+      actions={actions}
+      footer={<>
+        <span>Web Serial (CDC ACM)</span>
+        <span>Reads and shows. Files stay in this browser.</span>
+      </>}
+    >
+      {sample && (
+        <DemoBanner className="shrink-0">
+          Sample device: the reader, card and dumps are made up (all keys are zero). Nothing is sent to hardware.
+        </DemoBanner>
+      )}
+      {notice && <p role="alert" className="shrink-0 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-rose-200">{notice}</p>}
+
+      {!sample && linked && level === 'unsupported' && (
+        <p role="alert" className="flex shrink-0 items-start gap-2 text-rose-200">
+          <ShieldAlert className="h-4 w-4 shrink-0 text-rose-300" />
+          <span><b>Firmware Unsupported: Command Execution Locked.</b> The device or its firmware did not identify itself as a supported target.</span>
+        </p>
+      )}
+      {!sample && linked && level === 'compatible' && (
+        <p className="shrink-0 text-slate-200">
+          <b className="text-teal-300">Compatible firmware (restricted mode).</b> The build differs from the reference. Diagnostic and read commands run; write, magic and raw commands stay locked.
+        </p>
+      )}
+      {deviceState === 'readyCompatible' && (
+        <label className="flex shrink-0 cursor-pointer items-center gap-2 text-teal-300">
+          <input type="checkbox" checked={allowOverrides} onChange={handleToggleOverride} className="h-4 w-4" />
+          <span>Allow Risk Override (write, magic and raw transmissions)</span>
+        </label>
+      )}
+
+      <DeviceCard
+        identity={shownIdentity}
+        level={level}
+        tuning={data.tuning}
+        sample={sample}
+        action={<FileButton label="Load client log" accept=".txt,.log" onFile={loadClientLog} testId="pm3-log-file" />}
+      />
+
+      <SplitPane initial={0.3} min={250} left={rail} right={work} />
+    </ProductShell>
   );
 }

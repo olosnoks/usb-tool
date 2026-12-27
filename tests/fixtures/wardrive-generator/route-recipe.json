@@ -1,0 +1,53 @@
+{
+  "kind": "synth-map-recipe",
+  "version": 1,
+  "synthetic": true,
+  "notice": "SYNTHETIC DEMO DATA: generated, not a real survey. Do not upload it to WiGLE.net or any shared wardriving database.",
+  "params": {
+    "mode": "route",
+    "text": "STRIP_DRIVE",
+    "ssidMode": "isp_mix",
+    "latCenter": 32.25,
+    "lonCenter": -90.13,
+    "waypoints": [
+      {
+        "lat": 36.095,
+        "lon": -115.176,
+        "label": "Mandalay Bay"
+      },
+      {
+        "lat": 36.1147,
+        "lon": -115.1728,
+        "label": "Bellagio"
+      },
+      {
+        "lat": 36.125,
+        "lon": -115.165,
+        "label": "Venetian"
+      },
+      {
+        "lat": 36.1475,
+        "lon": -115.1555,
+        "label": "Stratosphere"
+      }
+    ],
+    "snapToRoads": false,
+    "svgStrokes": [],
+    "svgName": null,
+    "rotationDeg": 0,
+    "svgScale": 1,
+    "flipH": false,
+    "flipV": false,
+    "densityUnit": "km",
+    "apsPerUnit": 80,
+    "letterScale": 1,
+    "letterW": 0.04,
+    "letterH": 0.06,
+    "gap": 0.02,
+    "speedKmh": 50,
+    "startTime": "2026-06-15T10:00",
+    "useFixedSeed": true,
+    "seed": 7
+  },
+  "routeCoordinates": []
+}

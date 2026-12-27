@@ -1,12 +1,14 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { proxiedFetch, isProxyEnabled, describeNetworkError } from '../../utils/netClient';
-import ProxyConfig from './common/ProxyConfig';
+import React, { useState, useRef } from 'react';
+import { Play, Square, FolderSearch } from 'lucide-react';
+import { proxiedFetch, isProxyEnabled, describeNetworkError, getRedirectChain } from '../../utils/netClient';
 import WordlistPicker from './common/WordlistPicker';
+import { DataTable, EmptyState, ToolbarButton } from '../common/product';
 
 /**
- * Web path prober / content discovery. Requests a list of paths and reports the
- * HTTP status of each, plus the Server response header. Paths come from a small
- * built-in list or a SecLists wordlist (via the wordlist loader).
+ * Web path prober / content discovery (a tab of the Web Analyzer). Requests a
+ * list of paths and reports the HTTP status of each, plus the Server response
+ * header. Paths come from a small built-in list or a SecLists wordlist (via the
+ * wordlist loader).
  *
  * Honest limitation: a browser can only read cross-origin responses when the
  * target sends permissive CORS headers. Without a proxy, most responses are
@@ -28,31 +30,33 @@ const norm = (p) => (p.startsWith('/') || /^https?:\/\//.test(p) ? p : `/${p}`);
 function reportMarkdown(base, server, found, probed) {
   const out = [`- **Server:** ${server || 'unknown'}`, `- **Probed:** ${probed} path(s) · ${found.length} interesting`, ''];
   if (found.length === 0) out.push('No interesting paths found.');
-  else found.forEach((r) => out.push(`- \`${r.status}\` ${base}${r.path}`));
+  else found.forEach((r) => out.push(`- \`${r.status}\` ${base}${r.path}${r.final ? ` → ${r.final}` : ''}`));
   return out.join('\n');
 }
 
-export default function NiktoScannerWorkbench({ onLogMessage, hideProxyConfig = false, onReport, initialTarget = '', fixedTarget }) {
-  // When fixedTarget is provided (embedded in Web Analyzer), the parent owns the
-  // URL and this component renders no URL input of its own.
-  const controlled = fixedTarget !== undefined;
-  const [target, setTarget] = useState(initialTarget);
-  useEffect(() => { if (initialTarget) setTarget(initialTarget); }, [initialTarget]);
-  const effectiveTarget = controlled ? fixedTarget : target;
+const MEANING = (s) => (s === '3xx' || (s >= 300 && s < 400) ? 'Redirects' : s === 401 ? 'Asks for a login' : s === 403 ? 'Exists, access refused' : 'Served');
+const TONE = (s) => (s >= 200 && s < 300 ? 'text-emerald-300' : s === 401 || s === 403 ? 'text-amber-300' : 'text-slate-200');
+
+export default function NiktoScannerWorkbench({ onLogMessage, onReport, onBusy, fixedTarget = '', sample = null }) {
   const [paths, setPaths] = useState(null); // loaded wordlist, or null => builtin
-  const [results, setResults] = useState([]); // interesting only
-  const [server, setServer] = useState(null);
+  const [live, setResults] = useState([]); // interesting only
+  const [liveServer, setServer] = useState(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0, blocked: 0 });
   const cancelRef = useRef(false);
 
+  const results = sample ? sample.results : live;
+  const server = sample ? sample.server : liveServer;
+  const shown = sample ? { done: sample.probed, total: sample.probed, blocked: 0 } : progress;
+  const count = paths?.length || BUILTIN_PATHS.length;
+
   const log = (msg) => onLogMessage?.(msg);
 
   const runScan = async () => {
-    const base = (effectiveTarget || '').trim().replace(/\/+$/, '');
+    const base = (fixedTarget || '').trim().replace(/\/+$/, '');
     if (!base) return;
     const list = (paths && paths.length ? paths : BUILTIN_PATHS).map(norm);
-    setBusy(true);
+    setBusy(true); onBusy?.(true);
     setResults([]);
     setServer(null);
     setProgress({ done: 0, total: list.length, blocked: 0 });
@@ -71,6 +75,7 @@ export default function NiktoScannerWorkbench({ onLogMessage, hideProxyConfig = 
     let done = 0;
     let blocked = 0;
     const found = [];
+    const sorted = () => [...found].sort((a, b) => a.path.localeCompare(b.path));
     const queue = [...list];
     const worker = async () => {
       while (queue.length) {
@@ -79,9 +84,13 @@ export default function NiktoScannerWorkbench({ onLogMessage, hideProxyConfig = 
         const url = /^https?:\/\//.test(p) ? p : `${base}${p}`;
         try {
           const resp = await proxiedFetch(url, { method: 'GET', redirect: 'manual' });
-          if (isInteresting(resp.status)) {
-            found.push({ path: p, status: resp.status });
-            setResults([...found].sort((a, b) => a.path.localeCompare(b.path)));
+          // The bundled proxy follows redirects itself: report the first answer, not the last.
+          const chain = getRedirectChain(resp);
+          const status = resp.type === 'opaqueredirect' ? '3xx' : chain?.length ? chain[0].status : resp.status;
+          if (status === '3xx' || isInteresting(status)) {
+            const final = chain?.length > 1 ? chain[chain.length - 1].url : undefined;
+            found.push({ path: p, status, final });
+            setResults(sorted());
           }
         } catch {
           blocked += 1;
@@ -94,37 +103,37 @@ export default function NiktoScannerWorkbench({ onLogMessage, hideProxyConfig = 
     setProgress({ done, total: list.length, blocked });
     if (!isProxyEnabled() && blocked === list.length) log('All responses blocked by CORS. Configure a proxy to read real statuses.');
     log(cancelRef.current ? 'Scan cancelled' : `Scan complete — ${found.length} interesting of ${list.length}`);
-    onReport?.({ url: base, markdown: reportMarkdown(base, serverVal, [...found].sort((a, b) => a.path.localeCompare(b.path)), done) });
-    setBusy(false);
+    onReport?.({ url: base, results: sorted(), markdown: reportMarkdown(base, serverVal, sorted(), done) });
+    setBusy(false); onBusy?.(false);
   };
 
   return (
-    <div className="p-4">
-      <p className="text-sm text-gray-400 mb-3">Content discovery: probe paths from a wordlist and flag interesting responses.</p>
-      {!hideProxyConfig && <ProxyConfig onLogMessage={onLogMessage} />}
-      <WordlistPicker category="paths" max={5000} label="Path list" onLoad={(lines, meta) => { setPaths(lines); log(`Path list: ${lines.length} entries (${meta.name})`); }} />
-      <div className="text-xs text-gray-500 mb-2">{paths ? `${paths.length.toLocaleString()} paths loaded` : `Using built-in list (${BUILTIN_PATHS.length} paths)`}</div>
-      <div className="flex gap-2 mb-3">
-        {!controlled && <input type="text" placeholder="https://example.com" value={target} onChange={(e) => setTarget(e.target.value)} className="flex-1 bg-slate-900 border border-slate-800 rounded p-1 text-sm text-gray-200" />}
-        <button onClick={runScan} disabled={busy || !effectiveTarget?.trim()} className="px-3 py-1 bg-rose-600 text-white rounded hover:bg-rose-500 disabled:opacity-40">{busy ? `Scanning ${progress.done}/${progress.total}` : 'Scan'}</button>
-        {busy && <button onClick={() => { cancelRef.current = true; }} className="px-3 py-1 bg-slate-700 text-gray-200 rounded hover:bg-slate-600">Stop</button>}
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-700 pb-2">
+        <ToolbarButton variant="primary" icon={Play} label={busy ? `Scanning ${progress.done}/${progress.total}` : 'Scan'} onClick={runScan} disabled={busy || !!sample || !fixedTarget?.trim()} />
+        {busy && <ToolbarButton variant="danger" icon={Square} label="Stop" onClick={() => { cancelRef.current = true; }} />}
+        <span className="text-slate-200">Sends 1 HEAD and {count.toLocaleString()} GET request(s), 12 at a time.</span>
+        <span className="text-amber-300">Only probe sites you own or are authorised to test.</span>
+        {sample && <span className="w-full text-slate-300">Disabled while the example is loaded: enter a real URL above to scan.</span>}
+        {!sample && !fixedTarget?.trim() && <span className="w-full text-slate-300">Enter a target URL in the bar above first.</span>}
       </div>
-      {server && <div className="mb-2 text-sm text-gray-300">Server: <span className="font-mono text-gray-100">{server}</span></div>}
-      {progress.total > 0 && <div className="text-xs text-gray-500 mb-2">{progress.done}/{progress.total} probed · {results.length} interesting · {progress.blocked} blocked/unreachable</div>}
-      {results.length > 0 && (
-        <div className="overflow-auto" style={{ maxHeight: '45vh' }}>
-          <table className="w-full text-sm text-gray-200 border-collapse font-mono">
-            <thead className="sticky top-0 bg-slate-800"><tr className="text-left"><th className="pr-2 p-1">Path</th><th className="p-1">Status</th></tr></thead>
-            <tbody>
-              {results.map((r, i) => (
-                <tr key={i} className="border-b border-gray-800">
-                  <td className="pr-2 p-1 break-all">{r.path}</td>
-                  <td className={`p-1 ${r.status >= 200 && r.status < 300 ? 'text-green-400 font-bold' : r.status === 401 || r.status === 403 ? 'text-yellow-400 font-bold' : 'text-gray-300'}`}>{r.status}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      <div className="[&>div]:mb-0 [&_span]:text-slate-200">
+        <WordlistPicker category="paths" max={5000} label="Path list" onLoad={(lines, meta) => { setPaths(lines); log(`Path list: ${lines.length} entries (${meta.name})`); }} />
+      </div>
+      <div className="text-slate-300">{paths ? `${paths.length.toLocaleString()} paths loaded` : `Using built-in list (${BUILTIN_PATHS.length} paths)`}</div>
+      {server && <div className="text-slate-300">Server: <span className="text-slate-100">{server}</span></div>}
+      {shown.total > 0 && <div className="text-slate-200">{shown.done}/{shown.total} probed · {results.length} interesting · {shown.blocked} blocked/unreachable</div>}
+      {results.length > 0 ? (
+        <DataTable
+          dense maxHeight="26rem" rows={results} rowKey="path"
+          columns={[
+            { key: 'status', label: 'Status', width: '5rem', render: (r) => <span className={`font-bold ${TONE(r.status)}`}>{r.status}</span> },
+            { key: 'path', label: 'Path', render: (r) => <span className="break-all text-slate-100">{r.path}</span> },
+            { key: 'meaning', label: 'Meaning', render: (r) => <span className="text-slate-300">{MEANING(r.status)}{r.final ? ` → ${r.final}` : ''}</span> },
+          ]}
+        />
+      ) : (
+        <EmptyState icon={FolderSearch} title={shown.done ? 'Nothing interesting answered' : 'Path probe'} body="Asks for each path on the target and lists the ones that answer with 2xx, 3xx, 401 or 403. It starts only when you press Scan." />
       )}
     </div>
   );

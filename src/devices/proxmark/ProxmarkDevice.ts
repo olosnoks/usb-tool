@@ -21,6 +21,8 @@ import {
   canExecute
 } from './compatibility';
 
+export const PORT_LOST_REASON = 'Port closed: the device was unplugged or stopped responding';
+
 export interface SerialPortLike {
   readable: ReadableStream<Uint8Array> | null;
   writable: WritableStream<Uint8Array> | null;
@@ -245,6 +247,9 @@ export class ProxmarkDevice {
       }
       this._identity = identity;
 
+      // The port can vanish while we wait for the version reply.
+      if (!this.port) throw new Error('Port closed during the handshake');
+
       const level = evaluateCompatibility(identity);
       this.emit('compatibilityResolved', { level, identity });
 
@@ -377,16 +382,17 @@ export class ProxmarkDevice {
    * Queries hardware status and antenna voltages (V@125kHz, V@13.56MHz)
    */
   public async tuneAntennas(): Promise<{
-    vLf: number;
-    vHf: number;
+    vLf?: number;
+    vHf?: number;
     rawPacket: Pm3Packet;
   }> {
     const packet = await this.executeCommand({
       cmd: PM3_COMMANDS.CMD_STATUS
     }, 4000);
 
-    const vLf = packet.arg0 > 0 ? Number((packet.arg0 / 1000).toFixed(1)) : 28.5;
-    const vHf = packet.arg1 > 0 ? Number((packet.arg1 / 1000).toFixed(1)) : 18.2;
+    // No value in the reply means no reading: never substitute a typical voltage.
+    const vLf = packet.arg0 > 0 ? Number((packet.arg0 / 1000).toFixed(1)) : undefined;
+    const vHf = packet.arg1 > 0 ? Number((packet.arg1 / 1000).toFixed(1)) : undefined;
 
     return { vLf, vHf, rawPacket: packet };
   }
@@ -495,7 +501,11 @@ export class ProxmarkDevice {
         this.emit('error', { error: err });
       }
     } finally {
+      // isReading still set means nobody asked us to stop: the device was unplugged.
+      const lost = this.isReading && !!this.port;
       this.isReading = false;
+      // Deferred, because disconnect() waits for this loop to finish.
+      if (lost) setTimeout(() => { void this.disconnect(PORT_LOST_REASON); }, 0);
     }
   }
 

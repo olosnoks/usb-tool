@@ -1,59 +1,66 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { Globe, Mail, Search, RefreshCw, ShieldCheck, ShieldAlert, Server, FileDown, Play, Square } from 'lucide-react';
+import { Network, Search, RefreshCw, FileDown, Copy, FlaskConical, Play, Square, Globe, Plug, Check } from 'lucide-react';
 import { proxiedFetch, describeNetworkError, isProxyEnabled } from '../../utils/netClient';
 import ProxyConfig from './common/ProxyConfig';
 import WordlistPicker from './common/WordlistPicker';
-import {
-  parseSpf, parseDmarc, classifyTxt, DNSBL_ZONES, dnsblName, interpretDnsbl, expandSpf,
-  parseMtaStsTxt, parseMtaStsPolicy, parseTlsRpt, parseBimi, COMMON_DKIM_SELECTORS, compareResolvers, dnssecVerdict,
-} from '../../utils/mailDns.js';
-import { doh, dohProblem, unquote, RESOLVERS } from '../../utils/dnsDoh.js';
+import { ProductShell, EmptyState, SplitPane, ToolbarButton, ToolbarSeparator } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
+import { COMMON_DKIM_SELECTORS } from '../../utils/mailDns.js';
+import { doh, dohProblem, RESOLVERS } from '../../utils/dnsDoh.js';
+import { runLookup, reverseLookup, confirmForward, cleanName, digLines, digText, LOOKUP_TYPES } from '../../utils/dnsToolkitLookup.js';
+import { mailPosture, zonePosture } from '../../utils/dnsToolkitPosture.js';
+import { buildMarkdown, buildJson } from '../../utils/dnsToolkitReport.js';
+import { sampleFetch, samplePolicyFetch, SAMPLE_NAME, SAMPLE_IP } from '../../data/samples/dns-toolkitSample.js';
+import { reverseName } from '../../utils/ipcalc.js';
+import { FIELD, GHOST, RecordsTable, PostureRail, MailView, ZoneView, CompareView, ReverseView, CopyIcon } from './dnsToolkit/views';
 
 /**
- * DNS Toolkit — one domain lookup resolves every record type AND the email-auth
- * posture (SPF/DMARC/DKIM/DNSBL) in a single pass, shown together. A subdomain
- * brute-force section sits at the bottom with a verbose live log. Everything for
- * the domain exports to one Markdown file. All over DNS-over-HTTPS (dns.google);
- * a proxy can be set for networks that block it.
+ * DNS Toolkit: a lookup console (dig) and mail-posture checker in one window.
+ * One Resolve gets the selected record types plus the SPF/DKIM/DMARC/DNSBL,
+ * DNSSEC and resolver-agreement checks. A reverse-lookup tab and the subdomain
+ * brute-force (verbose live log) sit beside them. All over DNS-over-HTTPS; a
+ * proxy can be set for networks that block it.
  */
 
-const LOOKUP_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'SOA', 'CAA', 'TXT'];
-const TYPE_CODE = { A: 1, NS: 2, CNAME: 5, SOA: 6, MX: 15, TXT: 16, AAAA: 28, CAA: 257 };
+const TABS = [
+  ['records', 'Records'], ['mail', 'Mail posture'], ['zone', 'DNSSEC / CAA / NS'], ['compare', 'Resolvers'],
+  ['reverse', 'Reverse'], ['dig', 'dig output'], ['brute', 'Subdomains'],
+];
+const CHECKS = [['mail', 'Mail checks'], ['dnssec', 'DNSSEC'], ['compare', 'Compare resolvers']];
 
-// All queries go through the proxy-aware fetch; a resolver can be named per call.
-const dq = (name, type, resolver = 'google') => doh(name, type, { resolver, fetchImpl: proxiedFetch });
+// initialTab (deep link) -> tab. 'email' is the old name of the mail posture section.
+export const DNS_TOOLKIT_TABS = { records: 'records', email: 'mail', brute: 'brute', reverse: 'reverse' };
 
-/** TXT strings for a name; throws on a resolver error (SERVFAIL/REFUSED), [] on NXDOMAIN/no data. */
-async function txtQuery(name, resolver) {
-  const r = await dq(name, 'TXT', resolver);
-  const problem = dohProblem(r);
-  if (problem) throw new Error(problem);
-  return r.answers.filter((a) => a.type === 16).map((a) => unquote(a.data));
-}
-/** Like txtQuery but never throws: { strings, error }. */
-const txtSafe = (name) => txtQuery(name).then((strings) => ({ strings, error: null }), (e) => ({ strings: [], error: describeNetworkError(e) }));
-const first = (strings, re) => strings.find((t) => re.test(t));
+const isAddress = (s) => { try { reverseName(s); return !s.includes('/'); } catch { return false; } };
 
-function Section({ icon: Icon, title, children, accent = 'text-cyan-400', id }) {
-  return (
-    <section id={id} className="mb-3">
-      <h3 className={`text-xs font-semibold uppercase tracking-wide mb-1 flex items-center gap-1.5 ${accent}`}><Icon size={13} /> {title}</h3>
-      <div className="bg-slate-950 border border-slate-800 rounded p-2 text-xs font-mono">{children}</div>
-    </section>
-  );
+function download(text, type, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = filename; a.click(); URL.revokeObjectURL(a.href);
 }
 
-// initialTab -> section to scroll to: records (lookup results) | email | brute (subdomains).
-export const DNS_TOOLKIT_TABS = { records: 'dns-records', email: 'dns-email', brute: 'dns-brute' };
+const chip = (on) => `min-h-[26px] rounded border px-2 text-xs font-bold ${on ? 'border-sky-500/60 bg-sky-500/15 text-sky-300' : 'border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'}`;
 
-export default function DnsToolkitWorkbench({ onLogMessage, initialTab }) {
-  const scrolledRef = useRef(false);
-  const [domain, setDomain] = useState('');
+/** initialInfo / initialSample exist for tests (the lookup is async). */
+export default function DnsToolkitWorkbench({ onLogMessage, initialTab, initialInfo = null, initialSample = false }) {
+  const [domain, setDomain] = useState(initialInfo?.name || '');
+  const [types, setTypes] = useState(LOOKUP_TYPES);
+  const [checks, setChecks] = useState({ mail: true, dnssec: true, compare: true });
+  const [resolver, setResolver] = useState('google');
   const [dkimSelector, setDkimSelector] = useState('default');
   const [probeDkim, setProbeDkim] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [info, setInfo] = useState(null);
+  const [info, setInfo] = useState(initialInfo);
+  const [sample, setSample] = useState(initialSample);
+  const [tab, setTab] = useState(DNS_TOOLKIT_TABS[initialTab] || 'records');
+  const [history, setHistory] = useState([]);
+  const [showProxy, setShowProxy] = useState(false);
+  const [copied, setCopied] = useState('');
+  const runRef = useRef(0);
+
+  const [ip, setIp] = useState('');
+  const [rev, setRev] = useState({ result: null, error: '', confirm: null, busy: false });
 
   // subdomain brute-force
   const [subList, setSubList] = useState(null);
@@ -62,139 +69,83 @@ export default function DnsToolkitWorkbench({ onLogMessage, initialTab }) {
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [verbose, setVerbose] = useState(true);
   const [vlog, setVlog] = useState([]);
+  const [brutedName, setBrutedName] = useState('');
   const cancelRef = useRef(false);
   const vbufRef = useRef([]);
+  // Closing the tool stops the brute-force instead of letting it run on unseen.
+  useEffect(() => () => { cancelRef.current = true; }, []);
 
   const log = (m) => onLogMessage?.(m);
-  const cleanDomain = () => domain.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^\*?\.+/, '');
 
-  const lookup = async () => {
-    const name = cleanDomain();
-    if (!name) return;
-    setBusy(true); setError(''); setInfo(null);
-    log(`DNS lookup for ${name}${isProxyEnabled() ? ' (via proxy)' : ''}…`);
-    try {
-      // One failing record type shows an error chip; the others still render.
-      const settled = await Promise.allSettled(LOOKUP_TYPES.map((t) => dq(name, t)));
-      const recs = {}; const recErrors = {}; let ad = false;
-      LOOKUP_TYPES.forEach((t, idx) => {
-        const s = settled[idx];
-        if (s.status === 'rejected') { recErrors[t] = describeNetworkError(s.reason); recs[t] = []; return; }
-        const problem = dohProblem(s.value);
-        if (problem) recErrors[t] = problem;
-        if (s.value.ad && (t === 'A' || t === 'SOA')) ad = true;
-        recs[t] = s.value.answers.filter((a) => a.type === TYPE_CODE[t]);
-      });
-      if (Object.keys(recErrors).length === LOOKUP_TYPES.length) {
-        setError(`Every record lookup failed: ${Object.values(recErrors)[0]}`);
-        setBusy(false);
-        return;
-      }
-      const { A: a, AAAA: aaaa, CNAME: cname, MX: mx, NS: ns, SOA: soa, CAA: caa, TXT: txt } = recs;
-      const txtStrings = txt.map((r) => unquote(r.data));
-
-      // SPF with the include:/redirect= chain expanded for a real lookup count.
-      const spfTxt = first(txtStrings, /^v=spf1/i);
-      const spfExp = recErrors.TXT ? null : await expandSpf(name, (d) => (d === name ? Promise.resolve(txtStrings) : txtQuery(d)));
-      const spf = parseSpf(spfTxt);
-      if (spf && spfExp) { spf.lookups = spfExp.lookups; spf.expansion = spfExp; }
-
-      const selectors = [...new Set([dkimSelector.trim(), ...(probeDkim ? COMMON_DKIM_SELECTORS : [])].filter(Boolean))];
-      const [dmarcR, mtaR, tlsR, bimiR, dsR, dnskeyR, ...dkimR] = await Promise.all([
-        txtSafe(`_dmarc.${name}`), txtSafe(`_mta-sts.${name}`), txtSafe(`_smtp._tls.${name}`), txtSafe(`default._bimi.${name}`),
-        dq(name, 'DS').catch((e) => ({ error: describeNetworkError(e) })), dq(name, 'DNSKEY').catch((e) => ({ error: describeNetworkError(e) })),
-        ...selectors.map((s) => txtSafe(`${s}._domainkey.${name}`).then((r) => ({ selector: s, ...r }))),
-      ]);
-      const dmarc = parseDmarc(first(dmarcR.strings, /^v=DMARC1/i));
-      const dkim = dkimR.filter((r) => r.strings.length).map((r) => ({ selector: r.selector, raw: r.strings.join('') }));
-      const dkimErrors = dkimR.filter((r) => r.error).map((r) => ({ selector: r.selector, error: r.error }));
-
-      const mtaTxt = parseMtaStsTxt(first(mtaR.strings, /^v=STSv1/i));
-      let mtaPolicy = null; let mtaPolicyNote = null;
-      if (mtaTxt) {
-        if (!isProxyEnabled()) mtaPolicyNote = 'needs proxy: the policy file at mta-sts.<domain> sends no CORS headers';
-        else {
-          try {
-            const pr = await proxiedFetch(`https://mta-sts.${name}/.well-known/mta-sts.txt`);
-            if (!pr.ok) throw new Error(`HTTP ${pr.status}`);
-            mtaPolicy = parseMtaStsPolicy(await pr.text());
-            if (!mtaPolicy) mtaPolicyNote = 'policy file is not valid MTA-STS';
-          } catch (e) { mtaPolicyNote = `policy file not fetched: ${describeNetworkError(e)}`; }
-        }
-      }
-
-      const dsRes = dsR.error ? null : dsR; const dkRes = dnskeyR.error ? null : dnskeyR;
-      const dnssec = dsRes || dkRes
-        ? { ...dnssecVerdict({ ad: ad || !!dsRes?.ad, hasDs: !!dsRes?.answers.some((x) => x.type === 43), hasDnskey: !!dkRes?.answers.some((x) => x.type === 48) }), ad: ad || !!dsRes?.ad }
-        : { state: 'error', text: `DNSSEC lookup failed: ${dsR.error || dnskeyR.error}`, ad: false };
-
-      // Same question to every resolver: disagreement can mean split-horizon, geo-DNS, or tampering.
-      const rnames = Object.keys(RESOLVERS);
-      const resolverChecks = {};
-      for (const t of ['A', 'NS']) {
-        const rs = await Promise.allSettled(rnames.map((r) => dq(name, t, r)));
-        resolverChecks[t] = compareResolvers(rs.map((s, idx) => {
-          const label = RESOLVERS[rnames[idx]].label;
-          if (s.status === 'rejected') return { resolver: label, ok: false, error: describeNetworkError(s.reason) };
-          const problem = dohProblem(s.value);
-          if (problem) return { resolver: label, ok: false, error: problem };
-          return { resolver: label, ok: true, values: s.value.answers.filter((x) => x.type === TYPE_CODE[t]).map((x) => x.data) };
-        }));
-      }
-
-      const mxHosts = mx.map((r) => r.data.split(/\s+/)[1]?.replace(/\.$/, '')).filter(Boolean);
-      const mxIps = [];
-      const mxRes = await Promise.allSettled(mxHosts.slice(0, 5).map((h) => dq(h, 'A')));
-      mxRes.forEach((s, idx) => {
-        if (s.status === 'fulfilled') s.value.answers.filter((i) => i.type === 1).forEach((i) => mxIps.push({ host: mxHosts[idx], ip: i.data }));
-      });
-      const dnsbl = []; const dnsblInconclusive = []; let dnsblChecked = 0;
-      const jobs = [];
-      for (const { host, ip } of mxIps) for (const zone of DNSBL_ZONES) { const q = dnsblName(ip, zone); if (q) jobs.push({ host, ip, zone, q }); }
-      const dres = await Promise.allSettled(jobs.map((j) => dq(j.q, 'A')));
-      dres.forEach((s, idx) => {
-        const j = jobs[idx];
-        if (s.status === 'rejected') { dnsblInconclusive.push({ ...j, reason: describeNetworkError(s.reason) }); return; }
-        const problem = dohProblem(s.value);
-        if (problem) { dnsblInconclusive.push({ ...j, reason: problem }); return; }
-        dnsblChecked += 1;
-        for (const ans of s.value.answers.filter((x) => x.type === 1)) {
-          const v = interpretDnsbl(ans.data);
-          if (!v) continue;
-          if (v.inconclusive) dnsblInconclusive.push({ ...j, code: v.code, reason: v.reason });
-          else dnsbl.push({ ...j, code: v.code });
-        }
-      });
-
-      setInfo({
-        name, a, aaaa, cname, mx, ns, soa, caa, txtStrings, recErrors,
-        spf, dmarc, dmarcError: dmarcR.error, txtError: recErrors.TXT || null,
-        dkim, dkimErrors, dkimSelectors: selectors,
-        mtaSts: mtaTxt ? { ...mtaTxt, policy: mtaPolicy, policyNote: mtaPolicyNote } : null, mtaStsError: mtaR.error,
-        tlsRpt: parseTlsRpt(first(tlsR.strings, /^v=TLSRPTv1/i)), bimi: parseBimi(first(bimiR.strings, /^v=BIMI1/i)),
-        dnssec, resolverChecks,
-        mxIps, dnsbl, dnsblInconclusive, dnsblChecked,
-      });
-      log(`Lookup done: ${a.length} A, ${mx.length} MX, SPF ${spfTxt ? `yes (${spf?.lookups ?? '?'} lookups)` : 'no'}, DMARC ${dmarc ? 'yes' : 'no'}, DNSSEC ${dnssec.state}, DNSBL hits ${dnsbl.length}${dnsblInconclusive.length ? `, ${dnsblInconclusive.length} inconclusive` : ''}`);
-    } catch (e) { setError(describeNetworkError(e)); }
-    setBusy(false);
+  const copy = async (id, text) => {
+    try { await navigator.clipboard.writeText(text); setCopied(id); setTimeout(() => setCopied(''), 1200); }
+    catch { setError('The browser blocked clipboard access; select the text and copy it instead.'); }
   };
 
-  useEffect(() => {
-    if (scrolledRef.current) return;
-    const id = DNS_TOOLKIT_TABS[initialTab];
-    const el = id && document.getElementById(id);
-    if (el) { scrolledRef.current = true; el.scrollIntoView?.({ block: 'start' }); }
-  }, [initialTab, info]);
+  const openReverse = (address) => { setIp(address); setRev({ result: null, error: '', confirm: null, busy: false }); setTab('reverse'); };
+
+  const ptr = async (address, fromSample) => {
+    setRev({ result: null, error: '', confirm: null, busy: true });
+    try {
+      const result = await reverseLookup(address, { resolver, fetchImpl: fromSample ? sampleFetch : proxiedFetch });
+      setRev({ result, error: '', confirm: null, busy: false });
+      log(`PTR ${result.ip}: ${result.answers.map((a) => a.data).join(', ') || 'none'}${fromSample ? ' (example data)' : ''}`);
+    } catch (e) { setRev({ result: null, error: describeNetworkError(e), confirm: null, busy: false }); }
+  };
+
+  const confirmPtr = async () => {
+    const { result } = rev;
+    setRev((r) => ({ ...r, busy: true }));
+    try {
+      const confirm = await confirmForward(result.answers[0].data, result.ip, { resolver, fetchImpl: sample ? sampleFetch : proxiedFetch });
+      setRev((r) => ({ ...r, confirm, busy: false }));
+    } catch (e) { setRev((r) => ({ ...r, error: describeNetworkError(e), busy: false })); }
+  };
+
+  const resolve = async ({ asSample = false, nameInput = domain } = {}) => {
+    const name = asSample ? SAMPLE_NAME : cleanName(nameInput);
+    if (!name) return;
+    // An address typed in the name box is a reverse lookup.
+    if (!asSample && isAddress(name)) {
+      if (sample) { setSample(false); setInfo(null); }
+      openReverse(name); ptr(name, false); return;
+    }
+    const run = ++runRef.current;
+    setBusy(true); setError(''); setInfo(null); setSample(asSample);
+    setRev({ result: null, error: '', confirm: null, busy: false });
+    log(asSample ? 'Loading the DNS example (made-up records, no network)…' : `DNS lookup for ${name}${isProxyEnabled() ? ' (via proxy)' : ''}…`);
+    const selectors = [...new Set([asSample ? 'default' : dkimSelector.trim(), ...(probeDkim && !asSample ? COMMON_DKIM_SELECTORS : [])].filter(Boolean))];
+    try {
+      const result = await runLookup({
+        name, selectors,
+        types: asSample ? LOOKUP_TYPES : types,
+        checks: asSample ? { mail: true, dnssec: true, compare: true } : checks,
+        resolver: asSample ? 'google' : resolver,
+        fetchImpl: asSample ? sampleFetch : proxiedFetch,
+        fetchPolicy: asSample ? samplePolicyFetch : (isProxyEnabled() ? proxiedFetch : null),
+        describe: describeNetworkError,
+      });
+      if (run !== runRef.current) return;
+      setInfo(result);
+      if (asSample) { setDomain(SAMPLE_NAME); setResolver('google'); setIp(SAMPLE_IP); }
+      else setHistory((h) => [name, ...h.filter((x) => x !== name)].slice(0, 8));
+      const m = result.mail;
+      log(asSample ? 'Example loaded.' : `Lookup done: ${result.nxdomain ? 'NXDOMAIN' : `${result.records.length} record(s)`}${m ? `, SPF ${m.spf ? `yes (${m.spf.lookups} lookups)` : 'no'}, DMARC ${m.dmarc ? 'yes' : 'no'}, DNSBL hits ${m.dnsbl.length}${m.dnsblInconclusive.length ? `, ${m.dnsblInconclusive.length} inconclusive` : ''}` : ''}${result.dnssec ? `, DNSSEC ${result.dnssec.state}` : ''}`);
+    } catch (e) { if (run === runRef.current) setError(describeNetworkError(e)); }
+    if (run === runRef.current) setBusy(false);
+  };
+
+  const exitSample = () => { setSample(false); setInfo(null); setDomain(''); setIp(''); setError(''); setRev({ result: null, error: '', confirm: null, busy: false }); };
 
   const flushVerbose = () => setVlog(vbufRef.current.slice(-400));
 
   const brute = useCallback(async () => {
-    const name = cleanDomain();
-    if (!name || !subList || !subList.length) return;
+    const name = cleanName(domain);
+    if (sample || !name || !subList || !subList.length) return;
     setSubBusy(true); setFound([]); setProgress({ done: 0, total: subList.length });
     vbufRef.current = []; setVlog([]);
     cancelRef.current = false;
+    setBrutedName(name);
     log(`Brute-forcing ${subList.length} subdomains of ${name} via DoH…`);
     let done = 0; const hits = []; const queue = [...subList];
     const worker = async () => {
@@ -204,7 +155,7 @@ export default function DnsToolkitWorkbench({ onLogMessage, initialTab }) {
         const fqdn = `${sub}.${name}`;
         let line;
         try {
-          const res = await dq(fqdn, 'A');
+          const res = await doh(fqdn, 'A', { resolver, fetchImpl: proxiedFetch });
           const ans = res.answers;
           if (dohProblem(res)) {
             line = `[!] ${fqdn} (${res.statusName})`;
@@ -228,269 +179,179 @@ export default function DnsToolkitWorkbench({ onLogMessage, initialTab }) {
     setProgress({ done, total: subList.length }); flushVerbose();
     log(cancelRef.current ? `Subdomain brute stopped (${hits.length} found)` : `Found ${hits.length} subdomain(s)`);
     setSubBusy(false);
-  }, [domain, subList, verbose, log]);
+  }, [domain, subList, verbose, log, resolver, sample]);
 
-  const buildMarkdown = () => {
-    const now = new Date().toISOString();
-    const L = [`# DNS report — ${info?.name || cleanDomain()}`, '', `_Generated ${now} by Skon's USB Tool — DNS Toolkit._`, ''];
-    if (info) {
-      const i = info;
-      L.push('## Records', '');
-      const rows = [];
-      const push = (type, arr) => arr.forEach((r) => rows.push(`| ${type} | ${r.name || i.name} | ${String(r.data).replace(/\|/g, '\\|')} | ${r.TTL ?? ''} |`));
-      L.push('| Type | Name | Data | TTL |', '|---|---|---|---|');
-      push('A', i.a); push('AAAA', i.aaaa); push('CNAME', i.cname); push('MX', i.mx);
-      push('NS', i.ns); push('SOA', i.soa); push('CAA', i.caa);
-      i.txtStrings.forEach((t) => rows.push(`| TXT | ${i.name} | ${t.replace(/\|/g, '\\|')} | |`));
-      L.push(rows.join('\n') || '| | | (none) | |', '');
-
-      const errTypes = Object.entries(i.recErrors || {});
-      if (errTypes.length) { L.push('**Record lookup errors:** ' + errTypes.map(([t, m]) => `${t} (${m})`).join(', '), ''); }
-
-      L.push('## Email authentication', '');
-      L.push(`- **SPF:** ${i.spf ? `present — all = ${i.spf.all ? i.spf.all.qualifier + 'all (' + i.spf.all.meaning + ')' : 'none'}, ${i.spf.lookups} DNS lookup(s) after expanding include/redirect${i.spf.expansion?.overLimit ? ' — OVER the 10-lookup limit' : ''}` : (i.txtError ? `unknown (TXT lookup failed: ${i.txtError})` : 'MISSING')}`);
-      if (i.spf) L.push(`  - \`${i.spf.raw}\``);
-      (i.spf?.expansion?.errors || []).forEach((e) => L.push(`  - ERROR: ${e}`));
-      (i.spf?.expansion?.warnings || []).forEach((e) => L.push(`  - warning: ${e}`));
-      if (i.spf?.expansion?.voidLookups) L.push(`  - void lookups: ${i.spf.expansion.voidLookups}`);
-      L.push(`- **DMARC:** ${i.dmarc ? `p=${i.dmarc.policy} (${i.dmarc.strength})${i.dmarc.sp ? `, sp=${i.dmarc.sp}` : ''}, adkim=${i.dmarc.adkim}, aspf=${i.dmarc.aspf}${i.dmarc.pct !== 100 ? `, pct=${i.dmarc.pct}` : ''}` : (i.dmarcError ? `unknown (${i.dmarcError})` : 'MISSING')}`);
-      if (i.dmarc) { L.push(`  - \`${i.dmarc.raw}\``); if (i.dmarc.rua) L.push(`  - aggregate reports (rua) → ${i.dmarc.rua}`); if (i.dmarc.ruf) L.push(`  - forensic reports (ruf) → ${i.dmarc.ruf}`); }
-      L.push(`- **DKIM (${i.dkimSelectors.join(', ') || '—'}):** ${i.dkim.length ? i.dkim.map((d) => d.selector).join(', ') + ' found' : 'not found for the selector(s) tried'}`);
-      i.dkim.forEach((d) => L.push(`  - ${d.selector}: \`${d.raw}\``));
-      L.push(`- **MTA-STS:** ${i.mtaSts ? `TXT present (id=${i.mtaSts.id || '?'})${i.mtaSts.policy ? `, mode=${i.mtaSts.policy.mode}, max_age=${i.mtaSts.policy.maxAge}, mx=${i.mtaSts.policy.mx.join(' ')}` : `; ${i.mtaSts.policyNote}`}` : (i.mtaStsError ? `unknown (${i.mtaStsError})` : 'not published')}`);
-      L.push(`- **TLS-RPT:** ${i.tlsRpt ? `present — ${i.tlsRpt.rua || 'no rua'}` : 'not published'}`);
-      L.push(`- **BIMI:** ${i.bimi ? `present — logo ${i.bimi.logo || 'none'}${i.bimi.authority ? `, VMC ${i.bimi.authority}` : ''}` : 'not published'}`);
-      L.push('');
-
-      L.push('## DNSSEC and resolver agreement', '');
-      L.push(`- **DNSSEC:** ${i.dnssec.state} — ${i.dnssec.text}`);
-      for (const [t, c] of Object.entries(i.resolverChecks)) {
-        L.push(`- **${t} across resolvers:** ${c.comparable ? (c.agree ? 'all agree' : 'DISAGREE (may be geo-DNS/load-balancing, or tampering)') : 'not enough resolvers answered to compare'}`);
-        c.groups.forEach((g) => L.push(`  - ${g.resolvers.join(', ')}: ${g.values.join(', ') || '(empty)'}`));
-        c.failed.forEach((f) => L.push(`  - ${f.resolver}: error — ${f.error}`));
-      }
-      L.push('');
-
-      L.push('## Mail servers', '');
-      if (i.mx.length) { [...i.mx].sort((a, b) => Number(a.data.split(/\s+/)[0]) - Number(b.data.split(/\s+/)[0])).forEach((r) => L.push(`- ${r.data}`)); i.mxIps.forEach((m) => L.push(`  - ${m.host} → ${m.ip}`)); }
-      else L.push('- none');
-      L.push('');
-
-      L.push('## DNSBL reputation', '');
-      if (i.mxIps.length === 0) L.push('- No mail-server IPs resolved.');
-      else {
-        if (i.dnsbl.length === 0) L.push(`- No listings found (${i.dnsblChecked} check(s) answered; zones: ${DNSBL_ZONES.join(', ')}).`);
-        i.dnsbl.forEach((d) => L.push(`- ⚠ ${d.ip} (${d.host}) listed on ${d.zone} → ${d.code}`));
-        i.dnsblInconclusive.forEach((d) => L.push(`- inconclusive (${d.reason}): ${d.ip} (${d.host}) on ${d.zone}${d.code ? ` → ${d.code}` : ''}`));
-      }
-      L.push('');
-    } else {
-      L.push('_No lookup has been run._', '');
-    }
-
-    L.push('## Subdomains (brute-force)', '');
-    if (found.length) { L.push(`${found.length} discovered of ${progress.total} tried:`, ''); found.forEach((f) => L.push(`- ${f.fqdn} → ${f.data}`)); }
-    else L.push(progress.total ? `None of ${progress.total} tried resolved.` : '_Not run._');
-    L.push('');
-    return L.join('\n');
-  };
-
-  const exportMd = () => {
-    const name = info?.name || cleanDomain() || 'dns';
-    const blob = new Blob([buildMarkdown()], { type: 'text/markdown' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-    a.download = `dns-${name}-${new Date().toISOString().slice(0, 10)}.md`; a.click(); URL.revokeObjectURL(a.href);
-    log('Exported DNS report (.md)');
-  };
-
-  const exportJson = () => {
-    const name = info?.name || cleanDomain() || 'dns';
-    const strip = (rs) => (rs || []).map((r) => ({ name: r.name, type: r.typeName, ttl: r.TTL, data: r.data }));
-    const doc = {
-      generatedAt: new Date().toISOString(), tool: "Skon's USB Tool — DNS Toolkit", domain: name,
-      records: info ? {
-        A: strip(info.a), AAAA: strip(info.aaaa), CNAME: strip(info.cname), MX: strip(info.mx), NS: strip(info.ns), SOA: strip(info.soa), CAA: strip(info.caa), TXT: info.txtStrings, errors: info.recErrors,
-      } : null,
-      email: info ? {
-        spf: info.spf ? { raw: info.spf.raw, all: info.spf.all, lookups: info.spf.lookups, voidLookups: info.spf.expansion?.voidLookups ?? null, overLimit: !!info.spf.expansion?.overLimit, errors: info.spf.expansion?.errors || [], warnings: info.spf.expansion?.warnings || [] } : null,
-        dmarc: info.dmarc, dkim: info.dkim, dkimSelectorsTried: info.dkimSelectors,
-        mtaSts: info.mtaSts, tlsRpt: info.tlsRpt, bimi: info.bimi,
-      } : null,
-      dnssec: info?.dnssec || null,
-      resolverAgreement: info?.resolverChecks || null,
-      mailServers: info ? { hosts: info.mxIps, dnsbl: { listed: info.dnsbl, inconclusive: info.dnsblInconclusive, answeredChecks: info.dnsblChecked } } : null,
-      subdomains: { tried: progress.total, found },
-    };
-    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-    a.download = `dns-${name}-${new Date().toISOString().slice(0, 10)}.json`; a.click(); URL.revokeObjectURL(a.href);
-    log('Exported DNS report (.json)');
-  };
-
-  const i = info;
-  const spf = i?.spf; const dmarc = i?.dmarc;
+  const mailRows = info ? mailPosture(info) : [];
+  const zoneRows = info ? zonePosture(info) : [];
   const canExport = !!info || found.length > 0;
+  const reportName = info?.name || brutedName || cleanName(domain) || 'dns';
+  const report = () => ({ name: reportName, found, tried: progress.total, sample });
+  const stamp = () => `${reportName}-${new Date().toISOString().slice(0, 10)}${sample ? '-example' : ''}`;
+  const exportMd = () => { download(buildMarkdown(info, report()), 'text/markdown', `dns-${stamp()}.md`); log('Exported DNS report (.md)'); };
+  const exportJson = () => { download(JSON.stringify(buildJson(info, report()), null, 2), 'application/json', `dns-${stamp()}.json`); log('Exported DNS report (.json)'); };
 
-  return (
-    <div className="w-full min-w-0 max-w-full text-gray-200">
-      <ProxyConfig onLogMessage={log} backend="dns" />
-      <div className="flex flex-wrap gap-2 mb-3 items-center">
-        <input
-          value={domain}
-          onChange={(e) => setDomain(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && !busy && lookup()}
-          placeholder="example.com"
-          className="flex-1 min-w-[12rem] bg-slate-900 border border-slate-800 rounded px-2 py-1.5 text-sm font-mono"
-        />
-        <label className="flex items-center gap-1 text-xs text-slate-500">DKIM selector
-          <input value={dkimSelector} onChange={(e) => setDkimSelector(e.target.value)} className="w-24 bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono ml-1" />
+  const status = sample ? { state: 'idle', label: 'SAMPLE' }
+    : busy || rev.busy ? { state: 'busy', label: 'Resolving' }
+      : subBusy ? { state: 'busy', label: `Brute ${progress.done}/${progress.total}` }
+        : error ? { state: 'error', label: 'Lookup failed' }
+          : info ? { state: 'ready', label: info.nxdomain ? 'NXDOMAIN' : 'Resolved' }
+            : { state: 'idle', label: 'Ready' };
+
+  const toggleType = (t) => setTypes((list) => (list.includes(t) ? list.filter((x) => x !== t) : LOOKUP_TYPES.filter((x) => x === t || list.includes(x))));
+  const nothingSelected = !types.length && !checks.mail;
+  const ghostResolve = tab === 'reverse';
+
+  const openCheck = (key, where) => {
+    setTab(where);
+    if (where === 'mail') setTimeout(() => document.getElementById(`dns-mail-${key}`)?.scrollIntoView?.({ block: 'nearest' }), 0);
+  };
+
+  const queryBar = (
+    <form className="flex min-w-0 flex-col gap-1.5" onSubmit={(e) => { e.preventDefault(); if (!busy) resolve(); }}>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <input aria-label="Domain name or IP address" list="dns-history" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="example.com" spellCheck={false} className={`${FIELD} min-w-0 flex-1 basis-56 text-sm`} />
+        <datalist id="dns-history">{history.map((h) => <option key={h} value={h} />)}</datalist>
+        <label className="flex items-center gap-1 text-xs text-slate-300">Resolver
+          <select value={resolver} onChange={(e) => setResolver(e.target.value)} className={FIELD}>
+            {Object.entries(RESOLVERS).map(([id, r]) => <option key={id} value={id}>{r.label}</option>)}
+          </select>
         </label>
-        <label className="flex items-center gap-1 text-xs text-slate-500"><input type="checkbox" checked={probeDkim} onChange={(e) => setProbeDkim(e.target.checked)} /> also try common selectors</label>
-        <button onClick={lookup} disabled={busy} className="px-3 py-1.5 bg-cyan-900/50 border border-cyan-800 text-cyan-200 rounded text-sm hover:bg-cyan-900/70 disabled:opacity-50 inline-flex items-center gap-1">
-          {busy ? <RefreshCw size={14} className="animate-spin" /> : <Search size={14} />} {busy ? 'Looking up…' : 'Look up'}
-        </button>
-        <button onClick={exportMd} disabled={!canExport} title={canExport ? 'Export everything for this domain to Markdown' : 'Run a lookup first'} className="px-3 py-1.5 bg-slate-800 border border-slate-700 text-gray-200 rounded text-sm hover:bg-slate-700 disabled:opacity-40 inline-flex items-center gap-1">
-          <FileDown size={14} /> Export (.md)
-        </button>
-        <button onClick={exportJson} disabled={!canExport} title={canExport ? 'Export everything for this domain to JSON' : 'Run a lookup first'} className="px-3 py-1.5 bg-slate-800 border border-slate-700 text-gray-200 rounded text-sm hover:bg-slate-700 disabled:opacity-40 inline-flex items-center gap-1">
-          <FileDown size={14} /> Export (.json)
+        <button type="submit" disabled={busy || !domain.trim() || nothingSelected}
+          className={ghostResolve ? GHOST : 'inline-flex min-h-[30px] items-center gap-1.5 rounded-md bg-sky-400 px-4 text-xs font-bold uppercase tracking-wide text-slate-950 hover:bg-sky-300 disabled:opacity-40'}>
+          {busy ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />} {busy ? 'Resolving…' : 'Resolve'}
         </button>
       </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+        <span className="text-xs text-slate-300">Types</span>
+        {LOOKUP_TYPES.map((t) => <button key={t} type="button" aria-pressed={types.includes(t)} onClick={() => toggleType(t)} className={chip(types.includes(t))}>{t}</button>)}
+        <span aria-hidden="true" className="mx-1 h-5 w-px bg-slate-700" />
+        {CHECKS.map(([key, label]) => <button key={key} type="button" aria-pressed={checks[key]} onClick={() => setChecks((c) => ({ ...c, [key]: !c[key] }))} className={chip(checks[key])}>{label}</button>)}
+        {checks.mail && (
+          <>
+            <label className="ml-1 flex items-center gap-1 text-xs text-slate-300">DKIM selector
+              <input value={dkimSelector} onChange={(e) => setDkimSelector(e.target.value)} className={`${FIELD} w-24`} />
+            </label>
+            <label className="flex items-center gap-1 text-xs text-slate-300"><input type="checkbox" checked={probeDkim} onChange={(e) => setProbeDkim(e.target.checked)} /> also try common selectors</label>
+          </>
+        )}
+      </div>
+    </form>
+  );
 
-      {error && <div className="mb-3 p-2 border border-red-900 rounded bg-red-950/30 text-xs text-red-300">{error}</div>}
+  const empty = (
+    <EmptyState icon={Globe} title="No name resolved yet"
+      body="Type a domain, pick record types and a resolver, then press Resolve. You get the records plus SPF, DKIM, DMARC, DNSBL, DNSSEC and CAA verdicts. Or load the example to explore without sending a query. Look up only domains you own or are authorised to assess."
+      action={<button type="button" onClick={() => resolve({ asSample: true })} className={GHOST}><FlaskConical className="h-3.5 w-3.5" /> Load example</button>} />
+  );
+  const skipped = (what) => <p className="p-3 text-xs text-slate-300">{info.nxdomain ? `${info.name} does not exist, so ${what} was not checked.` : `${what} was switched off for this lookup. Turn it on in the query bar and Resolve again.`}</p>;
 
-      {i && (
+  const rail = info && (
+    <div className="min-w-0 border-slate-800 bg-slate-950/60 @md:border-l">
+      <PostureRail title="Mail posture" rows={mailRows} onOpen={(k) => openCheck(k, 'mail')} empty={info.nxdomain ? 'Name does not exist.' : 'Mail checks were off.'} />
+      <PostureRail title="Zone" rows={zoneRows} onOpen={(k) => openCheck(k, 'zone')} empty="Nothing checked." />
+    </div>
+  );
+
+  let view = null;
+  if (tab === 'reverse') view = <ReverseView ip={ip} onIp={setIp} {...rev} onLookup={() => ptr(ip, sample)} onConfirm={confirmPtr} />;
+  else if (tab !== 'brute' && !info) view = busy ? <p className="p-4 text-xs text-slate-200">Querying {RESOLVERS[resolver].label}…</p> : empty;
+  else if (tab === 'records') {
+    view = (
+      <SplitPane initial={0.68} min={220}
+        left={info.nxdomain ? <p className="p-3 text-xs text-amber-300">NXDOMAIN: {info.name} does not exist. Check the spelling.</p> : <RecordsTable info={info} copied={copied} onCopy={copy} onReverse={openReverse} />}
+        right={rail} />
+    );
+  } else if (tab === 'mail') view = info.mail ? <MailView info={info} rows={mailRows} /> : skipped('mail posture');
+  else if (tab === 'zone') view = zoneRows.length ? <ZoneView info={info} rows={zoneRows} /> : skipped('DNSSEC, CAA and NS');
+  else if (tab === 'compare') view = info.resolverChecks ? <CompareView checks={info.resolverChecks} /> : skipped('resolver agreement');
+  else if (tab === 'dig') {
+    const text = digText(info);
+    view = (
+      <div className="p-2">
+        <div className="mb-1 flex items-center gap-2 text-xs text-slate-300">Dig-style rendering of the answers. <CopyIcon id="dig" copied={copied} onCopy={copy} text={text} label="Copy the dig output" /></div>
+        <pre className="overflow-x-auto whitespace-pre rounded bg-slate-950 p-2 text-xs leading-relaxed text-slate-100">{text}</pre>
+      </div>
+    );
+  }
+
+  return (
+    <ProductShell
+      title="DNS Toolkit" subtitle="Lookup console and mail posture checker" icon={Network}
+      accent="sky" surface="grid" brand="DNS-DIG" status={status} toolbar={queryBar}
+      actions={(
         <>
-          {Object.keys(i.recErrors).length > 0 && (
-            <div className="mb-3 flex flex-wrap gap-1.5 items-center text-[11px]">
-              <span className="text-slate-500">Lookup errors:</span>
-              {Object.entries(i.recErrors).map(([t, m]) => <span key={t} className="px-1.5 py-0.5 rounded bg-red-950/40 border border-red-900 text-red-300" title={m}>{t}: {m}</span>)}
-            </div>
-          )}
-          <Section id="dns-email" icon={Mail} title="Email authentication" accent="text-emerald-400">
-            <div className="mb-2">
-              <span className={spf ? 'text-emerald-300' : 'text-red-300'}>SPF: {spf ? 'present' : (i.txtError ? 'unknown (TXT lookup failed)' : 'MISSING')}</span>
-              {spf && (
-                <div className="pl-3 text-slate-400">
-                  <div>all: <span className="text-gray-200">{spf.all ? `${spf.all.qualifier}all → ${spf.all.meaning}` : 'none'}</span>{spf.all?.qualifier === '+' && <span className="text-amber-400"> ⚠ +all permits any sender</span>}</div>
-                  <div>DNS lookups (includes expanded): <span className={spf.lookups > 10 ? 'text-red-400' : 'text-gray-200'}>{spf.lookups}/10</span>{spf.expansion?.voidLookups > 0 && <span className="text-amber-400"> · {spf.expansion.voidLookups} void</span>}</div>
-                  {(spf.expansion?.errors || []).map((e, idx) => <div key={`se${idx}`} className="text-red-400 break-all">✗ {e}</div>)}
-                  {(spf.expansion?.warnings || []).map((e, idx) => <div key={`sw${idx}`} className="text-amber-400 break-all">⚠ {e}</div>)}
-                  <div className="break-all text-slate-500">{spf.raw}</div>
-                </div>
-              )}
-            </div>
-            <div className="mb-2">
-              <span className={dmarc ? (dmarc.strength === 'weak' ? 'text-amber-300' : 'text-emerald-300') : 'text-red-300'}>DMARC: {dmarc ? `p=${dmarc.policy} (${dmarc.strength})` : (i.dmarcError ? `unknown (${i.dmarcError})` : 'MISSING')}</span>
-              {dmarc && (
-                <div className="pl-3 text-slate-400">
-                  <div>sp: <span className="text-gray-200">{dmarc.sp || '(inherits p)'}</span> · adkim: <span className="text-gray-200">{dmarc.adkim}</span> · aspf: <span className="text-gray-200">{dmarc.aspf}</span></div>
-                  {dmarc.pct !== 100 && <div>pct: {dmarc.pct}%</div>}
-                  {dmarc.rua && <div>aggregate reports (rua) → <span className="text-gray-200 break-all">{dmarc.rua}</span></div>}
-                  {dmarc.ruf && <div>forensic reports (ruf) → <span className="text-gray-200 break-all">{dmarc.ruf}</span></div>}
-                  <div className="break-all text-slate-500">{dmarc.raw}</div>
-                </div>
-              )}
-            </div>
-            <div className="mb-2">
-              <span className={i.dkim.length ? 'text-emerald-300' : 'text-slate-400'}>DKIM ({i.dkimSelectors.join(', ') || '—'}): {i.dkim.length ? `found for ${i.dkim.map((d) => d.selector).join(', ')}` : 'not found for the selector(s) tried'}</span>
-              {i.dkim.map((d) => <div key={d.selector} className="pl-3 break-all text-slate-500">{d.selector}: {d.raw}</div>)}
-            </div>
-            <div className="mb-2">
-              <span className={i.mtaSts ? 'text-emerald-300' : 'text-slate-400'}>MTA-STS: {i.mtaSts ? `published (id ${i.mtaSts.id || '?'})` : (i.mtaStsError ? `unknown (${i.mtaStsError})` : 'not published')}</span>
-              {i.mtaSts?.policy && <div className="pl-3 text-slate-400">mode <span className={i.mtaSts.policy.mode === 'enforce' ? 'text-emerald-300' : 'text-amber-300'}>{i.mtaSts.policy.mode}</span> · max_age {i.mtaSts.policy.maxAge} · mx {i.mtaSts.policy.mx.join(', ')}</div>}
-              {i.mtaSts && !i.mtaSts.policy && <div className="pl-3 text-slate-500">{i.mtaSts.policyNote}</div>}
-            </div>
-            <div className="mb-2">
-              <span className={i.tlsRpt ? 'text-emerald-300' : 'text-slate-400'}>TLS-RPT: {i.tlsRpt ? 'published' : 'not published'}</span>
-              {i.tlsRpt?.rua && <div className="pl-3 text-slate-400 break-all">reports → {i.tlsRpt.rua}</div>}
-            </div>
-            <div>
-              <span className={i.bimi ? 'text-emerald-300' : 'text-slate-400'}>BIMI: {i.bimi ? 'published' : 'not published'}</span>
-              {i.bimi && <div className="pl-3 text-slate-400 break-all">logo {i.bimi.logo || 'none'}{i.bimi.authority ? ` · VMC ${i.bimi.authority}` : ''}</div>}
-            </div>
-          </Section>
-
-          <Section icon={ShieldCheck} title="DNSSEC and resolver agreement" accent="text-sky-400">
-            <div className="mb-1">
-              <span className={{ validated: 'text-emerald-300', unverified: 'text-amber-300', incomplete: 'text-amber-300', unsigned: 'text-slate-400', error: 'text-red-300' }[i.dnssec.state]}>DNSSEC: {i.dnssec.state}</span>
-              <span className="text-slate-500"> — {i.dnssec.text}</span>
-            </div>
-            {Object.entries(i.resolverChecks).map(([t, c]) => (
-              <div key={t} className="mb-1">
-                <span className={!c.comparable ? 'text-slate-400' : c.agree ? 'text-emerald-300' : 'text-amber-300'}>{t} across resolvers: {!c.comparable ? 'not enough answers to compare' : c.agree ? 'all agree' : 'differ (geo-DNS or load balancing is common; tampering is possible)'}</span>
-                {c.groups.map((g, idx) => <div key={idx} className="pl-3 text-slate-400 break-all">{g.resolvers.join(', ')}: {g.values.join(', ') || '(empty)'}</div>)}
-                {c.failed.map((f) => <div key={f.resolver} className="pl-3 text-red-400">{f.resolver}: {f.error}</div>)}
-              </div>
-            ))}
-          </Section>
-
-          <Section icon={ShieldCheck} title={`DNSBL reputation (${i.mxIps.length} mail IP${i.mxIps.length === 1 ? '' : 's'})`} accent={i.dnsbl.length ? 'text-red-400' : 'text-emerald-400'}>
-            {i.mxIps.length === 0 && <div className="text-slate-500">No mail-server IPs resolved.</div>}
-            {i.mxIps.length > 0 && i.dnsbl.length === 0 && i.dnsblChecked > 0 && <div className="text-emerald-300 flex items-center gap-1"><ShieldCheck size={13} /> No listings among {i.dnsblChecked} answered check(s) ({DNSBL_ZONES.join(', ')}).</div>}
-            {i.dnsbl.map((d, idx) => (<div key={idx} className="text-red-300 flex items-center gap-1"><ShieldAlert size={13} /> {d.ip} ({d.host}) listed on {d.zone} → {d.code}</div>))}
-            {i.dnsblInconclusive.map((d, idx) => (<div key={`inc${idx}`} className="text-amber-300 flex items-center gap-1"><ShieldAlert size={13} /> inconclusive ({d.reason}): {d.ip} ({d.host}) on {d.zone}{d.code ? ` → ${d.code}` : ''}</div>))}
-          </Section>
-
-          <div id="dns-records" className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(16rem,1fr))]">
-            <Section icon={Server} title="Mail servers (MX)">
-              {i.mx.length === 0 && <div className="text-slate-500">none</div>}
-              {[...i.mx].sort((a, b) => Number(a.data.split(/\s+/)[0]) - Number(b.data.split(/\s+/)[0])).map((r, idx) => (<div key={idx} className="text-gray-300">{r.data}</div>))}
-              {i.mxIps.map((m, idx) => <div key={`ip${idx}`} className="text-slate-500 pl-3">{m.host} → {m.ip}</div>)}
-            </Section>
-            <Section icon={Globe} title="Addresses & zone">
-              {i.a.map((r, idx) => <div key={`a${idx}`} className="text-gray-300">A {r.data} <span className="text-slate-600">ttl {r.TTL}</span></div>)}
-              {i.aaaa.map((r, idx) => <div key={`aa${idx}`} className="text-gray-300">AAAA {r.data}</div>)}
-              {i.cname.map((r, idx) => <div key={`c${idx}`} className="text-slate-400">CNAME {r.data}</div>)}
-              {i.ns.map((r, idx) => <div key={`ns${idx}`} className="text-slate-400">NS {r.data}</div>)}
-              {i.caa.map((r, idx) => <div key={`caa${idx}`} className="text-slate-400">CAA {r.data}</div>)}
-              {i.soa.map((r, idx) => <div key={`soa${idx}`} className="text-slate-500 break-all">SOA {r.data}</div>)}
-            </Section>
-          </div>
-
-          <Section icon={Search} title={`TXT records (${i.txtStrings.length})`}>
-            {i.txtStrings.length === 0 && <div className="text-slate-500">none</div>}
-            {i.txtStrings.map((t, idx) => (<div key={idx} className="break-all mb-0.5"><span className="text-cyan-500 mr-1">[{classifyTxt(t)}]</span><span className="text-slate-400">{t}</span></div>))}
-          </Section>
+          {sample
+            ? <ToolbarButton icon={FlaskConical} label="Exit example" onClick={exitSample} />
+            : <ToolbarButton icon={FlaskConical} label="Load example" onClick={() => resolve({ asSample: true })} disabled={busy || subBusy} />}
+          <ToolbarSeparator />
+          <ToolbarButton icon={copied === 'all' ? Check : Copy} label="Copy dig" disabled={!info?.records.length} title={info ? 'Copy every record as dig output' : 'Resolve a name first'} onClick={() => copy('all', digLines(info.records))} />
+          <ToolbarButton icon={FileDown} label="Export .md" disabled={!canExport} title={canExport ? 'Export everything for this domain to Markdown' : 'Run a lookup first'} onClick={exportMd} />
+          <ToolbarButton icon={FileDown} label="Export .json" disabled={!canExport} title={canExport ? 'Export everything for this domain to JSON' : 'Run a lookup first'} onClick={exportJson} />
+          <ToolbarButton icon={Plug} label="Proxy" active={showProxy} onClick={() => setShowProxy((v) => !v)} />
         </>
       )}
-
-      {/* Subdomain brute-force */}
-      <div id="dns-brute" className="mt-4 pt-3 border-t border-slate-800">
-        <h3 className="text-xs font-semibold uppercase tracking-wide mb-2 text-indigo-300 flex items-center gap-1.5"><Search size={13} /> Subdomain brute-force</h3>
-        <div className="text-[11px] text-slate-500 mb-1">Resolves <span className="font-mono">{'{word}'}.{cleanDomain() || 'domain'}</span> via DoH</div>
-        <WordlistPicker category="subdomains" max={20000} label="Subdomain list" onLoad={(lines, meta) => { setSubList(lines); log(`Subdomain list: ${lines.length} (${meta.name})`); }} />
-        <div className="flex gap-2 items-center flex-wrap mb-2">
-          {!subBusy
-            ? <button onClick={brute} disabled={!subList || !cleanDomain()} className="px-3 py-1 bg-indigo-900/50 border border-indigo-800 text-indigo-200 rounded text-xs hover:bg-indigo-900/70 disabled:opacity-40 inline-flex items-center gap-1"><Play size={12} /> Brute subdomains</button>
-            : <button onClick={() => { cancelRef.current = true; }} className="px-3 py-1 bg-slate-700 text-gray-200 rounded text-xs hover:bg-slate-600 inline-flex items-center gap-1"><Square size={12} /> Stop ({progress.done}/{progress.total})</button>}
-          <label className="flex items-center gap-1 text-xs text-slate-300"><input type="checkbox" checked={verbose} onChange={(e) => setVerbose(e.target.checked)} /> verbose</label>
-          {!subList && <span className="text-xs text-gray-500">load a subdomain list first</span>}
-          {progress.total > 0 && <span className="text-xs text-slate-500 ml-auto">{progress.done}/{progress.total} tried · {found.length} found</span>}
+      footer={(
+        <>
+          <span>Resolver: {RESOLVERS[info?.resolver || resolver].label}</span>
+          <span>Transport: DNS-over-HTTPS{isProxyEnabled() ? ' via proxy' : ''}</span>
+          {info && <span>{info.records.length} records · {info.queries.length} queries · {info.ms} ms{sample ? ' · example' : ''}</span>}
+          {history.length > 0 && (
+            <span className="flex flex-wrap items-center gap-1">Recent:
+              {history.map((h) => <button key={h} type="button" disabled={busy} onClick={() => { setDomain(h); resolve({ nameInput: h }); }} className="rounded border border-slate-700 px-1.5 text-xs text-slate-200 hover:bg-slate-800">{h}</button>)}
+            </span>
+          )}
+        </>
+      )}
+    >
+      {showProxy && <ProxyConfig onLogMessage={log} />}
+      {sample && <DemoBanner className="shrink-0">Made-up records for example.com with documentation IP addresses. No query was sent.</DemoBanner>}
+      {error && <div role="alert" className="shrink-0 rounded border border-rose-500/50 bg-rose-500/10 px-2 py-1.5 text-xs text-rose-300">{error}</div>}
+      {info && Object.keys(info.recErrors).length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-slate-300">Lookup errors:</span>
+          {Object.entries(info.recErrors).map(([t, m]) => <span key={t} className="rounded border border-rose-500/50 bg-rose-500/10 px-1.5 py-0.5 text-rose-300">{t}: {m}</span>)}
         </div>
+      )}
 
-        {vlog.length > 0 && (
-          <div className="mb-2 bg-slate-950 border border-slate-800 rounded p-2 font-mono text-[11px] max-h-48 overflow-auto">
-            {vlog.map((line, idx) => (
-              <div key={idx} className={line.startsWith('[+]') ? 'text-green-400' : line.startsWith('[!]') ? 'text-red-400' : 'text-slate-600'}>{line}</div>
-            ))}
-            {subBusy && <div className="text-slate-500 animate-pulse">…</div>}
-          </div>
-        )}
+      <div role="tablist" aria-label="Views" className="flex shrink-0 flex-wrap gap-x-1 border-b border-slate-700">
+        {TABS.map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+            className={`-mb-px border-b-2 px-2.5 py-1 text-xs font-bold uppercase tracking-wide ${tab === id ? 'border-sky-400 text-sky-300' : 'border-transparent text-slate-300 hover:text-slate-50'}`}>{label}</button>
+        ))}
+      </div>
 
+      <div role="tabpanel" className={tab === 'brute' ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-auto'}>{view}</div>
+
+      {/* Kept mounted so the loaded list survives a tab switch. */}
+      <div role="tabpanel" className={tab === 'brute' ? 'min-h-0 flex-1 overflow-auto' : 'hidden'}>
+        <p className="mb-1 text-xs text-slate-300">Subdomain brute-force: resolves <span className="text-slate-100">{'{word}'}.{cleanName(domain) || 'domain'}</span> via DoH. Only for domains you own or are authorised to test.</p>
+        {sample && <p className="mb-1 text-xs text-amber-300">Disabled while the example is loaded, because it would send real queries. Press Exit example first.</p>}
+        <WordlistPicker category="subdomains" max={20000} label="Subdomain list" onLoad={(lines, meta) => { setSubList(lines); log(`Subdomain list: ${lines.length} (${meta.name})`); }} />
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          {!subBusy
+            ? <button type="button" onClick={brute} disabled={sample || !subList || !cleanName(domain)} className={GHOST}><Play className="h-3.5 w-3.5" /> Brute subdomains</button>
+            : <button type="button" onClick={() => { cancelRef.current = true; }} className={GHOST}><Square className="h-3.5 w-3.5" /> Stop ({progress.done}/{progress.total})</button>}
+          <label className="flex items-center gap-1 text-xs text-slate-300"><input type="checkbox" checked={verbose} onChange={(e) => setVerbose(e.target.checked)} /> verbose</label>
+          {!subList && <span className="text-xs text-slate-300">load a subdomain list first</span>}
+          {progress.total > 0 && <span className="ml-auto text-xs text-slate-300">{progress.done}/{progress.total} tried · {found.length} found</span>}
+        </div>
         {found.length > 0 && (
-          <div className="border border-slate-800 rounded bg-slate-950 overflow-auto max-h-[40vh]">
-            <table className="w-full text-xs text-gray-200 border-collapse font-mono">
-              <thead className="sticky top-0 bg-slate-900"><tr className="text-left"><th className="px-2 py-1">Subdomain</th><th className="px-2 py-1">A records</th></tr></thead>
+          <div className="mb-2 max-h-[40vh] overflow-auto">
+            <table className="w-full border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-900"><tr className="text-left text-slate-300"><th className="px-2 py-1">Subdomain</th><th className="px-2 py-1">A records</th></tr></thead>
               <tbody>
-                {found.map((r, idx) => (<tr key={idx} className="border-b border-slate-900 last:border-0"><td className="px-2 py-1 break-all text-green-400">{r.fqdn}</td><td className="px-2 py-1 text-gray-300">{r.data}</td></tr>))}
+                {found.map((r) => (<tr key={r.fqdn} className="border-b border-slate-800"><td className="break-all px-2 py-0.5 text-emerald-300">{r.fqdn}</td><td className="px-2 py-0.5 text-slate-100">{r.data}</td></tr>))}
               </tbody>
             </table>
           </div>
         )}
+        {vlog.length > 0 && (
+          <div className="max-h-48 overflow-auto rounded bg-slate-950 p-2 text-xs">
+            {vlog.map((line, i) => <div key={i} className={line.startsWith('[+]') ? 'text-emerald-300' : line.startsWith('[!]') ? 'text-rose-300' : 'text-slate-400'}>{line}</div>)}
+            {subBusy && <div className="animate-pulse text-slate-300">…</div>}
+          </div>
+        )}
       </div>
-
-      {!i && !error && <p className="text-[10px] text-slate-500 mt-3">One lookup resolves A/AAAA/CNAME/MX/NS/SOA/CAA/TXT and the email-auth posture (SPF/DMARC/DKIM/DNSBL) together. All over DNS-over-HTTPS; browsers can't do TCP AXFR zone transfers. Assess only domains you own or are authorized to test.</p>}
-    </div>
+    </ProductShell>
   );
 }

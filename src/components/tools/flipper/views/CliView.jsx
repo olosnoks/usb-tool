@@ -1,72 +1,59 @@
-// "cli" view of the Flipper Zero workbench (FlipperWorkbench.jsx).
-// Extracted as-is; all state and handlers come in as props.
-import { Terminal as TerminalIcon } from 'lucide-react';
+// Serial CLI console.
+import React, { useEffect, useRef, useState } from 'react';
+import { Eraser, Save, Send } from 'lucide-react';
+import { ToolbarButton } from '../../../common/product';
 
-export default function CliView({
-  cliInput,
-  driver,
-  handleSendCli,
-  logContainerRef,
-  logs,
-  setCliInput
-}) {
+const QUICK = ['device_info', 'power info', 'storage info /ext', 'vibro 1', 'vibro 0', 'led r 255', 'led off', 'uptime', 'date'];
+const TONE = { error: 'text-rose-300', success: 'text-emerald-300', warning: 'text-amber-300', tx: 'font-bold text-orange-300', rx: 'text-slate-100' };
+
+export default function CliView({ logs, onSend, onClear, onSave, reason }) {
+  const [input, setInput] = useState('');
+  const box = useRef(null);
+  const off = Boolean(reason);
+
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [logs]);
+
+  const submit = (e) => {
+    e.preventDefault();
+    if (off || !input.trim()) return;
+    onSend(input.trim());
+    setInput('');
+  };
+
   return (
-    <div className="bg-[#171920] border border-[#2b303c] rounded-3xl p-6 shadow-2xl flex flex-col space-y-4">
-      <div className="flex items-center justify-between pb-3 border-b border-[#232733]">
-        <div className="flex items-center gap-2 font-sans">
-          <TerminalIcon className="w-4 h-4 text-[#fe8a2c]" />
-          <span className="font-bold text-white text-sm">FLIPPER SERIAL CLI SHELL</span>
-        </div>
-
-        {/* Quick CLI actions */}
-        <div className="flex flex-wrap gap-1.5">
-          {['device_info', 'power info', 'storage info /ext', 'vibro 1', 'vibro 0', 'led r 255', 'led off', 'uptime', 'date'].map(cmd => (
-            <button
-              key={cmd}
-              onClick={() => driver.executeCommand(cmd)}
-              className="px-2 py-1 bg-[#1e212b] hover:bg-[#282d3b] text-slate-300 border border-[#2e3444] rounded text-[10px] font-mono transition"
-            >
-              {cmd}
-            </button>
-          ))}
-        </div>
+    <div className="flex min-h-[22rem] min-w-0 flex-1 flex-col rounded-lg border border-slate-800 bg-slate-950">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 px-2 py-1.5">
+        {QUICK.map((cmd) => (
+          <button key={cmd} type="button" disabled={off} title={reason || `Run "${cmd}"`} onClick={() => onSend(cmd)} className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-xs text-slate-100 hover:border-orange-400 disabled:cursor-not-allowed disabled:opacity-50">
+            {cmd}
+          </button>
+        ))}
+        <span className="ml-auto flex gap-1.5">
+          <ToolbarButton icon={Save} label="Save log" onClick={onSave} disabled={!logs.length} />
+          <ToolbarButton icon={Eraser} label="Clear" onClick={onClear} disabled={!onClear || !logs.length} />
+        </span>
       </div>
-
-      {/* Log Output Box */}
-      <div 
-        ref={logContainerRef}
-        className="bg-[#0e1015] border border-[#232733] rounded-2xl p-4 h-96 overflow-y-auto font-mono text-[11px] space-y-1 select-text"
-      >
-        {logs.map((log, idx) => (
-          <div key={idx} className="flex gap-2">
-            <span className="text-slate-600 select-none">[{log.timestamp}]</span>
-            <span className={
-              log.type === 'error' ? 'text-rose-400' :
-              log.type === 'success' ? 'text-emerald-400' :
-              log.type === 'warning' ? 'text-amber-400' :
-              log.type === 'tx' ? 'text-cyan-300' :
-              'text-slate-300'
-            }>
-              {log.msg}
-            </span>
+      <div ref={box} role="log" aria-label="Console output" className="min-h-0 flex-1 select-text overflow-auto px-3 py-2 text-xs leading-5">
+        {logs.length === 0 && <p className="text-slate-400">No output yet. Type a command below, or "help" for the list your firmware has.</p>}
+        {logs.map((log, i) => (
+          <div key={i} className="flex gap-2">
+            <span className="select-none tabular-nums text-slate-400">{log.timestamp}</span>
+            <span className={`min-w-0 whitespace-pre-wrap break-all ${TONE[log.type] || 'text-slate-300'}`}>{log.msg}</span>
           </div>
         ))}
       </div>
-
-      {/* Command Input Bar */}
-      <form onSubmit={handleSendCli} className="flex gap-2">
+      <form onSubmit={submit} className="flex items-center gap-2 border-t border-slate-800 px-2 py-2">
+        <span aria-hidden="true" className="font-bold text-orange-300">&gt;:</span>
         <input
-          type="text"
-          value={cliInput}
-          onChange={(e) => setCliInput(e.target.value)}
-          placeholder="e.g. device_info, power info, storage list /ext, subghz rx, reboot"
-          className="flex-1 bg-[#1e212b] border border-[#2b303c] text-slate-100 font-mono px-3.5 py-2 rounded-xl text-xs focus:outline-none focus:border-[#fe8a2c]"
+          aria-label="CLI command"
+          value={input}
+          disabled={off}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder={reason || 'help'}
+          className="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-100 placeholder:text-slate-400 focus:border-orange-400 focus:outline-none disabled:cursor-not-allowed"
         />
-        <button
-          type="submit"
-          className="px-5 py-2 bg-[#fe8a2c] hover:bg-[#ff9722] text-slate-950 font-mono text-xs font-bold rounded-xl transition shadow-md shadow-[#fe8a2c]/25"
-        >
-          SEND
+        <button type="submit" disabled={off || !input.trim()} title={reason} className="inline-flex items-center gap-1.5 rounded-md bg-orange-400 px-3 py-1.5 text-xs font-bold uppercase text-slate-950 hover:bg-orange-300 disabled:cursor-not-allowed disabled:opacity-40">
+          <Send className="h-3.5 w-3.5" /> Send
         </button>
       </form>
     </div>
