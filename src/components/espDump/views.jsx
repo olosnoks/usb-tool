@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, Eye, EyeOff, Lock, LockOpen, HelpCircle } from 'lucide-react';
 import { formatBytes } from '../../utils/espFlashDump';
 import { parseEspImage } from '../../utils/espImage';
-import { parseNvs } from '../../utils/espNvs';
+import { parseNvs } from '../../utils/espDumpNvs';
 import { parsePartitionTable } from '../../utils/espPartitions';
 
 export const BUTTON = 'inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-600 px-2.5 py-1 text-xs font-bold text-slate-100 hover:border-rose-400 hover:text-rose-200 disabled:opacity-40 disabled:hover:border-slate-600 disabled:hover:text-slate-100';

@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { Decoded, decodeContents } from '../src/components/espDump/views';
 import { decodeEfuses, efuseRegisters, readEfuseWords, securityState } from '../src/utils/espEfuse';
-import { parseNvs, buildNvsPage } from '../src/utils/espNvs';
+import { parseNvs, buildNvsPage } from '../src/utils/espDumpNvs';
 import { parseEspImage } from '../src/utils/espImage';
 import { SAMPLE_CHIP, SAMPLE_TABLE, sampleFlash, SAMPLE_VIEW_LIMIT } from '../src/data/samples/esp-dumpSample';
 

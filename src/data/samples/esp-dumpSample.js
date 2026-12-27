@@ -2,7 +2,7 @@
 // is a locally administered placeholder and the flash contents are generated
 // here. Nothing in this file was read from hardware.
 import { buildPartitionTable, parsePartitionTable } from '../../utils/espPartitions';
-import { buildNvsPage } from '../../utils/espNvs';
+import { buildNvsPage } from '../../utils/espDumpNvs';
 
 export const SAMPLE_VIEW_LIMIT = 64 * 1024;
 
