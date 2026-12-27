@@ -3,7 +3,7 @@
  * Covers every element type in the BSON 1.1 spec, including the deprecated ones
  * (undefined, DBPointer, symbol, code with scope, old binary subtype 2).
  */
-import { DecodeError, toHex, utf8Strict, makeNode, normInt, readBigUint } from './bytes.js';
+import { DecodeError, toHex, utf8Strict, makeNode, normInt, setKey } from './bytes.js';
 
 const MAX_DEPTH = 100;
 
@@ -56,6 +56,11 @@ function bytesOf(ctx, n, at) {
   return d;
 }
 
+/** The 8 bytes at ctx.pos as an unsigned little-endian integer (BSON is little-endian throughout). */
+function readUint64LE(ctx) {
+  return new DataView(ctx.b.buffer, ctx.b.byteOffset + ctx.pos, 8).getBigUint64(0, true);
+}
+
 /** Read a document or array starting at ctx.pos. */
 function readDocument(ctx, depth, asArray) {
   if (depth > MAX_DEPTH) throw new DecodeError('nesting too deep', ctx.pos);
@@ -73,7 +78,7 @@ function readDocument(ctx, depth, asArray) {
     const el = readElement(ctx, depth);
     children.push(el.node);
     if (asArray) obj.push(el.js);
-    else obj[el.node.label] = el.js;
+    else setKey(obj, el.node.label, el.js);
   }
   ctx.end = saveEnd;
   ctx.pos = docEnd;
@@ -146,7 +151,7 @@ function readElement(ctx, depth) {
     }
     case 0x09: {
       need(ctx, 8, ctx.pos);
-      const ms = BigInt.asIntN(64, readBigUint(ctx.b, ctx.pos, 8));
+      const ms = BigInt.asIntN(64, readUint64LE(ctx));
       ctx.pos += 8;
       const n = Number(ms);
       const iso = Math.abs(n) <= 8.64e15 ? new Date(n).toISOString() : `${ms} ms`;
@@ -187,7 +192,7 @@ function readElement(ctx, depth) {
     }
     case 0x11: {
       need(ctx, 8, ctx.pos);
-      const u = readBigUint(ctx.b, ctx.pos, 8);
+      const u = readUint64LE(ctx);
       ctx.pos += 8;
       const secs = u >> 32n;
       const inc = u & 0xffffffffn;
@@ -195,7 +200,7 @@ function readElement(ctx, depth) {
     }
     case 0x12: {
       need(ctx, 8, ctx.pos);
-      const v = BigInt.asIntN(64, readBigUint(ctx.b, ctx.pos, 8));
+      const v = BigInt.asIntN(64, readUint64LE(ctx));
       ctx.pos += 8;
       return leaf('int64', v.toString(), normInt(v));
     }

@@ -50,7 +50,10 @@ export function bytesToHex(bytes) {
 /** Accepts spaces, colons, dashes, commas and 0x prefixes. Throws on anything else. */
 export function hexToBytes(text) {
   const s = String(text ?? '').replace(/0x/gi, '').replace(/[\s:,-]/g, '');
-  if (!/^[0-9a-fA-F]*$/.test(s)) throw new Error('Not a hex string (use 0-9 a-f; spaces, colons and dashes are ignored)');
+  if (!/^[0-9a-fA-F]*$/.test(s)) {
+    const at = String(text).search(/(?!0x)[^0-9a-fA-F\s:,-]/i);
+    throw new Error(`Not a hex string: unexpected character at position ${at + 1} (use 0-9 a-f; spaces, colons and dashes are ignored)`);
+  }
   if (s.length % 2) throw new Error('Hex string has an odd number of digits');
   const out = new Uint8Array(s.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
@@ -172,6 +175,7 @@ function normalizeRawRecord({ tnf, type, id, payload }, depth) {
     encoding: '',
     lang: '',
     payload,
+    raw: payload, // the payload as stored on the tag, before URI / text decoding
   };
   if (tnf === TNF.WELL_KNOWN) {
     if (typeStr === 'T') {
@@ -238,10 +242,15 @@ export function decodeNdefRecords(bytes, depth = 0) {
     } else if (cf) {
       chunk = { tnf, type, id, parts: [payload] };
     } else {
+      if (tnf === TNF.UNCHANGED) warnings.push(`record at byte ${recStart} is marked "unchanged" but no chunked record is open`);
       done = { tnf, type, id, payload };
     }
     if (done) {
-      out.push(normalizeRawRecord(done, depth));
+      try {
+        out.push(normalizeRawRecord(done, depth));
+      } catch (e) {
+        throw new Error(`Record at byte ${recStart}: ${e.message}`);
+      }
       if (me) { sawEnd = true; break; }
     }
   }
@@ -285,14 +294,60 @@ export function wrapType2Tlv(ndef) {
 }
 
 /**
- * Accepts pasted hex that is either a raw NDEF message (first byte has MB set) or a
- * Type 2 TLV stream. Returns `{ source, ndef }`.
+ * Accepts hex that is a raw NDEF message (first byte has MB set), a Type 2 TLV
+ * stream, or a full Type 2 memory dump starting at page 0 (capability container
+ * magic 0xE1 at byte 12; only the user memory from page 4 on is read).
+ * Returns `{ source, ndef }`, plus `dataArea` (bytes) for a full dump.
  */
 export function readNdefInput(text) {
   const bytes = hexToBytes(text);
   if (!bytes.length) throw new Error('Paste some hex first');
   if (bytes[0] & 0x80) return { source: 'raw', ndef: bytes };
+  // A TLV stream starts with 0x00-0x03; page 0 of a tag starts with a maker code above that.
+  if (bytes.length > 16 && bytes[0] > 0x03 && bytes[12] === 0xe1) {
+    return { source: 'type2-dump', ndef: unwrapType2Tlv(bytes.slice(16)), dataArea: bytes[14] * 8 };
+  }
   return { source: 'type2-tlv', ndef: unwrapType2Tlv(bytes) };
+}
+
+/**
+ * Turns the bytes of an opened file into hex for the decoder. Understands a
+ * Flipper Zero `.nfc` dump ("Page N: aa bb cc dd" lines), a text file of hex,
+ * and a binary file (NDEF message or tag image).
+ */
+export function dumpFileToHex(bytes) {
+  const text = dec.decode(bytes);
+  const pages = [...text.matchAll(/^Page (\d+):((?: +[0-9A-Fa-f]{2}){4})\s*$/gm)];
+  if (pages.length) {
+    pages.sort((a, b) => Number(a[1]) - Number(b[1]));
+    return pages.map((m) => m[2].replace(/\s+/g, '')).join('').toLowerCase();
+  }
+  if (/^(?:0x|[0-9A-Fa-f]|[\s:,-])+$/i.test(text) && /[0-9A-Fa-f]/.test(text)) return text.trim();
+  return bytesToHex(bytes);
+}
+
+// ---------- tag capacity ----------
+
+/** Largest NDEF message each common Type 2 tag holds (data area minus the TLV header bytes). */
+export const TAG_TYPES = [
+  { id: 'ultralight', label: 'MIFARE Ultralight', max: 46 },
+  { id: 'ntag213', label: 'NTAG213', max: 137 },
+  { id: 'ntag215', label: 'NTAG215', max: 492 },
+  { id: 'ntag216', label: 'NTAG216', max: 868 },
+];
+
+/** `{ tag, max, size, free, fits, percent, smallest }` for a message of `size` bytes. */
+export function capacityOf(size, tagId = 'ntag213') {
+  const tag = TAG_TYPES.find((t) => t.id === tagId) || TAG_TYPES[1];
+  return {
+    tag,
+    max: tag.max,
+    size,
+    free: tag.max - size,
+    fits: size <= tag.max,
+    percent: Math.min(100, Math.round((size / tag.max) * 100)),
+    smallest: TAG_TYPES.find((t) => size <= t.max) || null,
+  };
 }
 
 // ---------- WSC (Wi-Fi Simple Configuration) ----------
@@ -402,6 +457,10 @@ export const COMPOSER_KINDS = [
   { id: 'url', label: 'URL' },
   { id: 'wifi', label: 'Wi-Fi (WSC)' },
   { id: 'vcard', label: 'vCard' },
+  { id: 'phone', label: 'Phone number' },
+  { id: 'email', label: 'Email' },
+  { id: 'sms', label: 'SMS' },
+  { id: 'geo', label: 'Location' },
   { id: 'json', label: 'MIME JSON' },
   { id: 'android', label: 'Android app record' },
   { id: 'raw-mime', label: 'Raw MIME (hex)' },
@@ -415,6 +474,40 @@ function checkAbsoluteUrl(uri) {
   return s;
 }
 
+const URI_KINDS = new Set(['url', 'phone', 'email', 'sms', 'geo']);
+
+function checkPhone(value) {
+  const n = String(value ?? '').replace(/[\s().-]/g, '');
+  if (!/^\+?[0-9*#]{2,20}$/.test(n)) throw new Error('Phone number must be digits, with an optional leading +');
+  return n;
+}
+
+/** The URI a URL-type composer entry writes (URL, phone, email, SMS or location). */
+export function uriForSpec(spec) {
+  const query = (pairs) => {
+    const q = pairs.filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    return q ? `?${q}` : '';
+  };
+  switch (spec.kind) {
+    case 'phone': return `tel:${checkPhone(spec.number)}`;
+    case 'sms': return `sms:${checkPhone(spec.number)}${query([['body', spec.body]])}`;
+    case 'email': {
+      const to = String(spec.to ?? '').trim();
+      if (!/^[^\s@?&#]+@[^\s@?&#]+$/.test(to)) throw new Error('Email address must look like name@example.com');
+      return `mailto:${to}${query([['subject', spec.subject], ['body', spec.body]])}`;
+    }
+    case 'geo': {
+      const read = (v, limit, name) => {
+        const s = String(v ?? '').trim();
+        if (!/^-?\d+(\.\d+)?$/.test(s) || Math.abs(Number(s)) > limit) throw new Error(`${name} must be a number from -${limit} to ${limit}`);
+        return s;
+      };
+      return `geo:${read(spec.lat, 90, 'Latitude')},${read(spec.lon, 180, 'Longitude')}`;
+    }
+    default: return checkAbsoluteUrl(spec.uri);
+  }
+}
+
 const mimeRecord = (mediaType, payload) => {
   if (!/^[\w.+-]+\/[\w.+-]+$/.test(mediaType)) throw new Error(`Invalid MIME type "${mediaType}"`);
   return { tnf: TNF.MIME, type: asciiBytes(mediaType), payload };
@@ -426,12 +519,11 @@ const externalRecord = (type, payload) => {
 
 /** Turns one composer entry into an NDEF record `{ tnf, type, payload }` (Uint8Arrays). */
 export function specToNdefRecord(spec) {
+  if (URI_KINDS.has(spec.kind)) return { tnf: TNF.WELL_KNOWN, type: Uint8Array.from([0x55]), payload: compressUri(uriForSpec(spec)) };
   switch (spec.kind) {
     case 'text':
       if (!String(spec.text ?? '').length) throw new Error('Text record is empty');
       return { tnf: TNF.WELL_KNOWN, type: Uint8Array.from([0x54]), payload: encodeTextPayload(spec.text, spec.lang || 'en') };
-    case 'url':
-      return { tnf: TNF.WELL_KNOWN, type: Uint8Array.from([0x55]), payload: compressUri(checkAbsoluteUrl(spec.uri)) };
     case 'wifi':
       return mimeRecord(WSC_MIME, buildWscCredential(spec));
     case 'vcard':
@@ -460,9 +552,9 @@ export function buildNdefFromSpecs(specs) {
 
 /** Maps a composer entry to a Web NFC `NDEFMessage` record for `NDEFReader.write()`. */
 export function specToWebNfcRecord(spec) {
+  if (URI_KINDS.has(spec.kind)) return { recordType: 'url', data: uriForSpec(spec) };
   switch (spec.kind) {
     case 'text': return { recordType: 'text', lang: spec.lang || 'en', encoding: 'utf-8', data: String(spec.text) };
-    case 'url': return { recordType: 'url', data: checkAbsoluteUrl(spec.uri) };
     default: {
       const r = specToNdefRecord(spec);
       if (r.tnf === TNF.MIME) return { recordType: 'mime', mediaType: ascii(r.type), data: toArrayBuffer(r.payload) };
@@ -521,6 +613,8 @@ export function describeRecord(rec) {
     hex: bytesToHex(p),
   };
   const t = rec.recordType;
+  // Offline decoding has the stored bytes; Web NFC only hands over decoded data.
+  if (rec.raw && t !== 'smart-poster') Object.assign(base, { size: rec.raw.length, hex: bytesToHex(rec.raw) });
   if (t === 'text') {
     return { ...base, kind: 'text', text: rec.encoding === 'utf-16' ? decodeUtf16(p) : dec.decode(p) };
   }
@@ -545,4 +639,55 @@ function describeMime(mediaType, p) {
     try { return { kind: 'wsc', wsc: parseWscCredential(p) }; } catch (e) { return { kind: 'binary', note: `WSC decode failed: ${e.message}` }; }
   }
   return { kind: 'binary' };
+}
+
+// ---------- secrets (Wi-Fi passwords) ----------
+
+const isWsc = (rec) => String(rec.mediaType || '').toLowerCase() === WSC_MIME;
+
+/** True when a described record (or one nested in it) carries a Wi-Fi password, or might. */
+export function hasSecret(rec) {
+  if (rec.kind === 'smart-poster') return (rec.records || []).some(hasSecret);
+  if (rec.kind === 'wsc') return !!rec.wsc.networkKey;
+  return isWsc(rec) && rec.size > 0;
+}
+
+/** The hex of every Wi-Fi password among described records. */
+export function secretHexes(records) {
+  return records.flatMap((r) => {
+    if (r.kind === 'smart-poster') return secretHexes(r.records || []);
+    if (r.kind === 'wsc' && r.wsc.networkKey) return [bytesToHex(enc.encode(r.wsc.networkKey))];
+    return [];
+  });
+}
+
+/** `hex` with every byte that belongs to one of `secrets` replaced by two bullets. */
+export function maskHex(hex, secrets) {
+  let out = hex;
+  for (const secret of secrets) {
+    if (!secret) continue;
+    for (let at = hex.indexOf(secret); at >= 0; at = hex.indexOf(secret, at + 1)) {
+      if (at % 2) continue;
+      out = out.slice(0, at) + '\u2022'.repeat(secret.length) + out.slice(at + secret.length);
+    }
+  }
+  return out;
+}
+
+/** A record's payload hex as it may be shown: the Wi-Fi password bytes are masked. */
+export function safeHex(rec) {
+  if (rec.kind === 'wsc') return maskHex(rec.hex, secretHexes([rec]));
+  // A credential that did not decode: the password cannot be located, so hide it all.
+  return isWsc(rec) ? '\u2022'.repeat(rec.hex.length) : rec.hex;
+}
+
+/** Described records with Wi-Fi passwords removed, for export. */
+export function redactRecords(records) {
+  return records.map((r) => {
+    if (r.kind === 'smart-poster') return { ...r, records: redactRecords(r.records || []) };
+    if (!hasSecret(r)) return r;
+    const out = { ...r, hex: safeHex(r) };
+    if (r.kind === 'wsc') out.wsc = { ...r.wsc, networkKey: '(not exported)' };
+    return out;
+  });
 }

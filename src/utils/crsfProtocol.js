@@ -103,8 +103,8 @@ export const PARAM_TYPE_NAMES = Object.freeze({
   13: 'COMMAND',
 });
 
-/** CRSF tx power index to milliwatts. */
-export const TX_POWER_MW = Object.freeze({ 0: 10, 1: 25, 2: 100, 3: 500, 4: 1000, 5: 2000, 6: 250, 7: 50 });
+/** CRSF tx power index to milliwatts (index 0 means 0 mW; 250 and 50 mW were added at the end of the list). */
+export const TX_POWER_MW = Object.freeze({ 0: 0, 1: 10, 2: 25, 3: 100, 4: 500, 5: 1000, 6: 2000, 7: 250, 8: 50 });
 
 // --- CRC-8 (poly 0xD5, init 0, no reflection, no final xor) -----------------------
 
@@ -525,7 +525,7 @@ export function createParamClient({ send, dest, sync = CRSF_SYNC.TX_MODULE, time
     }
     if (pending.has(num)) return Promise.reject(new Error(`Parameter ${num} is already being read.`));
     return new Promise((resolve, reject) => {
-      const p = { chunks: [], tries: 0, timer: null, resolve, reject };
+      const p = { chunks: [], remaining: null, tries: 0, timer: null, resolve, reject };
       pending.set(num, p);
       try {
         request(num, 0);
@@ -545,6 +545,10 @@ export function createParamClient({ send, dest, sync = CRSF_SYNC.TX_MODULE, time
     if (!entry || entry.dest !== CRSF_HOST_ADDRESS || entry.origin !== dest) return false;
     const p = pending.get(entry.paramNum);
     if (!p) return false;
+    // A retry can make the device answer the same chunk twice. "Chunks remaining" must
+    // fall with every new chunk, so a repeat is dropped instead of being appended again.
+    if (p.remaining !== null && entry.chunksRemaining >= p.remaining) return true;
+    p.remaining = entry.chunksRemaining;
     p.chunks.push(entry.data);
     p.tries = 0;
     if (entry.chunksRemaining > 0) {

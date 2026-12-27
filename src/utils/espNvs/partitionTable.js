@@ -1,6 +1,7 @@
 // ESP-IDF partition table editing: ESP-IDF gen_esp32part.py CSV import/export, validation,
 // flash map, 0xC00 binary generation (with MD5 entry) and patching into a full flash dump.
 // Rules follow components/partition_table/gen_esp32part.py. Pure logic, no React.
+import CryptoJS from 'crypto-js';
 import { parsePartitionTable, buildPartitionTable, PARTITION_TABLE_OFFSET, PARTITION_TABLE_SIZE } from '../espPartitions.js';
 
 export const TABLE_BIN_SIZE = 0xc00; // gen_esp32part MAX_PARTITION_LENGTH: 3K of data, rest of the 4K sector is padding
@@ -170,6 +171,7 @@ export function validateRows(rows, { flashSize } = {}) {
     else {
       if (r.name.length > MAX_NAME_LENGTH) add('error', i, `Name "${r.name}" is longer than ${MAX_NAME_LENGTH} characters.`);
       if (!/^[\x20-\x7e]+$/.test(r.name)) add('error', i, `Name "${r.name}" must be printable ASCII.`);
+      if (/,/.test(r.name) || r.name.startsWith('#')) add('error', i, `Name "${r.name}" cannot contain a comma or start with # (the CSV would not read back).`);
       if (names.has(r.name)) add('error', i, `Duplicate name "${r.name}".`);
       names.set(r.name, i);
     }
@@ -200,12 +202,15 @@ export function validateRows(rows, { flashSize } = {}) {
 
   const placed = rows.map((r, i) => ({ r, i })).filter(({ r }) => Number.isInteger(r.offset) && Number.isInteger(r.size) && r.size > 0)
     .sort((a, b) => a.r.offset - b.r.offset);
+  // Compare with whichever earlier partition reaches furthest, so one large partition
+  // that swallows several smaller ones flags every one of them.
+  let prev = placed[0]?.r;
   for (let k = 1; k < placed.length; k++) {
-    const prev = placed[k - 1].r;
     const cur = placed[k].r;
     if (cur.offset < prev.offset + prev.size) {
       add('error', placed[k].i, `Overlaps "${prev.name}" (0x${prev.offset.toString(16)}-0x${(prev.offset + prev.size - 1).toString(16)}).`);
     }
+    if (cur.offset + cur.size > prev.offset + prev.size) prev = cur;
   }
   return issues;
 }
@@ -222,7 +227,18 @@ export function buildTableBinary(rows, opts = {}) {
     size: r.size,
     flags: (r.encrypted ? 1 : 0) | (r.readonly ? 2 : 0)
   }));
-  return buildPartitionTable(entries, { md5: true, length: TABLE_BIN_SIZE });
+  // The shared builder keeps a NUL in the name field; gen_esp32part allows all 16 bytes,
+  // so the names and the MD5 entry are written here.
+  const out = buildPartitionTable(entries, { md5: false, length: TABLE_BIN_SIZE });
+  entries.forEach((e, i) => {
+    for (let k = 0; k < Math.min(MAX_NAME_LENGTH, e.name.length); k++) out[i * 32 + 12 + k] = e.name.charCodeAt(k);
+  });
+  const pos = entries.length * 32;
+  const md5 = CryptoJS.MD5(CryptoJS.lib.WordArray.create(out.subarray(0, pos))).toString();
+  out[pos] = 0xeb;
+  out[pos + 1] = 0xeb;
+  for (let i = 0; i < 16; i++) out[pos + 16 + i] = parseInt(md5.slice(i * 2, i * 2 + 2), 16);
+  return out;
 }
 
 /** Rows from a parsed binary table (for editing). */

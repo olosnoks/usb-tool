@@ -2,75 +2,133 @@ export default {
   id: 'esp-partition-editor',
   toolId: 'esp-partition-editor',
   category: 'core',
-  title: 'ESP32 Partition Table & NVS Editor — partitions, flash map and NVS values, offline',
-  summary: 'Open an ESP32 full flash dump or a standalone partitions.bin or nvs.bin, edit the partition table or NVS key/value storage, and write the result back. Everything runs in the browser on your files; no device is needed.',
+  title: 'ESP32 Partition Table & NVS Editor: step-by-step partition and NVS how-to',
+  summary: 'Open an ESP32 flash dump, partitions.bin, CSV or nvs.bin; lay out partitions on a to-scale flash map; browse and edit NVS values with credentials masked. Everything runs in the browser on your files.',
   tags: ['ESP32', 'ESP-IDF', 'partition table', 'partitions.bin', 'NVS', 'nvs.bin', 'flash dump', 'gen_esp32part', 'MD5', 'Wi-Fi credentials', 'esptool'],
   readTime: '8 min read',
   content: `
 # ESP32 Partition Table & NVS Editor
 
-The **ESP32 Partition Table & NVS Editor** works offline on files you already have: a full flash dump (for example from \`esptool.py read_flash\`), a standalone \`partitions.bin\`, or an NVS partition image (\`nvs.bin\`). It reads and writes the formats ESP-IDF uses. Nothing is uploaded and no serial or USB connection is made.
+This tool does the job of a partition table editor and an NVS browser in one window: the work you would otherwise do with ESP-IDF's \`gen_esp32part.py\` and \`nvs_tool.py\`. It works only on files. Nothing is uploaded and no serial or USB connection is made.
 
-## Supported inputs
+## What you need
 
-| File | What the tool does with it |
+- Any modern browser. No drivers and no hardware.
+- One of these files:
+
+| File | What you can do with it |
 |---|---|
-| Full flash dump (at least 0x9000 bytes, with a partition table at 0x8000) | Reads the table, edits it, and can write a patched copy of the dump. NVS partitions in the dump can be edited and written back. |
-| \`partitions.bin\` (table only) | Reads the table and can write a new 0xC00 table. |
-| \`nvs.bin\` (a multiple of 4096 bytes of NVS pages) | Lists namespaces, keys and values, and edits values. |
-| CSV in ESP-IDF \`gen_esp32part.py\` syntax | Imported from a file or pasted; see below. |
+| Full flash dump (\`esptool.py read_flash 0 ALL dump.bin\`) | Edit the table and NVS values, write patched copies of the dump |
+| \`partitions.bin\` | Edit the table and save a new one |
+| ESP-IDF partition CSV | Import, check and build \`partitions.bin\` |
+| \`nvs.bin\` (whole 4096-byte pages) | Browse and edit NVS values |
 
-## Partition table tab
+To try everything without a file, press **Load example**. It builds a made-up 4 MiB dump in your browser; the lamp reads **SAMPLE** and a banner says the data is simulated.
 
-1. Open the dump or \`partitions.bin\`, import a CSV, paste CSV text, or insert the default ESP-IDF template.
-2. The **flash map** shows the bootloader, the table, every partition and any unallocated gaps, drawn to scale.
-3. Edit each row: name, type (app or data), subtype, offset, size, and the **encrypted** and **readonly** flags. A blank offset is **auto**. It is placed after the previous partition and aligned to 64 KiB for app partitions and 4 KiB for data partitions, as \`gen_esp32part.py\` does. Sizes accept \`K\` and \`M\` suffixes, for example \`64K\` or \`1M\`.
-4. Errors are shown per row and block the binary and dump outputs. The checks are: alignment (app 0x10000, data 0x1000); app size a multiple of 0x1000; nothing below 0x9000; no overlaps; unique names of at most 16 characters; the flash size (when a dump is loaded); an \`nvs\` partition smaller than 0x3000 must be readonly; ota and coredump data cannot be readonly; at most one otadata; and at most 95 entries.
+![The empty editor, with Open .bin as the main action](/wiki/shots/esp-partition-editor-start.png)
 
-Outputs:
-- **Export CSV** writes the table in gen_esp32part syntax with resolved offsets.
-- **partitions.bin (0xC00)** writes the binary table with its MD5 entry, at the 0xC00 size ESP-IDF uses.
-- **Patch table into dump** writes a copy of the full dump with the table at 0x8000. The table occupies 0xC00 bytes; the rest of its 4 KiB sector is set to 0xFF. The original file is not changed.
+## Open a dump and read the layout
 
-Limits: bootloader and partition-table entries are not created here, and secure-boot signature blocks are not generated. This tool does not flash anything. Write the result with \`esptool.py write_flash\` or your usual programmer.
+1. Press **Open .bin** (or **Load example**). The table is read from offset 0x8000.
 
-## NVS tab
+![The example dump: flash map, then the partition grid](/wiki/shots/esp-partition-editor-example.png)
 
-The tool parses the ESP-IDF NVS page format (version 2) and reports the state of every page. Each page has a state, a sequence number, a header CRC over bytes 4 to 27, and a 2-bit-per-entry bitmap that marks entries as written, erased or empty. Each 32-byte entry has a namespace index, a type, a span, a chunk index, a CRC and a 16-byte key.
+2. Read the **flash map**. The first bar is the whole chip to scale; the second zooms into the first 64 KiB, where NVS and the other small partitions live. Dashed blocks are free space and red blocks are overlaps.
+3. Set **Flash size** to the chip you are building for. A dump whose length is a whole chip size sets this by itself. Partitions that end past the chip become errors.
 
-- **Namespaces** are listed with their index. Keys are grouped under them.
-- **Live values** are the newest valid write for each namespace and key, judged by page sequence number. Erased entries are ignored.
-- **Types** decoded: u8, i8, u16, i16, u32, i32, u64, i64, strings, and blobs. Blobs include both the legacy single-entry blob and the chunked form (an index entry plus data chunks); chunks are reassembled and the length is checked. Float and double are shown as values.
-- **Highlighting**: keys such as \`sta.ssid\`, \`sta.pswd\` and \`sta.authmode\` in the Wi-Fi namespace (\`nvs.net80211\`) are marked. Use "credentials only" to filter, and "mask secrets on screen" to hide the values while you work.
-- **Export** to JSON or CSV. Blobs export as full hex.
+![Choosing 2 MiB flags the partitions that no longer fit](/wiki/shots/esp-partition-editor-flash-size.png)
 
-### Editing
+## Fix a broken layout
 
-- **Integers** can be rewritten. Input may be decimal or 0x hex, and is range-checked for the stored type. The entry CRC is recomputed.
-- **Strings** can be rewritten only with a value of the same byte length (the stored length includes the terminating NUL). The data CRC and entry CRC are recomputed, and the padding after the string is left as it was.
-- **Blobs, floats and doubles** are read-only. An entry whose CRC already fails is read-only too.
+1. Press **Import CSV** and pick your \`partitions.csv\`. Overlapping rows turn red, the map marks the overlap, and the **Problems** panel below the grid names each error. Saving is blocked while errors remain.
 
-After each edit the image is parsed again. Save the result with **NVS partition .bin** (for a dump, just the NVS partition) or **Dump with NVS edits** (the whole dump).
+![A CSV with overlapping partitions](/wiki/shots/esp-partition-editor-problems.png)
 
-## Limits and what it does not do
+2. Edit the offsets and sizes by hand, or press **Auto-place**. It clears every offset and packs the partitions in list order (64 KiB alignment for apps, 4 KiB for data), as \`gen_esp32part.py\` does. It asks first if you had typed any offsets. Automatic offsets are shown in amber.
 
-- **Encrypted NVS** (an \`nvs_keys\` partition with NVS encryption) cannot be read. The entries fail their CRCs and the tool warns that the partition may be encrypted. Decryption needs the keys, which this tool does not handle.
-- Version-1 NVS pages (version byte 0xFF) are parsed and flagged as not version 2.
-- Pages whose header CRC is wrong are ignored for live values and reported.
-- Creating or deleting keys and namespaces, and garbage collection, are not implemented. Values are changed in place only.
-- No hardware is contacted, so no browser-specific device API is needed. Any modern browser works.
+![After Auto-place the table is valid](/wiki/shots/esp-partition-editor-fixed.png)
+
+Data already written to a chip does not move when you move a partition.
+
+## Add a partition in free space
+
+1. Under the flash map, press **Fill ... at 0x...** for the gap you want to use.
+2. A data partition that exactly fills the gap appears at the bottom of the grid. Rename it and set its subtype.
+
+![The new data_1 partition fills the gap](/wiki/shots/esp-partition-editor-fill-gap.png)
+
+**Add partition** appends a small partition with an automatic offset instead. The bin icon removes a row.
+
+## Save the table
+
+1. Optionally press **CSV text** to see or edit the table as CSV; press **Use this CSV** to apply your text.
+
+![The table as gen_esp32part CSV](/wiki/shots/esp-partition-editor-csv.png)
+
+2. Choose an output:
+   - **Save partitions.bin**: the 0xC00 binary with its MD5 entry.
+   - **Patch table into dump**: a copy of the dump with the new table at 0x8000.
+   - **Export CSV**: text for your ESP-IDF project.
+
+## Browse NVS
+
+1. Open a dump or \`nvs.bin\` and select the **NVS storage** tab. If a dump has several NVS partitions, pick one in **Partition**.
+
+![Namespace tree, value table and entry inspector](/wiki/shots/esp-partition-editor-nvs.png)
+
+2. Click a namespace to filter the table, or a key to inspect it. The inspector shows its type, size, page, entry, CRC state and raw entry bytes.
+3. Credentials are masked. Press the eye beside a value, **Reveal** in the inspector, or **Reveal secrets** for all of them.
+
+![One password revealed, with its entry bytes](/wiki/shots/esp-partition-editor-reveal.png)
+
+4. Scroll the left pane to **Pages** for the entry map of each page: written, erased and unused entries, with the selected value in amber.
+
+![Page state and entry maps](/wiki/shots/esp-partition-editor-pages.png)
+
+Press **Credentials only** to list just the keys that look like secrets. Search does not match the hidden value of a masked credential.
+
+![The credentials-only filter](/wiki/shots/esp-partition-editor-export.png)
+
+## Change a value
+
+1. Select the value and press **Edit value**. Integers accept decimal or 0x hex and are range-checked. A string must keep the same length in bytes. Blobs, floats and doubles are read-only.
+
+![Editing an integer](/wiki/shots/esp-partition-editor-edit.png)
+
+2. Press **Save value** (or Enter). The CRCs are recomputed and the image is read again. The file on disk is not changed.
+
+![The edited value, with the save buttons live](/wiki/shots/esp-partition-editor-saved.png)
+
+3. Press **Save NVS partition** (or **Save nvs.bin**), or **Dump with NVS edits** for the whole dump. Then write it back with \`esptool.py write_flash\`, for example \`esptool.py write_flash 0x9000 dump-nvs.bin\` using your partition's offset.
+
+## Secrets and exports
+
+- **JSON** and **CSV** exports replace every credential value with \`[redacted]\`, even while it is revealed on screen.
+- Saved \`.bin\` files are the real image and contain every value. Treat them like the dump they came from.
+- The Session Log records file names and the namespace and key you edited, never values.
+- Credentials are recognised by their key names (ssid, pass, pwd, psk, token, secret, key, pin and similar, plus Wi-Fi \`sta.\` and \`ap.\` settings). A secret under an unrelated name is not detected.
+
+On a narrow window the panes stack and the grid scrolls sideways.
+
+![The editor in a narrow window](/wiki/shots/esp-partition-editor-narrow.png)
+
+## Limits
+
+- Encrypted NVS cannot be read; its entries fail their CRCs and the tool says so.
+- Keys and namespaces cannot be created or deleted. Values change in place.
+- The bootloader and secure-boot signatures are not generated, and nothing is flashed.
+- Names are at most 16 characters without commas; a table holds at most 95 partitions.
 
 ## Troubleshooting
 
-- *"Image is smaller than 0x9000 bytes"* or *"no table at 0x8000"*: the file is not a full dump. Use \`partitions.bin\`, or a dump read from flash offset 0.
-- *"Not a valid partition table: bad entry magic"*: the table at 0x8000 is damaged, or the dump was read from the wrong offset.
-- *"The table MD5 entry does not match"*: the table was edited or corrupted after it was built.
-- *"Every page is erased"*: the NVS partition has never been written, or the wrong partition was opened.
-- *"Most entries fail their CRC"*: the partition is probably encrypted, or the offset is wrong.
-- An edit reports "must stay exactly N bytes": a string edit must keep the same length. Change other lengths in your firmware instead.
-
-## Related tools
-
-Read a dump from a board with the ESP flash tools in this app, then use this editor to change its partition table or NVS values, and write the result back with \`esptool.py\`.
+| Message | Meaning |
+|---|---|
+| not a full dump, a partition table or an NVS image | Wrong file, or a dump that does not start at flash offset 0 |
+| Not a valid partition table: bad entry magic | The table is damaged; the previous file stays open |
+| The table MD5 entry does not match | The table was changed or corrupted after it was built |
+| Every page is erased | This NVS partition has never been written |
+| Most entries fail their CRC | Probably encrypted, or the wrong partition |
+| The dump ends inside this partition | The dump was read short; read the whole chip |
+| must stay exactly N bytes | String edits keep their length |
 `,
 };

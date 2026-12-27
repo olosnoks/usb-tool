@@ -1,22 +1,34 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Cpu, CheckCircle2, AlertTriangle, Usb, Upload, Download, Square, Zap } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Cpu, AlertTriangle, Usb, Upload, Download, Square, ArrowRight, CheckCheck, FlaskConical, FolderOpen, Copy, X
+} from 'lucide-react';
+import { ProductShell, EmptyState, ToolbarButton, ToolbarSeparator, useAccent } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
 import { SerialLink } from '../../utils/serialLink';
-import { loadFirmwareFile } from '../../utils/firmwareParser';
+import { requestPortFor, releasePort } from '../../utils/portManager';
 import {
   ARDUINO_BOARDS,
   ARDUINO_BOARD_IDS,
   PROTOCOL_AVR109,
+  avrdudeCommand,
   buildFlashPages,
+  flashUsage,
+  parseSketchFile,
   programBoard,
   readBoardFlash,
   touchForBootloader,
-  toIntelHex
+  toIntelHex,
+  verifyBoard
 } from '../../utils/arduinoUploader';
 import { confirmAction } from '../../utils/sessionLog';
+import { SAMPLE_BOARD_ID, SAMPLE_SKETCH, SAMPLE_READBACK, SAMPLE_VERIFY, SAMPLE_RUNS } from '../../data/samples/arduino-uploaderSample';
+import { BoardFacts, FlashMap, HexView, OutputConsole, HEADING, hex } from './ArduinoUploaderViews';
 
 const OWNER = { name: 'Arduino Bootloader Uploader', release: () => {} };
-const hex = (n) => `0x${n.toString(16).toUpperCase().padStart(4, '0')}`;
-const hexSig = (n) => `0x${n.toString(16).toUpperCase().padStart(6, '0')}`;
+const SAMPLE_REASON = 'Sample board: exit the sample to use hardware.';
+const ACTIONS = [['program', 'Write and verify sketch', ArrowRight], ['verify', 'Verify only', CheckCheck], ['read', 'Read flash back', Download]];
+const RUN_ICON = { program: Upload, verify: CheckCheck, read: Download };
+const RUN_LABEL = { program: 'Program board', verify: 'Verify board', read: 'Read flash' };
 
 function download(name, data, type = 'application/octet-stream') {
   const url = URL.createObjectURL(new Blob([data], { type }));
@@ -27,28 +39,60 @@ function download(name, data, type = 'application/octet-stream') {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function baseName(name) {
-  return (name || 'flash').replace(/\.[^.]+$/, '');
+/** The status lamp for the current state. SAMPLE wins over everything. */
+export function arduinoLamp({ sample, hasSerial, lost, busy, progress, waiting, status, image, planError }) {
+  if (sample) return { state: 'idle', label: 'SAMPLE' };
+  if (lost) return { state: 'offline', label: 'Board unplugged' };
+  if (busy) {
+    const name = { write: 'Writing', verify: 'Verifying', read: 'Reading' }[progress?.phase];
+    return { state: 'busy', label: name ? `${name} ${Math.round((progress.done / progress.total) * 100)}%` : 'Working' };
+  }
+  if (status?.kind === 'err') return { state: 'error', label: status.lamp || 'Failed' };
+  if (!hasSerial) return { state: 'offline', label: 'No Web Serial' };
+  if (waiting) return { state: 'busy', label: 'Pick bootloader port' };
+  if (status?.kind === 'ok') return { state: 'ready', label: status.lamp || 'Done' };
+  if (planError) return { state: 'error', label: 'Does not fit' };
+  return image ? { state: 'ready', label: 'Sketch ready' } : { state: 'idle', label: 'No sketch' };
 }
 
-const PHASE_LABEL = { write: 'Writing', verify: 'Verifying', read: 'Reading' };
-
-export default function ArduinoUploaderWorkbench({ onLogMessage }) {
-  const [boardId, setBoardId] = useState('uno');
-  const board = ARDUINO_BOARDS[boardId];
-  const isAvr109 = board.protocol === PROTOCOL_AVR109;
-  const [action, setAction] = useState('program'); // 'program' | 'read'
-  const [image, setImage] = useState(null); // { name, type, data, startAddress }
+/** initialSample / initialAction exist for tests and deep links. */
+export default function ArduinoUploaderWorkbench({ onLogMessage, initialSample = false, initialAction = 'program' }) {
+  const [sample, setSample] = useState(initialSample);
+  const [boardId, setBoardId] = useState(initialSample ? SAMPLE_BOARD_ID : 'uno');
+  const [action, setAction] = useState(initialAction); // 'program' | 'verify' | 'read'
+  const [userImage, setImage] = useState(null); // { name, type, data, startAddress }
   const [fileError, setFileError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [awaitingBootPort, setAwaitingBootPort] = useState(false);
+  const [waiting, setWaiting] = useState(false); // Caterina: touched, waiting for the bootloader port
   const [progress, setProgress] = useState(null); // { phase, done, total }
-  const [status, setStatus] = useState(null); // { kind: 'ok' | 'err' | 'info', text }
-  const [readResult, setReadResult] = useState(null); // { name, data }
+  const [userBars, setBars] = useState(null); // { write: [done, total], ... }
+  const [userStatus, setStatus] = useState(null); // { kind: 'ok' | 'err' | 'info', text, lamp }
+  const [userRead, setReadResult] = useState(null); // { name, data }
+  const [userVerify, setVerifyResult] = useState(null);
   const [logLines, setLogLines] = useState([]);
+  const [lost, setLost] = useState(false);
+  const [view, setView] = useState('sketch'); // 'sketch' | 'board' | 'cli'
+  const [dragging, setDragging] = useState(false);
   const abortRef = useRef(false);
+  const lostRef = useRef(false);
+  const agreedRef = useRef(null); // the write the user confirmed at Caterina step 1
+  const fileRef = useRef(null);
+  const a = useAccent('orange');
+
+  useEffect(() => { abortRef.current = false; return () => { abortRef.current = true; }; }, []);
 
   const hasSerial = typeof navigator !== 'undefined' && !!navigator.serial;
+
+  // Sample mode swaps in static data; the user's own file and results stay untouched underneath.
+  const board = ARDUINO_BOARDS[sample ? SAMPLE_BOARD_ID : boardId];
+  const isAvr109 = board.protocol === PROTOCOL_AVR109;
+  const image = sample ? SAMPLE_SKETCH : userImage;
+  const run = sample ? SAMPLE_RUNS[action] : null;
+  const status = sample ? run.status : userStatus;
+  const bars = sample ? run.bars : userBars;
+  const lines = sample ? run.lines : logLines;
+  const readResult = sample ? (action === 'read' ? SAMPLE_READBACK : null) : userRead;
+  const verifyResult = sample ? (action === 'verify' ? SAMPLE_VERIFY : null) : userVerify;
 
   // The file must fit this board's sketch area; checked before any port is opened.
   const planError = useMemo(() => {
@@ -61,6 +105,11 @@ export default function ArduinoUploaderWorkbench({ onLogMessage }) {
     }
   }, [board, image]);
 
+  const pageBytes = image && !planError ? buildFlashPages(board, image).length * board.pageSize : 0;
+  const usage = flashUsage(board, image);
+  const command = avrdudeCommand(board, action, image?.name);
+  const canRun = !busy && !sample && hasSerial && (action === 'read' || (!!image && !planError));
+
   const pushLog = (text, level = 'info') => {
     const stamp = new Date().toLocaleTimeString();
     setLogLines((prev) => [...prev.slice(-199), `${stamp}  ${text}`]);
@@ -68,129 +117,181 @@ export default function ArduinoUploaderWorkbench({ onLogMessage }) {
   };
 
   const fail = (e) => {
-    const text = e && e.name === 'NotFoundError' ? 'No port was chosen.' : e && e.message ? e.message : String(e);
+    let text = e && e.name === 'NotFoundError' ? 'No port was chosen.' : e && e.message ? e.message : String(e);
+    if (lostRef.current) text = `The board was unplugged during the run. ${text}`;
     setStatus({ kind: 'err', text });
     pushLog(text, 'error');
   };
 
-  const onBoardChange = (id) => {
-    setBoardId(id);
-    setAwaitingBootPort(false);
+  // Anything that changes what a run would do clears the previous result.
+  const clearResults = () => {
+    setWaiting(false);
     setProgress(null);
+    setBars(null);
     setStatus(null);
+    setVerifyResult(null);
+    setLost(false);
+    lostRef.current = false;
+    agreedRef.current = null;
   };
 
-  const onFile = async (e) => {
-    const file = e.target.files && e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
+  const onBoardChange = (id) => {
+    setBoardId(id);
+    setReadResult(null);
+    setView('sketch');
+    clearResults();
+  };
+
+  const onActionChange = (next) => {
+    setAction(next);
+    if (!waiting) { setStatus(null); setBars(null); }
+    setView(sample && next !== 'program' ? 'board' : 'sketch');
+  };
+
+  const loadFile = async (file) => {
+    if (!file || busy || sample) return;
     setFileError('');
+    clearResults();
+    setView('sketch');
     try {
-      const loaded = await loadFirmwareFile(file);
-      setImage({ name: file.name, type: loaded.type, data: loaded.data, startAddress: loaded.startAddress });
-      setStatus(null);
+      const loaded = parseSketchFile(file.name, new Uint8Array(await file.arrayBuffer()));
+      setImage(loaded);
       pushLog(`Loaded ${file.name}: ${loaded.data.length} bytes (${loaded.type}).`);
     } catch (err) {
       setImage(null);
       setFileError(err.message || 'Could not read that file.');
+      pushLog(err.message || 'Could not read that file.', 'error');
     }
+  };
+
+  const onFile = (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    loadFile(file);
+  };
+
+  const toggleSample = () => {
+    setSample(!sample);
+    setView(!sample && action !== 'program' ? 'board' : 'sketch');
   };
 
   // Opens the picked port at the board's baud rate, runs `fn`, then always closes it.
   async function withBoardPort(fn) {
     abortRef.current = false;
+    lostRef.current = false;
+    setLost(false);
     setBusy(true);
     setProgress(null);
+    setBars(null);
     let link = null;
+    const onUnplug = () => { lostRef.current = true; setLost(true); };
     try {
       link = await SerialLink.request(OWNER, { baudRate: board.baud });
+      link.port.addEventListener?.('disconnect', onUnplug);
       return await fn(link);
     } finally {
+      link?.port.removeEventListener?.('disconnect', onUnplug);
       if (link) await link.close().catch(() => {});
+      setProgress(null);
       setBusy(false);
     }
   }
 
-  const runAction = (link) => {
-    const onProgress = (p) => setProgress(p);
-    const log = (s) => pushLog(s);
-    const shouldAbort = () => abortRef.current;
+  const runAction = async (link) => {
+    const onProgress = (p) => {
+      setProgress(p);
+      setBars((prev) => ({ ...prev, [p.phase]: [p.done, p.total] }));
+    };
+    const opts = { onProgress, log: (s) => pushLog(s), shouldAbort: () => abortRef.current };
     if (action === 'program') {
-      return programBoard(link, board, image, { onProgress, log, shouldAbort }).then((r) => {
-        setStatus({
-          kind: 'ok',
-          text: `Verified: ${r.bytes} bytes written to ${board.name} and read back identical. The bootloader started the sketch.`
-        });
-        setAwaitingBootPort(false);
-        pushLog(`Verified ${r.bytes} bytes.`, 'success');
-      });
-    }
-    return readBoardFlash(link, board, { onProgress, log, shouldAbort }).then((data) => {
-      setReadResult({ name: image ? baseName(image.name) : `${board.id}-flash`, data });
+      const r = await programBoard(link, board, image, opts);
       setStatus({
         kind: 'ok',
+        lamp: 'Verified',
+        text: `Verified: ${r.bytes} bytes written to ${board.name} and read back identical. The bootloader started the sketch.`
+      });
+      pushLog(`Verified ${r.bytes} bytes.`, 'success');
+    } else if (action === 'verify') {
+      const r = await verifyBoard(link, board, image, opts);
+      setVerifyResult(r);
+      setView('board');
+      const text = r.match
+        ? `Match: all ${r.compared} bytes of ${image.name} are on the board. Nothing was written.`
+        : `Not a match: ${r.mismatches} of ${r.compared} bytes differ, first at ${hex(r.firstAddr)}. Nothing was written.`;
+      setStatus({ kind: r.match ? 'ok' : 'err', lamp: r.match ? 'Match' : 'Mismatch', text });
+      pushLog(text, r.match ? 'success' : 'error');
+    } else {
+      const data = await readBoardFlash(link, board, opts);
+      setReadResult({ name: `${board.id}-flash`, data });
+      setView('board');
+      setStatus({
+        kind: 'ok',
+        lamp: 'Read OK',
         text: `Read ${data.length} bytes of flash from the board. This is what the bootloader returned; nothing was compared against a reference.`
       });
       pushLog(`Read ${data.length} bytes.`, 'success');
-    });
-  }
-
-  const confirmWrite = () => {
-    const bytes = planError ? 0 : buildPageBytes();
-    return confirmAction(
-      `Write ${image.name} to ${board.name} and verify it?\n\nOnly the pages the sketch needs are rewritten (${bytes} bytes). The bootloader, fuses and EEPROM are not touched.`
-    );
+    }
   };
 
-  function buildPageBytes() {
-    try {
-      return buildFlashPages(board, image).length * board.pageSize;
-    } catch (e) {
-      return 0;
-    }
-  }
+  const confirmWrite = () => confirmAction(
+    `Write ${image.name} to ${board.name} and verify it?\n\nOnly the pages the sketch needs are rewritten (${pageBytes} bytes). The bootloader, fuses and EEPROM are not touched.`
+  );
 
   // STK500v1 boards: one click. Choose the port, reset, sync, do the work.
   const runStk = async () => {
     if (action === 'program' && !confirmWrite()) return;
+    setVerifyResult(null);
     setStatus({ kind: 'info', text: 'Choose the board\'s serial port in the browser picker.' });
     try {
       await withBoardPort(runAction);
     } catch (e) {
       fail(e);
-    } finally {
-      setProgress(null);
     }
   };
 
   // AVR109 (Caterina): step 1 touches the port at 1200 baud; the board re-enumerates.
+  // The write is confirmed here, because Caterina only waits a few seconds after the touch.
   const touchAvr = async () => {
+    if (action === 'program') {
+      if (!confirmWrite()) return;
+      agreedRef.current = image;
+    }
     setBusy(true);
+    lostRef.current = false;
+    setLost(false);
+    setBars(null);
+    setVerifyResult(null);
     setStatus({ kind: 'info', text: 'Choose the Arduino\'s normal serial port in the picker, to start the bootloader.' });
+    let port = null;
     try {
-      const port = await navigator.serial.requestPort();
+      port = await requestPortFor(OWNER);
       pushLog(`Opening ${board.name} at 1200 baud and closing again to start the bootloader.`);
       await touchForBootloader(port);
-      setAwaitingBootPort(true);
+      setWaiting(true);
       setStatus({
         kind: 'info',
-        text: 'Bootloader requested. The board now shows up as a NEW serial port. Click step 2 and choose that port in the picker.'
+        text: 'Bootloader requested. The board now shows up as a NEW serial port. Click step 2 and choose that port within a few seconds.'
       });
       pushLog('1200-baud touch sent. Waiting for the bootloader port.');
     } catch (e) {
       fail(e);
     } finally {
+      if (port) releasePort(port, OWNER);
       setBusy(false);
     }
   };
 
   const runAvrStep2 = async () => {
-    if (action === 'program' && !confirmWrite()) return;
+    if (action === 'program' && agreedRef.current !== image) {
+      if (!confirmWrite()) return;
+      agreedRef.current = image;
+    }
     setStatus({ kind: 'info', text: 'Choose the BOOTLOADER port (the new entry, not the one from step 1).' });
     try {
       await withBoardPort(async (link) => {
         await runAction(link);
-        setAwaitingBootPort(false);
+        setWaiting(false);
+        agreedRef.current = null;
       });
     } catch (e) {
       fail(e);
@@ -202,234 +303,203 @@ export default function ArduinoUploaderWorkbench({ onLogMessage }) {
     pushLog('Stop requested. The run ends at the next page.');
   };
 
-  const canRun = !busy && (action === 'read' || (!!image && !planError));
-  const bytesHint = image && !planError ? `${image.data.length} bytes, ${buildPageBytes()} bytes of pages to write` : '';
+  const copy = (text) => navigator.clipboard?.writeText(text);
 
-  const endAddress = image ? (image.startAddress || 0) + image.data.length : 0;
+  const runTitle = sample ? SAMPLE_REASON
+    : !hasSerial ? 'Web Serial needs Chrome or Edge on desktop.'
+      : action !== 'read' && !image ? 'Load a .hex or .bin first.' : planError || '';
+  let primary;
+  if (!isAvr109) {
+    primary = <ToolbarButton variant="primary" icon={RUN_ICON[action]} label={RUN_LABEL[action]} onClick={runStk} disabled={!canRun} title={runTitle} />;
+  } else if (!waiting) {
+    primary = <ToolbarButton variant="primary" icon={Usb} label="Step 1: start bootloader (1200-baud touch)" onClick={touchAvr} disabled={!canRun} title={runTitle} />;
+  } else {
+    primary = <ToolbarButton variant="primary" icon={Upload} label={`Step 2: choose bootloader port and ${action}`} onClick={runAvrStep2} disabled={!canRun} title={runTitle} />;
+  }
+
+  const actions = (
+    <>
+      {primary}
+      {isAvr109 && waiting && <ToolbarButton icon={X} label="Cancel" onClick={() => { setWaiting(false); setStatus(null); }} disabled={busy} />}
+      {busy && <ToolbarButton variant="danger" icon={Square} label="Stop" onClick={stopRun} />}
+      <ToolbarButton icon={FlaskConical} label={sample ? 'Exit sample' : 'Sample board'} onClick={toggleSample} disabled={busy || waiting} />
+    </>
+  );
+
+  const toolbar = (
+    <div role="toolbar" aria-label="Upload settings" className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+      <label className={`flex max-w-full items-center gap-2 rounded-md border bg-slate-950 pl-2 ${a.border}`}>
+        <Cpu className={`h-4 w-4 shrink-0 ${a.text}`} aria-hidden="true" />
+        <select
+          aria-label="Board preset"
+          value={sample ? SAMPLE_BOARD_ID : boardId}
+          onChange={(e) => onBoardChange(e.target.value)}
+          disabled={busy || sample}
+          title={sample ? SAMPLE_REASON : 'Board preset'}
+          className="min-w-0 max-w-full bg-slate-950 py-1.5 pr-1 text-xs font-bold text-slate-100"
+        >
+          {ARDUINO_BOARD_IDS.map((id) => <option key={id} value={id}>{ARDUINO_BOARDS[id].name}</option>)}
+        </select>
+      </label>
+      <ToolbarSeparator />
+      {ACTIONS.map(([key, label, icon]) => (
+        <ToolbarButton key={key} icon={icon} label={label} active={action === key} onClick={() => onActionChange(key)} disabled={busy} />
+      ))}
+      <ToolbarSeparator />
+      <ToolbarButton icon={FolderOpen} label="Load .hex or .bin" onClick={() => fileRef.current?.click()} disabled={busy || sample} title={sample ? SAMPLE_REASON : 'Open a compiled sketch'} />
+      <input ref={fileRef} type="file" accept=".hex,.bin" aria-label="Sketch file" className="hidden" onChange={onFile} disabled={busy || sample} />
+    </div>
+  );
+
+  const boardData = action === 'read' ? readResult?.data : action === 'verify' ? verifyResult?.data : readResult?.data || verifyResult?.data;
+  const boardBase = boardData && boardData === verifyResult?.data ? verifyResult.start : 0;
+  const views = [['sketch', 'Sketch hex'], ['board', 'Board flash'], ['cli', 'avrdude']];
 
   return (
-    <div className="flex flex-col gap-4 p-4 text-slate-200 text-xs font-mono bg-slate-950 h-full overflow-auto">
-      <div className="flex items-start gap-3">
-        <Cpu className="w-6 h-6 text-cyan-400 shrink-0 mt-0.5" />
-        <div>
-          <div className="text-sm font-bold text-slate-100">Arduino Bootloader Uploader</div>
-          <div className="text-slate-400 leading-relaxed">
-            Writes a sketch through the bootloader already on the board, over its own serial port. No programmer, no ISP wiring,
-            no chip erase. Write, read back and compare, then start the sketch.
-          </div>
-        </div>
-      </div>
-
-      {!hasSerial && (
-        <div className="flex gap-2 border border-amber-700/60 bg-amber-950/40 text-amber-200 p-3 rounded">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
+    <ProductShell
+      title="Arduino Bootloader Uploader"
+      subtitle="Upload, verify and read back sketches over the board's own serial bootloader"
+      icon={Cpu}
+      accent="orange"
+      surface="grid"
+      brand="AVR-BOOT"
+      status={arduinoLamp({ sample, hasSerial, lost, busy, progress, waiting, status, image, planError })}
+      actions={actions}
+      toolbar={toolbar}
+      footer={(
+        <>
+          <span>{board.name}</span>
+          <span>{isAvr109 ? 'AVR109' : `STK500v1 at ${board.baud}`}</span>
+          <span>Never writes fuses, EEPROM or the bootloader. For ISP use the AVR ISP tool.</span>
+        </>
+      )}
+    >
+      {sample && <DemoBanner>Sample board: the sketch, output and flash contents are made up. No serial port is used.</DemoBanner>}
+      {!hasSerial && !sample && (
+        <div className="flex shrink-0 gap-2 rounded border border-amber-500/50 bg-amber-500/10 p-2 text-amber-200">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
           Web Serial is not available here. Use Chrome or Edge on desktop, from https:// or localhost.
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <section className="border border-slate-800 rounded p-3 bg-slate-900/40 flex flex-col gap-2">
-          <div className="text-slate-400 uppercase tracking-wider">1. Board</div>
-          <select
-            aria-label="Board preset"
-            value={boardId}
-            onChange={(e) => onBoardChange(e.target.value)}
-            disabled={busy}
-            className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-slate-100"
-          >
-            {ARDUINO_BOARD_IDS.map((id) => (
-              <option key={id} value={id}>{ARDUINO_BOARDS[id].name}</option>
-            ))}
-          </select>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-slate-300">
-            <dt className="text-slate-500">Protocol</dt>
-            <dd>{isAvr109 ? 'AVR109 (Caterina)' : 'STK500v1 (Optiboot / ATmegaBOOT)'}</dd>
-            <dt className="text-slate-500">Bootloader</dt>
-            <dd>{board.bootloader}</dd>
-            <dt className="text-slate-500">Baud</dt>
-            <dd>{isAvr109 ? `${board.baud} (ignored by USB; 1200 for the touch)` : board.baud}</dd>
-            <dt className="text-slate-500">Signature</dt>
-            <dd>{isAvr109 ? `${hexSig(board.signature)} (datasheet; AVR109 cannot read it)` : hexSig(board.signature)}</dd>
-            <dt className="text-slate-500">Flash</dt>
-            <dd>{board.flashSize} bytes, page {board.pageSize} bytes</dd>
-            <dt className="text-slate-500">Sketch area</dt>
-            <dd>0x0000 to {hex(board.appLimit)} (bootloader above)</dd>
-          </dl>
-          {isAvr109 && (
-            <div className="text-slate-400 leading-relaxed">
-              Caterina boards need two picks. The 1200-baud touch restarts the board as a new serial port, so the browser
-              will ask again: choose the bootloader port in step 2.
-            </div>
-          )}
-        </section>
+      <FlashMap board={board} usage={usage} hasImage={!!image} />
 
-        <section className="border border-slate-800 rounded p-3 bg-slate-900/40 flex flex-col gap-2">
-          <div className="text-slate-400 uppercase tracking-wider">2. Firmware</div>
-          <label className="flex items-center gap-2 cursor-pointer text-cyan-300 hover:text-cyan-200">
-            <Upload className="w-4 h-4" />
-            <span>Load .hex or .bin</span>
-            <input type="file" accept=".hex,.bin" className="hidden" onChange={onFile} disabled={busy} />
-          </label>
-          {fileError && <div className="text-rose-300">{fileError}</div>}
-          {image && (
-            <div className="text-slate-300 leading-relaxed">
-              <div>{image.name} ({image.type})</div>
-              <div>{image.data.length} bytes, 0x{(image.startAddress || 0).toString(16).toUpperCase().padStart(4, '0')} to {hex(endAddress)}</div>
-              {bytesHint && <div className="text-slate-500">{bytesHint}</div>}
-              {planError && <div className="text-rose-300 mt-1">{planError}</div>}
-            </div>
-          )}
-          {!image && (
-            <div className="text-slate-500">No file loaded. Intel HEX (.hex) is the usual Arduino IDE export; raw .bin is written from address 0.</div>
-          )}
-          <div className="text-slate-500 leading-relaxed mt-1">
-            UF2 files are parsed by the shared loader but are not checked against this board's family here, so pick .hex or .bin for these boards.
+      <div
+        className={`grid shrink-0 grid-cols-1 overflow-hidden rounded-lg border bg-slate-950 @md:min-h-[13rem] @md:flex-1 @md:basis-0 @md:grid-cols-[17rem_minmax(0,1fr)] @md:grid-rows-[minmax(0,1fr)] ${dragging ? a.border : 'border-slate-800'}`}
+        onDragOver={(e) => { e.preventDefault(); if (!busy && !sample) setDragging(true); }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => { e.preventDefault(); setDragging(false); loadFile(e.dataTransfer.files?.[0]); }}
+      >
+        <aside className="flex min-h-0 min-w-0 flex-col gap-3 overflow-auto border-b border-slate-800 bg-slate-900/60 p-3 @md:border-b-0 @md:border-r">
+          <div>
+            <h3 className={`${HEADING} mb-1`}>Sketch</h3>
+            {image ? (
+              <div className="leading-relaxed">
+                <div className={`break-all text-sm font-bold ${a.text}`}>{image.name}</div>
+                <div className="text-slate-100">{image.type}, {image.data.length} bytes</div>
+                <div className="text-slate-300">{hex(image.startAddress || 0)} to {hex(usage.end)}</div>
+                {!!pageBytes && <div className="text-slate-300">{pageBytes / board.pageSize} pages ({pageBytes} bytes) to write</div>}
+              </div>
+            ) : (
+              <div className="text-slate-300">No file loaded.</div>
+            )}
+            {fileError && !sample && <div role="alert" className="mt-1 leading-relaxed text-rose-300">{fileError}</div>}
+            {planError && <div role="alert" className="mt-1 leading-relaxed text-rose-300">{planError}</div>}
           </div>
-        </section>
+          <div>
+            <h3 className={`${HEADING} mb-1`}>Board</h3>
+            <BoardFacts board={board} />
+          </div>
+          {isAvr109 && (
+            <p className="leading-relaxed text-slate-300">
+              Caterina boards need two port picks. The 1200-baud touch restarts the board as a new serial port: choose
+              that bootloader port in step 2.
+            </p>
+          )}
+        </aside>
+
+        <div className="flex min-h-0 min-w-0 flex-col">
+          <div role="tablist" aria-label="Viewer" className="flex shrink-0 flex-wrap border-b border-slate-800 bg-slate-900/70">
+            {views.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={view === key}
+                onClick={() => setView(key)}
+                className={`border-b-2 px-3 py-1.5 font-bold uppercase tracking-wide ${view === key ? `border-current ${a.text}` : 'border-transparent text-slate-300 hover:text-slate-50'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex min-h-[16rem] flex-col gap-2 p-3 @md:min-h-0 @md:flex-1 @md:overflow-auto">
+            {view === 'sketch' && (image ? (
+              <HexView data={image.data} base={image.startAddress || 0} />
+            ) : (
+              <EmptyState
+                icon={Cpu}
+                title="Load a compiled sketch"
+                body="Drop a .hex or .bin here. In the Arduino IDE, Sketch > Export Compiled Binary writes the .hex next to your sketch. Then plug in the board."
+                action={<>
+                  <ToolbarButton icon={FolderOpen} label="Choose file" onClick={() => fileRef.current?.click()} />
+                  <ToolbarButton icon={FlaskConical} label="Load sample board" onClick={toggleSample} />
+                </>}
+              />
+            ))}
+            {view === 'board' && (boardData ? (
+              <>
+                {readResult && boardData === readResult.data && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-slate-100">Read-back: {readResult.data.length} bytes</span>
+                    <ToolbarButton icon={Download} label="Save .bin" onClick={() => download(`${readResult.name}-readback.bin`, readResult.data)} />
+                    <ToolbarButton icon={Download} label="Save .hex" onClick={() => download(`${readResult.name}-readback.hex`, toIntelHex(readResult.data, 0), 'text/plain')} />
+                  </div>
+                )}
+                {boardData === verifyResult?.data && (
+                  <div className={verifyResult.match ? 'text-emerald-300' : 'text-rose-300'}>
+                    {verifyResult.match ? 'No differences from the sketch file.' : `${verifyResult.mismatches} bytes differ from the sketch file (highlighted).`}
+                  </div>
+                )}
+                <HexView
+                  data={boardData}
+                  base={boardBase}
+                  expected={image?.data}
+                  expectedBase={image?.startAddress || 0}
+                  jumpTo={boardData === verifyResult?.data ? verifyResult.firstAddr : null}
+                />
+              </>
+            ) : (
+              <EmptyState
+                icon={Download}
+                title="Nothing read from a board yet"
+                body="Run Read flash back to dump the whole flash, or Verify only to compare the board with your file."
+              />
+            ))}
+            {view === 'cli' && (
+              <div className="flex flex-col gap-2">
+                <h3 className={HEADING}>Same job with avrdude</h3>
+                <pre aria-label="avrdude command" className="whitespace-pre-wrap break-all rounded border border-slate-700 bg-slate-900 p-3 text-slate-100">{command}</pre>
+                <div><ToolbarButton icon={Copy} label="Copy command" onClick={() => copy(command)} /></div>
+                <p className="leading-relaxed text-slate-300">
+                  Replace PORT with your port (for example COM5 or /dev/ttyUSB0).
+                  {isAvr109 ? ' On a Caterina board do the 1200-baud touch first and use the bootloader port.' : ''}
+                  {action === 'program' ? ' -D skips the chip erase; the bootloader erases each page as it writes.' : ''}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
-      <section className="border border-slate-800 rounded p-3 bg-slate-900/40 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-slate-400 uppercase tracking-wider mr-2">3. Action</span>
-          <button
-            type="button"
-            onClick={() => setAction('program')}
-            disabled={busy}
-            className={`px-3 py-1.5 rounded border ${action === 'program' ? 'border-cyan-500 bg-cyan-950/60 text-cyan-200' : 'border-slate-700 text-slate-300 hover:border-slate-500'}`}
-          >
-            Write and verify sketch
-          </button>
-          <button
-            type="button"
-            onClick={() => setAction('read')}
-            disabled={busy}
-            className={`px-3 py-1.5 rounded border ${action === 'read' ? 'border-cyan-500 bg-cyan-950/60 text-cyan-200' : 'border-slate-700 text-slate-300 hover:border-slate-500'}`}
-          >
-            Read flash back
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {!isAvr109 && (
-            <button
-              type="button"
-              onClick={runStk}
-              disabled={!canRun || !hasSerial}
-              className="flex items-center gap-2 px-4 py-2 rounded bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold"
-            >
-              <Zap className="w-4 h-4" />
-              {action === 'program' ? 'Program board' : 'Read flash'}
-            </button>
-          )}
-
-          {isAvr109 && !awaitingBootPort && (
-            <button
-              type="button"
-              onClick={touchAvr}
-              disabled={busy || !hasSerial}
-              className="flex items-center gap-2 px-4 py-2 rounded bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold"
-            >
-              <Usb className="w-4 h-4" />
-              Step 1: start bootloader (1200-baud touch)
-            </button>
-          )}
-
-          {isAvr109 && awaitingBootPort && (
-            <>
-              <button
-                type="button"
-                onClick={runAvrStep2}
-                disabled={!canRun || !hasSerial}
-                className="flex items-center gap-2 px-4 py-2 rounded bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold"
-              >
-                <Zap className="w-4 h-4" />
-                {action === 'program' ? 'Step 2: choose bootloader port and program' : 'Step 2: choose bootloader port and read'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setAwaitingBootPort(false)}
-                disabled={busy}
-                className="px-3 py-2 rounded border border-slate-700 text-slate-300 hover:border-slate-500"
-              >
-                Cancel
-              </button>
-            </>
-          )}
-
-          {busy && (
-            <button
-              type="button"
-              onClick={stopRun}
-              className="flex items-center gap-2 px-3 py-2 rounded border border-rose-700 text-rose-300 hover:bg-rose-950/40"
-            >
-              <Square className="w-3.5 h-3.5" />
-              Stop
-            </button>
-          )}
-        </div>
-
-        {progress && (
-          <div className="flex flex-col gap-1">
-            <div className="text-slate-400">
-              {PHASE_LABEL[progress.phase] || 'Working'} page {progress.done} of {progress.total}
-            </div>
-            <div className="h-2 w-full bg-slate-800 rounded overflow-hidden">
-              <div
-                className="h-full bg-cyan-500 transition-all"
-                style={{ width: `${progress.total ? Math.round((progress.done / progress.total) * 100) : 0}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {status && (
-          <div
-            role="status"
-            className={`flex gap-2 items-start p-2 rounded border ${
-              status.kind === 'ok'
-                ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-200'
-                : status.kind === 'err'
-                  ? 'border-rose-700/60 bg-rose-950/40 text-rose-200'
-                  : 'border-slate-700 bg-slate-900 text-slate-300'
-            }`}
-          >
-            {status.kind === 'ok' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : status.kind === 'err' ? <AlertTriangle className="w-4 h-4 shrink-0" /> : null}
-            <span className="leading-relaxed">{status.text}</span>
-          </div>
-        )}
-
-        {readResult && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-slate-400">Read-back: {readResult.data.length} bytes</span>
-            <button
-              type="button"
-              onClick={() => download(`${readResult.name}-readback.bin`, readResult.data)}
-              className="flex items-center gap-1 px-3 py-1.5 rounded border border-slate-700 hover:border-cyan-600 text-slate-200"
-            >
-              <Download className="w-3.5 h-3.5" /> .bin
-            </button>
-            <button
-              type="button"
-              onClick={() => download(`${readResult.name}-readback.hex`, toIntelHex(readResult.data, 0), 'text/plain')}
-              className="flex items-center gap-1 px-3 py-1.5 rounded border border-slate-700 hover:border-cyan-600 text-slate-200"
-            >
-              <Download className="w-3.5 h-3.5" /> .hex
-            </button>
-          </div>
-        )}
-      </section>
-
-      <section className="border border-slate-800 rounded p-3 bg-slate-900/40 flex flex-col gap-2">
-        <div className="text-slate-400 uppercase tracking-wider">Log</div>
-        <pre className="bg-slate-950 border border-slate-800 rounded p-2 h-40 overflow-auto text-slate-300 whitespace-pre-wrap">
-          {logLines.length ? logLines.join('\n') : 'No activity yet.'}
-        </pre>
-      </section>
-
-      <section className="text-slate-500 leading-relaxed">
-        Not done here: ISP programming, fuses, EEPROM, bootloader updates and Caterina signature checks (AVR109 has no signature
-        command). Verification compares every written page with a read-back; nothing is reported as verified unless that pass matched.
-      </section>
-    </div>
+      <OutputConsole
+        status={status}
+        bars={bars}
+        lines={lines}
+        onCopy={() => copy(lines.join('\n'))}
+        onSave={() => download(sample ? 'sample-upload-log.txt' : 'arduino-upload-log.txt', `${lines.join('\n')}\n`, 'text/plain')}
+        onClear={sample ? undefined : () => setLogLines([])}
+      />
+    </ProductShell>
   );
 }

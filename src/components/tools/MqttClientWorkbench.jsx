@@ -1,14 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Radio, Send, Pause, Play, Trash2, Download, Save } from 'lucide-react';
+import { Download, FlaskConical, Maximize2, Minimize2, Pause, Play, Plug, Radio, Save, Settings2, Trash2, Unplug } from 'lucide-react';
+import { ProductShell, SplitPane, EmptyState, ToolbarButton } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
 import {
   MqttClient, brokerUrlError, mixedContentWarning, topicFilterError, topicNameError,
-  loadProfiles, saveProfiles, prettyJson, hexDump, payloadToText, bytesToBase64, toBytes, parseHex,
+  loadProfiles, saveProfiles, toBytes, parseHex,
 } from '../../utils/mqttClient.js';
+import { branchPaths, buildLogExport, buildTopicRows, foldTopics, scrubSecret } from '../../utils/mqttClientView.js';
+import { SAMPLE_CONNECTION, SAMPLE_LOG, SAMPLE_SELECTED_TOPIC, SAMPLE_SUBSCRIPTIONS, sampleMessages } from '../../data/samples/mqtt-clientSample.js';
+import { confirmAction } from '../../utils/sessionLog';
+import {
+  FIELD, LABEL, TopicTree, Subscriptions, TopicDetail, PublishPanel, MessageLog, SessionLog, Guide,
+} from './MqttClientViews';
 
 /**
  * MQTT 3.1.1 client over WebSocket. Browsers cannot open raw TCP, so the broker must expose
  * MQTT on a WebSocket listener (ws:// or wss://). Everything shown comes from the broker
- * connection; nothing is simulated.
+ * connection, except the clearly labelled example session.
  */
 
 const MAX_MESSAGES = 1000;
@@ -16,171 +24,43 @@ const MAX_TOPICS = 5000;
 const MAX_QUEUE = 5000;
 const FLUSH_MS = 250;
 const PUBLIC_BROKER_HOSTS = ['broker.hivemq.com', 'test.mosquitto.org'];
+const SAMPLE_REASON = 'Example session: exit it to use a broker.';
 
 const PRESETS = [
   { name: 'HiveMQ public (wss)', url: 'wss://broker.hivemq.com:8884/mqtt' },
   { name: 'Mosquitto test (wss)', url: 'wss://test.mosquitto.org:8081' },
   { name: 'Local Mosquitto (ws)', url: 'ws://localhost:9001' },
 ];
-
-const FILTER_CHIPS = ['#', 'homeassistant/#', 'tele/#', 'stat/#', 'zigbee2mqtt/#', '$SYS/#'];
-
-const HINTS = [
-  {
-    title: 'Home Assistant',
-    body: 'The MQTT integration reads discovery configs under homeassistant/<component>/.../config and the state topics those configs name. Subscribe to homeassistant/# to see discovery, or to a device state topic to watch its values.',
-    filters: ['homeassistant/#'],
-  },
-  {
-    title: 'Tasmota',
-    body: 'Tasmota publishes telemetry to tele/<topic>/SENSOR and tele/<topic>/LWT (Online or Offline), and command results to stat/<topic>/RESULT. Commands go to cmnd/<topic>/<Command>, for example cmnd/plug/POWER with payload ON, OFF or TOGGLE.',
-    filters: ['tele/#', 'stat/#'],
-  },
-  {
-    title: 'zigbee2mqtt',
-    body: 'zigbee2mqtt publishes device state as JSON under zigbee2mqtt/<friendly name>, and bridge information under zigbee2mqtt/bridge/#. Control a device by publishing JSON such as {"state":"ON"} to zigbee2mqtt/<friendly name>/set.',
-    filters: ['zigbee2mqtt/#'],
-  },
-];
-
-const inputCls = 'w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs font-mono text-gray-200 focus:outline-none focus:border-cyan-700';
-const btnCls = 'px-2.5 py-1 rounded text-xs border border-slate-700 bg-slate-800 hover:bg-slate-700 text-gray-200 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1';
-const cardCls = 'bg-slate-950 border border-slate-800 rounded p-3 min-w-0';
-const labelCls = 'block text-[10px] uppercase tracking-wide text-slate-500 mb-0.5';
-const STATE_STYLE = {
-  connected: 'bg-emerald-900/40 text-emerald-300 border-emerald-800',
-  connecting: 'bg-amber-900/40 text-amber-300 border-amber-800',
-  disconnected: 'bg-slate-800 text-slate-400 border-slate-700',
-};
+const TABS = [['publish', 'Publish'], ['log', 'Message log'], ['session', 'Session log'], ['guide', 'Guide']];
 
 const newClientId = () => `usbtool-${Math.random().toString(16).slice(2, 10)}`;
 const defaultForm = () => ({
-  url: PRESETS[0].url, clientId: newClientId(), username: '', password: '', savePassword: false,
+  url: PRESETS[0].url, clientId: newClientId(), username: '', password: '',
   keepAlive: '60', cleanSession: true,
   willOn: false, willTopic: '', willMessage: '', willQos: 0, willRetain: false,
 });
+const EMPTY_PUBLISH = { topic: '', payload: '', format: 'text', qos: 0, retain: false };
+const storage = () => (typeof window !== 'undefined' ? window.localStorage : undefined);
 
-const fmtTime = (t) => new Date(t).toLocaleTimeString([], { hour12: false });
-
-function looksBinary(bytes) {
-  const n = Math.min(bytes.length, 256);
-  let ctrl = 0;
-  for (let i = 0; i < n; i++) {
-    const b = bytes[i];
-    if ((b < 0x09) || (b > 0x0d && b < 0x20) || b === 0x7f) ctrl++;
-  }
-  return n > 0 && ctrl / n > 0.1;
+/** The status lamp for the current state. SAMPLE wins over everything. */
+export function mqttLamp({ sample, state, failed }) {
+  if (sample) return { state: 'idle', label: 'SAMPLE' };
+  if (state === 'connected') return { state: 'ready', label: 'CONNECTED' };
+  if (state === 'connecting') return { state: 'busy', label: 'CONNECTING' };
+  return { state: failed ? 'error' : 'offline', label: 'DISCONNECTED' };
 }
 
-function previewText(bytes) {
-  if (bytes.length === 0) return '(empty payload)';
-  if (looksBinary(bytes)) return `<binary, ${bytes.length} bytes>`;
-  return payloadToText(bytes.subarray(0, 300)).replace(/\s+/g, ' ').slice(0, 160);
-}
+const sampleSession = () => {
+  const messages = sampleMessages();
+  return { messages, topics: foldTopics(new Map(), messages), subs: SAMPLE_SUBSCRIPTIONS, log: SAMPLE_LOG };
+};
 
-function foldTopics(prev, batch) {
-  let next = null;
-  let size = prev.size;
-  for (const m of batch) {
-    if (m.direction !== 'in') continue;
-    const cur = prev.get(m.topic);
-    if (!cur && size >= MAX_TOPICS) continue;
-    if (!next) next = new Map(prev);
-    if (!cur) size++;
-    next.set(m.topic, {
-      topic: m.topic,
-      count: (cur?.count ?? 0) + 1,
-      last: m,
-      firstSeen: cur?.firstSeen ?? m.time,
-    });
-  }
-  return next ?? prev;
-}
-
-function buildTopicRows(entries) {
-  const root = { name: '', children: new Map(), entry: null };
-  for (const e of entries) {
-    let node = root;
-    for (const part of e.topic.split('/')) {
-      if (!node.children.has(part)) node.children.set(part, { name: part, children: new Map(), entry: null });
-      node = node.children.get(part);
-    }
-    node.entry = e;
-  }
-  const rows = [];
-  const walk = (node, depth, prefix) => {
-    const kids = [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name));
-    for (const k of kids) {
-      const full = prefix ? `${prefix}/${k.name}` : k.name;
-      rows.push({ depth, name: k.name, full, entry: k.entry });
-      walk(k, depth + 1, full);
-    }
-  };
-  walk(root, 0, '');
-  return rows;
-}
-
-function PayloadView({ bytes, mode }) {
-  if (bytes.length === 0) return <div className="text-[11px] text-slate-500 italic">Empty payload</div>;
-  if (mode === 'hex') {
-    return <pre className="whitespace-pre overflow-auto max-h-64 text-[11px] font-mono text-gray-300">{hexDump(bytes)}</pre>;
-  }
-  if (mode === 'json') {
-    const pretty = prettyJson(bytes);
-    if (pretty !== null) return <pre className="whitespace-pre-wrap break-all max-h-64 overflow-auto text-[11px] font-mono text-emerald-200">{pretty}</pre>;
-    return (
-      <>
-        <div className="text-[10px] text-amber-400 mb-1">Not valid JSON; showing the text.</div>
-        <pre className="whitespace-pre-wrap break-all max-h-64 overflow-auto text-[11px] font-mono text-gray-200">{payloadToText(bytes)}</pre>
-      </>
-    );
-  }
-  return <pre className="whitespace-pre-wrap break-all max-h-64 overflow-auto text-[11px] font-mono text-gray-200">{looksBinary(bytes) ? `${hexDump(bytes, 256)}` : payloadToText(bytes)}</pre>;
-}
-
-function MessageRow({ m, mode }) {
-  const out = m.direction === 'out';
-  return (
-    <details className="border-b border-slate-900 py-1">
-      <summary className="cursor-pointer flex items-center gap-2 text-[11px] font-mono min-w-0">
-        <span className="text-slate-600 shrink-0">{fmtTime(m.time)}</span>
-        <span className={`shrink-0 px-1 rounded text-[9px] ${out ? 'bg-amber-900/40 text-amber-300' : 'bg-slate-800 text-slate-400'}`}>{out ? 'OUT' : 'IN'}</span>
-        <span className="text-cyan-300 shrink-0 max-w-[40%] truncate">{m.topic}</span>
-        <span className="text-slate-500 shrink-0">QoS {m.qos}</span>
-        {m.retain && <span className="shrink-0 px-1 rounded text-[9px] bg-purple-900/50 text-purple-300">RET</span>}
-        <span className="text-gray-400 truncate min-w-0">{previewText(m.payload)}</span>
-      </summary>
-      <div className="mt-1 ml-4 bg-slate-900 rounded p-2">
-        <PayloadView bytes={m.payload} mode={mode} />
-      </div>
-    </details>
-  );
-}
-
-function Hints({ onPick }) {
-  return (
-    <div className="space-y-2">
-      {HINTS.map((h) => (
-        <div key={h.title} className="text-[11px] text-gray-400">
-          <div className="text-gray-200 font-semibold">{h.title}</div>
-          <div className="leading-snug">{h.body}</div>
-          <div className="flex flex-wrap gap-1 mt-1">
-            {h.filters.map((f) => (
-              <button key={f} onClick={() => onPick(f)} className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 hover:bg-slate-700 text-cyan-300">
-                subscribe {f}
-              </button>
-            ))}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-export default function MqttClientWorkbench({ onLogMessage } = {}) {
+/** initialSample / initialTab exist for tests. */
+export default function MqttClientWorkbench({ onLogMessage, initialSample = false, initialTab = 'publish' } = {}) {
   const [form, setForm] = useState(defaultForm);
   const [profiles, setProfiles] = useState([]);
   const [profileName, setProfileName] = useState('');
+  const [saveName, setSaveName] = useState('');
   const [status, setStatus] = useState({ state: 'disconnected', detail: '' });
   const [error, setError] = useState('');
   const [subs, setSubs] = useState([]);
@@ -196,22 +76,31 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
   const pausedRef = useRef(false);
   const queueRef = useRef([]);
   const droppedRef = useRef(0);
-  const [view, setView] = useState('log');
+  const seqRef = useRef(0);
+  const [sample, setSample] = useState(() => (initialSample ? sampleSession() : null));
+  const [selection, setSelection] = useState(() => (initialSample ? { topic: SAMPLE_SELECTED_TOPIC, seq: null } : null));
+  const [collapsed, setCollapsed] = useState(() => new Set());
   const [search, setSearch] = useState('');
-  const [payloadMode, setPayloadMode] = useState('text');
-  const [pubTopic, setPubTopic] = useState('');
-  const [pubPayload, setPubPayload] = useState('');
-  const [pubFormat, setPubFormat] = useState('text');
-  const [pubQos, setPubQos] = useState(0);
-  const [pubRetain, setPubRetain] = useState(false);
+  const [payloadMode, setPayloadMode] = useState('auto');
+  const [pub, setPub] = useState(EMPTY_PUBLISH);
   const [pubResult, setPubResult] = useState(null);
-  const [saveName, setSaveName] = useState('');
   const [sessionLog, setSessionLog] = useState([]);
+  const [tab, setTab] = useState(initialTab);
+  const [tallDock, setTallDock] = useState(false);
+  const [settings, setSettings] = useState(false);
   const clientRef = useRef(null);
+  const passwordRef = useRef('');
+  const connectedUrlRef = useRef('');
+  const keptPub = useRef(EMPTY_PUBLISH);
 
   // Profiles are read from localStorage after mount only (no storage access during render).
+  // Writing them straight back erases any password an older version stored.
   useEffect(() => {
-    setProfiles(loadProfiles(typeof window !== 'undefined' ? window.localStorage : undefined));
+    const list = loadProfiles(storage());
+    if (list.length) {
+      try { saveProfiles(storage(), list); } catch { /* storage blocked or full */ }
+    }
+    setProfiles(list);
   }, []);
 
   // Incoming and outgoing messages are queued and applied in batches, so a busy broker does not re-render per packet.
@@ -230,7 +119,7 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
         const all = prev.concat(batch);
         return all.length > MAX_MESSAGES ? all.slice(all.length - MAX_MESSAGES) : all;
       });
-      setTopics((prev) => foldTopics(prev, batch));
+      setTopics((prev) => foldTopics(prev, batch, MAX_TOPICS));
     }, FLUSH_MS);
     return () => {
       clearInterval(id);
@@ -243,13 +132,17 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
       droppedRef.current += 1;
       return;
     }
-    queueRef.current.push(m);
+    seqRef.current += 1;
+    queueRef.current.push({ ...m, seq: seqRef.current });
   };
 
+  const clean = (text) => scrubSecret(text, passwordRef.current);
+
   const logLine = (text, level = 'info') => {
-    setSessionLog((prev) => [...prev.slice(-199), { t: Date.now(), text, level }]);
+    const line = clean(text);
+    setSessionLog((prev) => [...prev.slice(-199), { t: Date.now(), text: line, level }]);
     try {
-      onLogMessage?.(`MQTT: ${text}`, level);
+      onLogMessage?.(`MQTT: ${line}`, level);
     } catch {
       /* the host log is optional */
     }
@@ -275,6 +168,7 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
   };
 
   const connect = async () => {
+    if (sample) return;
     setError('');
     const url = form.url.trim();
     const urlErr = brokerUrlError(url);
@@ -283,14 +177,29 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
       return;
     }
     const keepAlive = Number(form.keepAlive);
-    if (!Number.isInteger(keepAlive) || keepAlive < 0 || keepAlive > 65535) {
+    if (String(form.keepAlive).trim() === '' || !Number.isInteger(keepAlive) || keepAlive < 0 || keepAlive > 65535) {
       setError('Keep-alive must be a whole number of seconds from 0 to 65535');
+      setSettings(true);
       return;
     }
-    const will = form.willOn && form.willTopic.trim()
-      ? { topic: form.willTopic.trim(), payload: form.willMessage, qos: Number(form.willQos), retain: form.willRetain }
-      : null;
+    let will = null;
+    if (form.willOn) {
+      const topic = form.willTopic.trim();
+      const willError = topicNameError(topic);
+      if (willError) {
+        setError(`Last will: ${willError}. Enter a will topic or untick Last will.`);
+        setSettings(true);
+        return;
+      }
+      will = { topic, payload: form.willMessage, qos: Number(form.willQos), retain: form.willRetain };
+    }
+    if (form.password && !form.username) {
+      setError('MQTT 3.1.1 does not allow a password without a user name');
+      return;
+    }
     clientRef.current?.disconnect();
+    passwordRef.current = form.password;
+    connectedUrlRef.current = url;
     const client = new MqttClient({
       url,
       clientId: form.clientId.trim(),
@@ -301,7 +210,7 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
       will,
       onStatus: (state, detail) => {
         if (clientRef.current !== client) return;
-        setStatus({ state, detail: detail ?? '' });
+        setStatus({ state, detail: clean(detail) });
         if (state === 'connected') {
           for (const s of subsRef.current) applySubscription(client, s.filter, s.qos);
         }
@@ -316,7 +225,8 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
     try {
       await client.connect();
     } catch (e) {
-      setError(e.message);
+      // "Disconnected" means the user cancelled.
+      if (e.message !== 'Disconnected') setError(clean(e.message));
     }
   };
 
@@ -324,7 +234,11 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
     clientRef.current?.disconnect();
   };
 
+  const connected = status.state === 'connected';
+  const busy = status.state !== 'disconnected';
+
   const addSubscription = () => {
+    if (sample) return;
     const filter = subFilter.trim();
     const err = topicFilterError(filter);
     if (err) {
@@ -343,6 +257,7 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
   };
 
   const removeSubscription = (filter) => {
+    if (sample) return;
     setSubs((prev) => prev.filter((s) => s.filter !== filter));
     const client = clientRef.current;
     if (client && client.state === 'connected') {
@@ -350,14 +265,21 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
     }
   };
 
+  const send = async (topic, bytes, qos, retain) => {
+    const client = clientRef.current;
+    const r = await client.publish(topic, bytes, { qos, retain });
+    enqueue({ direction: 'out', topic, payload: bytes, qos, retain, dup: false, time: Date.now() });
+    return r;
+  };
+
   const publish = async () => {
     const client = clientRef.current;
     setPubResult(null);
-    if (!client || client.state !== 'connected') {
+    if (sample || !client || client.state !== 'connected') {
       setPubResult({ ok: false, text: 'Not connected' });
       return;
     }
-    const topic = pubTopic.trim();
+    const topic = pub.topic.trim();
     const topicErr = topicNameError(topic);
     if (topicErr) {
       setPubResult({ ok: false, text: topicErr });
@@ -365,20 +287,31 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
     }
     let bytes;
     try {
-      bytes = pubFormat === 'hex' ? parseHex(pubPayload) : toBytes(pubPayload);
+      bytes = pub.format === 'hex' ? parseHex(pub.payload) : toBytes(pub.payload);
     } catch (e) {
       setPubResult({ ok: false, text: e.message });
       return;
     }
     try {
-      const r = await client.publish(topic, bytes, { qos: pubQos, retain: pubRetain });
-      enqueue({ direction: 'out', topic, payload: bytes, qos: pubQos, retain: pubRetain, dup: false, time: Date.now() });
+      const r = await send(topic, bytes, pub.qos, pub.retain);
       setPubResult({
         ok: true,
-        text: `Published to ${topic} (QoS ${pubQos}${pubRetain ? ', retained' : ''}${pubQos ? `, packet ${r.packetId}` : ''})`,
+        text: `Published to ${topic} (QoS ${pub.qos}${pub.retain ? ', retained' : ''}${pub.qos ? `, packet ${r.packetId}` : ''})`,
       });
     } catch (e) {
-      setPubResult({ ok: false, text: e.message });
+      setPubResult({ ok: false, text: clean(e.message) });
+    }
+  };
+
+  const clearRetained = async (topic) => {
+    if (sample || clientRef.current?.state !== 'connected' || topicNameError(topic)) return;
+    if (!confirmAction(`Clear the retained message on ${topic}?\nThis publishes an empty retained payload to the broker.`, 'MQTT')) return;
+    try {
+      await send(topic, new Uint8Array(0), 1, true);
+      logLine(`Cleared the retained message on ${topic}`);
+    } catch (e) {
+      logLine(`Clearing ${topic} failed: ${e.message}`, 'error');
+      setError(clean(e.message));
     }
   };
 
@@ -389,6 +322,7 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
     setDropped(0);
     setMessages([]);
     setTopics(new Map());
+    setSelection(null);
   };
 
   const togglePause = () => {
@@ -397,34 +331,52 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
     setPaused(next);
   };
 
-  const download = (name, text, type) => {
-    const blob = new Blob([text], { type });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
-    a.click();
-    URL.revokeObjectURL(a.href);
+  const toggleSample = () => {
+    setSelection(null);
+    setCollapsed(new Set());
+    setSearch('');
+    setError('');
+    setPubResult(null);
+    setSettings(false);
+    if (sample) {
+      setSample(null);
+      setPub(keptPub.current);
+      return;
+    }
+    if (busy) return;
+    keptPub.current = pub;
+    setPub({ ...EMPTY_PUBLISH, topic: 'home/kitchen/light/set', payload: '{"state":"OFF"}', qos: 1 });
+    setSample(sampleSession());
+    setSelection({ topic: SAMPLE_SELECTED_TOPIC, seq: null });
   };
 
+  // What is on screen: the example session, or the real one (which stays untouched meanwhile).
+  const shownMessages = sample ? sample.messages : messages;
+  const shownTopics = sample ? sample.topics : topics;
+  const shownSubs = sample ? sample.subs : subs;
+  const shownForm = sample ? SAMPLE_CONNECTION : form;
+
   const exportJson = () => {
-    const data = {
-      exportedAt: new Date().toISOString(),
-      broker: form.url.trim(),
-      note: 'Passwords are never included. Only messages currently in the log are exported.',
-      messages: messages.map((m) => ({
-        time: new Date(m.time).toISOString(),
-        direction: m.direction,
-        topic: m.topic,
-        qos: m.qos,
-        retain: !!m.retain,
-        text: payloadToText(m.payload),
-        base64: bytesToBase64(m.payload),
-      })),
-    };
-    download(`mqtt-log-${Date.now()}.json`, JSON.stringify(data, null, 2), 'application/json');
+    const data = buildLogExport({ broker: sample ? SAMPLE_CONNECTION.url : connectedUrlRef.current || form.url, messages: shownMessages, sample: !!sample });
+    const href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = `mqtt-log-${sample ? 'example-' : ''}${Date.now()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
   };
 
   // -- profiles ----------------------------------------------------------
+
+  const storeProfiles = (next) => {
+    try {
+      saveProfiles(storage(), next);
+      setError('');
+    } catch (e) {
+      setError(`Could not save profiles: ${e.message}`);
+    }
+    setProfiles(loadProfiles(storage()));
+  };
 
   const saveProfile = () => {
     const name = saveName.trim();
@@ -432,280 +384,263 @@ export default function MqttClientWorkbench({ onLogMessage } = {}) {
       setError('Give the profile a name first');
       return;
     }
-    const profile = { ...form, name };
-    const next = [...profiles.filter((p) => p.name !== name), profile].sort((a, b) => a.name.localeCompare(b.name));
-    saveProfiles(typeof window !== 'undefined' ? window.localStorage : undefined, next);
-    setProfiles(loadProfiles(typeof window !== 'undefined' ? window.localStorage : undefined));
+    const profile = { ...form, name, subscriptions: subs.map(({ filter, qos }) => ({ filter, qos })) };
+    storeProfiles([...profiles.filter((p) => p.name !== name), profile].sort((a, b) => a.name.localeCompare(b.name)));
     setProfileName(name);
     setSaveName('');
-    setError('');
-    if (!form.savePassword && form.password) {
-      logLine('Profile saved without the password (tick "remember password" to store it)', 'info');
-    }
+    logLine(`Profile "${name}" saved (${profile.subscriptions.length} subscriptions; the password is never saved)`);
   };
 
   const loadProfile = (name) => {
     const p = profiles.find((x) => x.name === name);
     setProfileName(name);
     if (!p) return;
-    setForm({
-      ...defaultForm(),
-      ...p,
-      clientId: p.clientId || newClientId(),
-      password: p.savePassword ? p.password ?? '' : '',
-    });
+    const { subscriptions, ...fields } = p;
+    setForm({ ...defaultForm(), ...fields, clientId: fields.clientId || newClientId(), password: '' });
+    if (Array.isArray(subscriptions) && !busy) {
+      setSubs(subscriptions
+        .filter((s) => !topicFilterError(s?.filter))
+        .map((s) => ({ filter: s.filter, qos: [0, 1, 2].includes(s.qos) ? s.qos : 0, granted: null, status: 'inactive' })));
+    }
   };
 
   const deleteProfile = () => {
-    const next = profiles.filter((p) => p.name !== profileName);
-    saveProfiles(typeof window !== 'undefined' ? window.localStorage : undefined, next);
-    setProfiles(next);
+    if (!profileName || !confirmAction(`Delete the saved profile "${profileName}"?`, 'MQTT')) return;
+    storeProfiles(profiles.filter((p) => p.name !== profileName));
     setProfileName('');
   };
 
   // -- derived view data ---------------------------------------------------
 
   const q = search.trim().toLowerCase();
+  const decoder = useMemo(() => new TextDecoder(), []);
+  const matches = (topic, payload) => topic.toLowerCase().includes(q) || decoder.decode(payload).toLowerCase().includes(q);
+
   const visibleMessages = useMemo(() => {
-    const list = q
-      ? messages.filter((m) => m.topic.toLowerCase().includes(q) || payloadToText(m.payload).toLowerCase().includes(q))
-      : messages;
+    const list = q ? shownMessages.filter((m) => matches(m.topic, m.payload)) : shownMessages;
     return list.slice(-500).reverse();
-  }, [messages, q]);
+  }, [shownMessages, q]);
 
-  const topicRows = useMemo(() => {
-    const entries = [...topics.values()].filter((e) => !q || e.topic.toLowerCase().includes(q) || payloadToText(e.last.payload).toLowerCase().includes(q));
-    return buildTopicRows(entries);
-  }, [topics, q]);
+  const rows = useMemo(() => {
+    const entries = [...shownTopics.values()].filter((e) => !q || matches(e.topic, e.last.payload));
+    return buildTopicRows(entries, collapsed);
+  }, [shownTopics, q, collapsed]);
 
-  const connected = status.state === 'connected';
-  const mixed = typeof window !== 'undefined' ? mixedContentWarning(window.location.protocol, form.url) : null;
-  const publicBroker = PUBLIC_BROKER_HOSTS.some((h) => form.url.includes(h));
+  const selectedTopic = selection?.topic ?? null;
+  const history = useMemo(
+    () => (selectedTopic === null ? [] : shownMessages.filter((m) => m.topic === selectedTopic && m.direction === 'in')),
+    [shownMessages, selectedTopic],
+  );
+  const entry = selectedTopic === null ? undefined : shownTopics.get(selectedTopic);
+  const picked = selection?.seq ? shownMessages.find((m) => m.seq === selection.seq) : undefined;
+  const message = picked ?? entry?.last ?? null;
+  const branch = selectedTopic !== null && !message ? buildTopicRows([...shownTopics.values()]).find((r) => r.path === selectedTopic) : null;
+
+  const lamp = mqttLamp({ sample: !!sample, state: status.state, failed: !!error });
+  const mixed = !sample && typeof window !== 'undefined' ? mixedContentWarning(window.location.protocol, form.url) : null;
+  const publicBroker = !sample && PUBLIC_BROKER_HOSTS.some((h) => form.url.includes(h));
+  const offReason = sample ? SAMPLE_REASON : '';
+  const pubReason = sample ? SAMPLE_REASON : connected ? '' : 'Connect first.';
+
+  const selectTopic = (r) => {
+    setSelection({ topic: r.path, seq: null });
+    if (r.entry) setPub((p) => ({ ...p, topic: r.path }));
+  };
+
+  const actions = (
+    <>
+      {!sample && !busy && <ToolbarButton variant="primary" icon={Plug} label="Connect" onClick={connect} />}
+      {!sample && busy && <ToolbarButton icon={Unplug} label={connected ? 'Disconnect' : 'Cancel'} onClick={disconnect} />}
+      {sample && <ToolbarButton icon={Plug} label="Connect" disabled title={SAMPLE_REASON} />}
+      <ToolbarButton
+        variant={sample ? 'primary' : 'ghost'}
+        icon={FlaskConical}
+        label={sample ? 'Exit example' : 'Load example'}
+        onClick={toggleSample}
+        disabled={!sample && busy}
+        title={!sample && busy ? 'Disconnect first' : undefined}
+      />
+    </>
+  );
+
+  const barField = (label, key, props) => (
+    <label className={`flex min-w-0 items-center gap-1.5 ${props.wrap || ''}`}>
+      <span className={LABEL}>{label}</span>
+      <input aria-label={props.aria} type={props.type} value={shownForm[key]} onChange={setField(key)} disabled={!!sample} autoComplete={props.autoComplete || 'off'} spellCheck={false} placeholder={props.placeholder} className={`${FIELD} ${props.width}`} />
+    </label>
+  );
+
+  const toolbar = (
+    <div role="group" aria-label="Connection profile" className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <select aria-label="Saved profile" value={sample ? '' : profileName} disabled={!!sample} onChange={(e) => loadProfile(e.target.value)} className={`${FIELD} max-w-[11rem]`}>
+        <option value="">{sample ? 'Example profile' : profiles.length ? 'Choose a profile...' : 'No saved profiles'}</option>
+        {profiles.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+      </select>
+      {barField('Broker', 'url', { aria: 'Broker URL', wrap: 'flex-1 basis-72', width: 'w-full' })}
+      {barField('User', 'username', { aria: 'User name', width: 'w-28' })}
+      {barField('Password', 'password', { aria: 'Password', type: 'password', autoComplete: 'new-password', width: 'w-28', placeholder: 'not saved' })}
+      <ToolbarButton icon={Settings2} label="Settings" active={settings} onClick={() => setSettings((v) => !v)} disabled={!!sample} title={offReason || 'Client id, keep-alive, last will, profiles'} />
+    </div>
+  );
+
+  const footer = (
+    <>
+      <span>{shownMessages.length} messages (keeps {MAX_MESSAGES})</span>
+      <span>{shownTopics.size} topics{shownTopics.size >= MAX_TOPICS ? ' (limit reached; new topics are not added)' : ''}</span>
+      {!sample && (paused || dropped > 0) && <span className="text-amber-300">{paused ? `Paused: ${queued} queued` : 'Running'}{dropped ? `, ${dropped} dropped` : ''}</span>}
+      {!sample && !busy && status.detail && <span className="min-w-0 break-all">Last: {status.detail}</span>}
+      <span className="ml-auto text-slate-400">{sample ? 'Example data' : connected ? connectedUrlRef.current : 'No broker connection'}</span>
+    </>
+  );
 
   return (
-    <div className="p-3 space-y-3 text-gray-200 text-sm">
-      <div className="flex flex-wrap items-center gap-3">
-        <Radio size={18} className="text-emerald-400" />
-        <div className="font-semibold">MQTT Client</div>
-        <span className={`px-2 py-0.5 rounded text-[11px] border font-mono ${STATE_STYLE[status.state] ?? STATE_STYLE.disconnected}`}>
-          {status.state.toUpperCase()}
-        </span>
-        <div className="ml-auto flex gap-2">
-          {!connected && status.state !== 'connecting' && (
-            <button onClick={connect} className={`${btnCls} !bg-emerald-900/50 !border-emerald-800 text-emerald-200`}>Connect</button>
-          )}
-          {(connected || status.state === 'connecting') && (
-            <button onClick={disconnect} className={btnCls}>Disconnect</button>
-          )}
-        </div>
-      </div>
-
-      {error && <div className="p-2 rounded border border-red-900 bg-red-950/30 text-xs text-red-300">{error}</div>}
-      {mixed && <div className="p-2 rounded border border-amber-900 bg-amber-950/30 text-xs text-amber-300">{mixed}</div>}
+    <ProductShell
+      title="MQTT Client"
+      subtitle="Topic explorer and publisher for MQTT 3.1.1 over WebSocket"
+      icon={Radio}
+      accent="sky"
+      surface="flat"
+      brand="MQTT-DESK"
+      status={lamp}
+      actions={actions}
+      toolbar={toolbar}
+      footer={footer}
+    >
+      {sample && (
+        <DemoBanner className="shrink-0">Made-up example session under home/ and lab/ on broker.example.com. No broker is connected and nothing can be sent.</DemoBanner>
+      )}
+      {error && <div role="alert" className="shrink-0 rounded-md border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200">{error}</div>}
+      {mixed && <div className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200">{mixed}</div>}
       {publicBroker && (
-        <div className="p-2 rounded border border-slate-800 bg-slate-900 text-[11px] text-slate-400">
-          Public test broker: anyone can subscribe to <span className="font-mono">#</span> and read what you publish. Use unique topics and never send secrets.
-        </div>
-      )}
-      {status.state === 'disconnected' && status.detail && (
-        <div className="text-[11px] text-slate-500 font-mono">Last: {status.detail}</div>
+        <div className="shrink-0 text-xs text-amber-200">Public test broker: anyone can subscribe to # and read what you publish. Never send secrets.</div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)] gap-3">
-        <div className="space-y-3 min-w-0">
-          <div className={cardCls}>
-            <div className="text-xs font-semibold mb-2">Connection</div>
-            <div className="flex flex-wrap gap-1 mb-2">
+      {settings && !sample && (
+        <section aria-label="Connection settings" className="grid shrink-0 grid-cols-1 gap-3 border border-slate-800 bg-slate-950/60 p-2.5 text-xs text-slate-300 @md:grid-cols-3">
+          <div className="space-y-1.5">
+            <span className={LABEL}>Broker presets</span>
+            <div className="flex flex-wrap gap-1">
               {PRESETS.map((p) => (
-                <button key={p.url} onClick={() => setForm((f) => ({ ...f, url: p.url }))} className="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 hover:bg-slate-700 text-gray-400">
-                  {p.name}
-                </button>
+                <button key={p.url} type="button" onClick={() => setForm((f) => ({ ...f, url: p.url }))} className="rounded border border-slate-700 px-1.5 py-0.5 text-slate-200 hover:border-sky-500/60">{p.name}</button>
               ))}
             </div>
-            <div className="space-y-2">
-              <div>
-                <span className={labelCls}>Broker URL (WebSocket)</span>
-                <input aria-label="Broker URL" value={form.url} onChange={setField('url')} spellCheck={false} className={inputCls} />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <span className={labelCls}>Client id</span>
-                  <input aria-label="Client id" value={form.clientId} onChange={setField('clientId')} className={inputCls} />
-                </div>
-                <div>
-                  <span className={labelCls}>Keep-alive (s)</span>
-                  <input aria-label="Keep-alive" value={form.keepAlive} onChange={setField('keepAlive')} className={inputCls} />
-                </div>
-                <div>
-                  <span className={labelCls}>User name</span>
-                  <input aria-label="User name" value={form.username} onChange={setField('username')} autoComplete="off" className={inputCls} />
-                </div>
-                <div>
-                  <span className={labelCls}>Password</span>
-                  <input aria-label="Password" type="password" value={form.password} onChange={setField('password')} autoComplete="new-password" className={inputCls} />
-                </div>
-              </div>
-              <label className="flex items-center gap-2 text-[11px] text-gray-400">
-                <input type="checkbox" checked={form.cleanSession} onChange={setField('cleanSession')} /> Clean session
-              </label>
-              <label className="flex items-center gap-2 text-[11px] text-gray-400">
-                <input type="checkbox" checked={form.savePassword} onChange={setField('savePassword')} />
-                Remember password in this browser (plain text in localStorage)
-              </label>
-              <label className="flex items-center gap-2 text-[11px] text-gray-400">
-                <input type="checkbox" checked={form.willOn} onChange={setField('willOn')} /> Last will (sent by the broker if we drop)
-              </label>
-              {form.willOn && (
-                <div className="space-y-2 pl-4 border-l border-slate-800">
-                  <input aria-label="Will topic" placeholder="will topic" value={form.willTopic} onChange={setField('willTopic')} className={inputCls} />
-                  <input aria-label="Will message" placeholder="will message" value={form.willMessage} onChange={setField('willMessage')} className={inputCls} />
-                  <div className="flex items-center gap-3 text-[11px] text-gray-400">
-                    <label>QoS
-                      <select aria-label="Will QoS" value={form.willQos} onChange={setField('willQos')} className="ml-1 bg-slate-900 border border-slate-800 rounded text-xs">
-                        <option value={0}>0</option><option value={1}>1</option><option value={2}>2</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-1"><input type="checkbox" checked={form.willRetain} onChange={setField('willRetain')} /> retain</label>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="mt-3 pt-3 border-t border-slate-800 space-y-2">
-              <span className={labelCls}>Profiles</span>
-              <div className="flex gap-1">
-                <select aria-label="Saved profile" value={profileName} onChange={(e) => loadProfile(e.target.value)} className="flex-1 min-w-0 bg-slate-900 border border-slate-800 rounded text-xs px-1 py-1">
-                  <option value="">{profiles.length ? 'Choose a profile...' : 'No saved profiles'}</option>
-                  {profiles.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
-                </select>
-                <button onClick={deleteProfile} disabled={!profileName} className={btnCls}>Delete</button>
-              </div>
-              <div className="flex gap-1">
-                <input aria-label="Profile name" placeholder="profile name" value={saveName} onChange={(e) => setSaveName(e.target.value)} className={inputCls} />
-                <button onClick={saveProfile} className={btnCls}><Save size={12} /> Save</button>
-              </div>
-            </div>
+            <label className="flex items-center justify-between gap-2">Client id <input aria-label="Client id" value={form.clientId} onChange={setField('clientId')} className={`${FIELD} w-44`} /></label>
+            <label className="flex items-center justify-between gap-2">Keep-alive (s) <input aria-label="Keep-alive" value={form.keepAlive} onChange={setField('keepAlive')} className={`${FIELD} w-44`} /></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={form.cleanSession} onChange={setField('cleanSession')} /> Clean session</label>
           </div>
-
-          <div className={cardCls}>
-            <div className="text-xs font-semibold mb-2">Home Assistant, Tasmota, zigbee2mqtt</div>
-            <Hints onPick={(f) => setSubFilter(f)} />
-          </div>
-        </div>
-
-        <div className="space-y-3 min-w-0">
-          <div className={cardCls}>
-            <div className="text-xs font-semibold mb-2">Subscriptions</div>
-            <div className="flex flex-wrap gap-2 items-center">
-              <input aria-label="Topic filter" placeholder="topic/filter/#" value={subFilter} onChange={(e) => setSubFilter(e.target.value)} spellCheck={false} className={`${inputCls} flex-1 min-w-[10rem]`} onKeyDown={(e) => e.key === 'Enter' && addSubscription()} />
-              <select aria-label="Subscribe QoS" value={subQos} onChange={(e) => setSubQos(Number(e.target.value))} className="bg-slate-900 border border-slate-800 rounded text-xs px-1 py-1">
-                <option value={0}>QoS 0</option><option value={1}>QoS 1</option><option value={2}>QoS 2</option>
-              </select>
-              <button onClick={addSubscription} className={btnCls}>Subscribe</button>
-            </div>
-            <div className="flex flex-wrap gap-1 mt-2">
-              {FILTER_CHIPS.map((f) => (
-                <button key={f} onClick={() => setSubFilter(f)} className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 hover:bg-slate-700 text-gray-400">{f}</button>
-              ))}
-            </div>
-            <div className="mt-2 divide-y divide-slate-900">
-              {subs.length === 0 && <div className="text-[11px] text-slate-500 py-1">No subscriptions. Subscriptions are re-sent automatically after each connect.</div>}
-              {subs.map((s) => (
-                <div key={s.filter} className="flex items-center gap-2 py-1 text-xs font-mono min-w-0">
-                  <span className="text-cyan-300 truncate flex-1 min-w-0">{s.filter}</span>
-                  <span className="text-slate-500 shrink-0">req QoS {s.qos}</span>
-                  <span className="text-slate-500 shrink-0">{s.granted !== null && s.granted !== undefined ? `granted ${s.granted}` : ''}</span>
-                  <span className={`shrink-0 text-[10px] ${s.status === 'active' ? 'text-emerald-300' : s.status === 'failed' || s.status === 'refused' ? 'text-red-300' : 'text-slate-500'}`}>{s.status}</span>
-                  <button onClick={() => removeSubscription(s.filter)} aria-label={`Unsubscribe ${s.filter}`} className="text-slate-500 hover:text-red-300"><Trash2 size={12} /></button>
+          <div className="space-y-1.5">
+            <label className="flex items-center gap-2"><input type="checkbox" checked={form.willOn} onChange={setField('willOn')} /> <span className={LABEL}>Last will</span></label>
+            <p>The broker publishes it if this client drops.</p>
+            {form.willOn && (
+              <>
+                <input aria-label="Will topic" placeholder="will topic" value={form.willTopic} onChange={setField('willTopic')} className={`${FIELD} w-full`} />
+                <input aria-label="Will message" placeholder="will message" value={form.willMessage} onChange={setField('willMessage')} className={`${FIELD} w-full`} />
+                <div className="flex items-center gap-3">
+                  <label>QoS <select aria-label="Will QoS" value={form.willQos} onChange={setField('willQos')} className={FIELD}><option value={0}>0</option><option value={1}>1</option><option value={2}>2</option></select></label>
+                  <label className="flex items-center gap-1"><input type="checkbox" checked={form.willRetain} onChange={setField('willRetain')} /> retain</label>
                 </div>
-              ))}
-            </div>
-          </div>
-
-          <div className={cardCls}>
-            <div className="text-xs font-semibold mb-2">Publish</div>
-            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
-              <input aria-label="Publish topic" placeholder="topic (no + or #)" value={pubTopic} onChange={(e) => setPubTopic(e.target.value)} spellCheck={false} className={inputCls} />
-              <div className="flex gap-2 items-center text-[11px] text-gray-400">
-                <select aria-label="Payload format" value={pubFormat} onChange={(e) => setPubFormat(e.target.value)} className="bg-slate-900 border border-slate-800 rounded text-xs px-1 py-1">
-                  <option value="text">text</option><option value="hex">hex</option>
-                </select>
-                <select aria-label="Publish QoS" value={pubQos} onChange={(e) => setPubQos(Number(e.target.value))} className="bg-slate-900 border border-slate-800 rounded text-xs px-1 py-1">
-                  <option value={0}>QoS 0</option><option value={1}>QoS 1</option><option value={2}>QoS 2</option>
-                </select>
-                <label className="flex items-center gap-1"><input type="checkbox" checked={pubRetain} onChange={(e) => setPubRetain(e.target.checked)} /> retain</label>
-              </div>
-            </div>
-            <textarea aria-label="Publish payload" placeholder={pubFormat === 'hex' ? 'de ad be ef' : 'payload'} value={pubPayload} onChange={(e) => setPubPayload(e.target.value)} rows={3} spellCheck={false} className={`${inputCls} mt-2`} />
-            <div className="flex items-center gap-3 mt-2">
-              <button onClick={publish} disabled={!connected} className={btnCls}><Send size={12} /> Publish</button>
-              {!connected && <span className="text-[11px] text-slate-500">Connect first.</span>}
-              {pubResult && <span className={`text-[11px] font-mono ${pubResult.ok ? 'text-emerald-300' : 'text-red-300'}`}>{pubResult.text}</span>}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className={cardCls}>
-        <div className="flex flex-wrap items-center gap-2 mb-2">
-          <div className="inline-flex rounded border border-slate-800 overflow-hidden text-xs">
-            <button onClick={() => setView('log')} className={`px-2.5 py-1 ${view === 'log' ? 'bg-slate-700 text-gray-100' : 'bg-slate-900 text-gray-400'}`}>Log</button>
-            <button onClick={() => setView('tree')} className={`px-2.5 py-1 ${view === 'tree' ? 'bg-slate-700 text-gray-100' : 'bg-slate-900 text-gray-400'}`}>Topic tree ({topics.size})</button>
-          </div>
-          <input aria-label="Filter messages" placeholder="filter topic or payload" value={search} onChange={(e) => setSearch(e.target.value)} className={`${inputCls} flex-1 min-w-[10rem] max-w-sm`} />
-          <select aria-label="Payload view" value={payloadMode} onChange={(e) => setPayloadMode(e.target.value)} className="bg-slate-900 border border-slate-800 rounded text-xs px-1 py-1">
-            <option value="text">text</option><option value="json">JSON</option><option value="hex">hex</option>
-          </select>
-          <button onClick={togglePause} className={btnCls}>{paused ? <Play size={12} /> : <Pause size={12} />} {paused ? 'Resume' : 'Pause'}</button>
-          {paused && <span className="text-[11px] text-amber-300 font-mono">{queued} queued{dropped ? `, ${dropped} dropped` : ''}</span>}
-          <button onClick={exportJson} disabled={messages.length === 0} className={btnCls}><Download size={12} /> Export JSON</button>
-          <button onClick={clearAll} className={btnCls}><Trash2 size={12} /> Clear</button>
-        </div>
-
-        {view === 'log' ? (
-          <div className="max-h-96 overflow-auto font-mono">
-            {visibleMessages.length === 0 && (
-              <div className="text-[11px] text-slate-500 py-2">
-                {messages.length === 0 ? 'No messages yet. Connect, subscribe to a topic filter, and messages will appear here.' : 'No messages match the filter.'}
-              </div>
+              </>
             )}
-            {visibleMessages.map((m, i) => <MessageRow key={`${m.time}-${i}-${m.topic}`} m={m} mode={payloadMode} />)}
           </div>
-        ) : (
-          <div className="max-h-96 overflow-auto font-mono">
-            {topicRows.length === 0 && <div className="text-[11px] text-slate-500 py-2">No topics yet. Only incoming messages build the tree. Click a topic name to copy it into the publish form.</div>}
-            {topicRows.map((r) => (
-              <div key={r.full} style={{ paddingLeft: r.depth * 14 }} className="flex items-center gap-2 py-0.5 border-b border-slate-900 text-[11px] min-w-0">
-                {r.entry ? (
-                  <>
-                    <button onClick={() => setPubTopic(r.full)} title={r.full} className="text-gray-200 hover:text-cyan-300 shrink-0 max-w-[35%] truncate text-left">{r.name}</button>
-                    <span className="text-slate-500 shrink-0">x{r.entry.count}</span>
-                    {r.entry.last.retain && <span className="shrink-0 px-1 rounded text-[9px] bg-purple-900/50 text-purple-300">RET</span>}
-                    <span className="text-emerald-300 truncate min-w-0" title={`last ${fmtTime(r.entry.last.time)}`}>{previewText(r.entry.last.payload)}</span>
-                  </>
-                ) : (
-                  <span className="text-cyan-300/80">{r.name}/</span>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="text-[10px] text-slate-600 mt-2">
-          Showing up to {MAX_MESSAGES} messages and {MAX_TOPICS} topics. Retained messages arrive right after subscribing and carry the RET marker.
-        </div>
-      </div>
-
-      <details className={cardCls}>
-        <summary className="cursor-pointer text-xs font-semibold">Session log ({sessionLog.length})</summary>
-        <div className="mt-2 max-h-40 overflow-auto font-mono text-[11px] space-y-0.5">
-          {sessionLog.length === 0 && <div className="text-slate-500">Nothing yet.</div>}
-          {[...sessionLog].reverse().map((l, i) => (
-            <div key={`${l.t}-${i}`} className={l.level === 'error' ? 'text-red-300' : l.level === 'warn' ? 'text-amber-300' : 'text-slate-400'}>
-              <span className="text-slate-600">{fmtTime(l.t)}</span> {l.text}
+          <div className="space-y-1.5">
+            <span className={LABEL}>Profiles</span>
+            <div className="flex gap-1">
+              <input aria-label="Profile name" placeholder="profile name" value={saveName} onChange={(e) => setSaveName(e.target.value)} className={`${FIELD} flex-1`} />
+              <ToolbarButton icon={Save} label="Save" onClick={saveProfile} />
             </div>
-          ))}
-        </div>
-      </details>
-    </div>
+            <ToolbarButton icon={Trash2} label="Delete selected" onClick={deleteProfile} disabled={!profileName} />
+            <p>A profile keeps the broker, client id, user name, last will and subscriptions. The password is never saved.</p>
+          </div>
+        </section>
+      )}
+
+      <div className="flex min-h-0 flex-col @md:min-h-[32rem] @md:flex-1">
+        <SplitPane
+          initial={0.37}
+          min={240}
+          left={(
+            <>
+              <TopicTree
+                rows={rows}
+                total={shownTopics.size}
+                selected={selectedTopic}
+                collapsed={collapsed}
+                search={search}
+                onSearch={setSearch}
+                onSelect={selectTopic}
+                onExpandAll={() => setCollapsed(new Set())}
+                onCollapseAll={() => setCollapsed(branchPaths(shownTopics.keys()))}
+                onToggle={(path) => setCollapsed((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(path)) next.delete(path); else next.add(path);
+                  return next;
+                })}
+              />
+              <Subscriptions subs={shownSubs} filter={subFilter} qos={subQos} onFilter={setSubFilter} onQos={setSubQos} onAdd={addSubscription} onRemove={removeSubscription} disabledReason={offReason} />
+            </>
+          )}
+          right={(
+            <>
+              <section aria-label="Selected topic" className={`flex shrink-0 flex-col overflow-auto border border-slate-800 bg-slate-950/60 @md:min-h-0 @md:flex-1 @md:shrink ${message ? 'h-[28rem] @md:h-auto' : ''}`}>
+                {message ? (
+                  <TopicDetail
+                    topic={message.topic}
+                    message={message}
+                    latest={!picked}
+                    history={history}
+                    count={entry?.count ?? history.length}
+                    mode={payloadMode}
+                    onMode={setPayloadMode}
+                    onPick={(seq) => setSelection({ topic: message.topic, seq })}
+                    onCopy={(text) => navigator.clipboard?.writeText(text).catch(() => setError('The browser blocked the clipboard.'))}
+                    onUse={() => { setPub((p) => ({ ...p, topic: message.topic })); setTab('publish'); }}
+                    onClearRetained={() => clearRetained(message.topic)}
+                    clearReason={pubReason}
+                  />
+                ) : (
+                  <EmptyState
+                    icon={Radio}
+                    title={branch ? branch.path || '(empty level)' : shownMessages.length ? 'Pick a topic' : 'No messages yet'}
+                    body={branch
+                      ? `${branch.topics} topics and ${branch.messages} messages below this level. Open it in the tree and pick a topic.`
+                      : shownMessages.length
+                        ? 'Select a topic in the tree, or a row in the message log, to see its value and history.'
+                        : 'Enter your broker URL above, press Connect, then subscribe to a topic filter. No broker to hand? Load the example session.'}
+                    action={!shownMessages.length && !busy ? <ToolbarButton icon={FlaskConical} label="Load example" onClick={toggleSample} /> : null}
+                  />
+                )}
+              </section>
+
+              <section aria-label="Dock" className={`flex shrink-0 flex-col border border-slate-800 bg-slate-950/60 ${tallDock ? 'h-[26rem]' : 'h-52'}`}>
+                <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-slate-800 bg-slate-900/70 px-1.5 py-1">
+                  {TABS.map(([key, label]) => (
+                    <ToolbarButton key={key} label={label} active={tab === key} onClick={() => setTab(key)} />
+                  ))}
+                  <span className="ml-auto flex flex-wrap items-center gap-1">
+                    <ToolbarButton icon={paused ? Play : Pause} label={paused ? 'Resume' : 'Pause'} onClick={togglePause} disabled={!!sample} title={offReason || 'Hold incoming messages'} />
+                    <ToolbarButton icon={Download} label="Export JSON" onClick={exportJson} disabled={shownMessages.length === 0} />
+                    <ToolbarButton icon={Trash2} title="Clear messages and topics" onClick={clearAll} disabled={!!sample} />
+                    <ToolbarButton icon={tallDock ? Minimize2 : Maximize2} title={tallDock ? 'Shorter panel' : 'Taller panel'} onClick={() => setTallDock((v) => !v)} />
+                  </span>
+                </div>
+                <div className="min-h-0 flex-1 overflow-auto">
+                  {tab === 'publish' && <PublishPanel value={pub} onChange={setPub} onPublish={publish} primary={connected && !sample} disabledReason={pubReason} result={pubResult} />}
+                  {tab === 'log' && (
+                    <MessageLog
+                      messages={visibleMessages}
+                      selectedSeq={message?.seq}
+                      onPick={(m) => setSelection({ topic: m.topic, seq: m.seq })}
+                      empty={shownMessages.length ? 'No messages match the filter.' : 'No messages yet.'}
+                    />
+                  )}
+                  {tab === 'session' && <SessionLog lines={sample ? sample.log : sessionLog} />}
+                  {tab === 'guide' && <Guide onPick={setSubFilter} disabledReason={offReason} />}
+                </div>
+              </section>
+            </>
+          )}
+        />
+      </div>
+    </ProductShell>
   );
 }

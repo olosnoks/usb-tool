@@ -6,7 +6,7 @@
  * the safe range, Uint8Array for bin, {$ext, $hex} for ext values (timestamps are shown
  * as ISO text in the tree but kept as ext in the JS value so they round-trip).
  */
-import { DecodeError, toHex, utf8Strict, utf8Encode, makeNode, shiftOffsets, normInt, readBigUint, parseHex, MAX_SAFE } from './bytes.js';
+import { DecodeError, toHex, utf8Strict, utf8Encode, makeNode, shiftOffsets, normInt, readBigUint, parseHex, MAX_SAFE, setKey } from './bytes.js';
 
 const MAX_DEPTH = 256;
 const TWO64 = 1n << 64n;
@@ -186,7 +186,7 @@ function readMap(ctx, start, n, depth) {
   }
   const children = pairs.map((p, i) => makeNode(p.k.offset, p.v.offset + p.v.length - p.k.offset, `pair ${i}`, 'pair', `${p.k.value}: ${p.v.value}`, [p.k, p.v]));
   const obj = {};
-  for (const p of pairs) obj[typeof p.k.js === 'string' ? p.k.js : p.k.value] = p.v.js;
+  for (const p of pairs) setKey(obj, typeof p.k.js === 'string' ? p.k.js : p.k.value, p.v.js);
   const node = makeNode(start, ctx.pos - start, '', 'map', `map(${n})`, children);
   node.js = obj;
   return node;

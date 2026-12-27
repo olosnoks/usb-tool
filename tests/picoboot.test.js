@@ -3,7 +3,9 @@ import {
   PICOBOOT_MAGIC, PICOBOOT_CMD, PICOBOOT_RESET_REQUEST, XIP_BASE, FLASH_SECTOR_SIZE, FLASH_PAGE_SIZE,
   BINARY_INFO_MARKER_START, chipFromPid, encodeCommand, decodeCommand, rangeArgs, rebootArgs, reboot2Args,
   exclusiveArgs, planFlashWrite, uf2ToFlashImage, parseBinaryInfo, findPicobootInterface, PicobootConnection,
-  formatRange, binaryInfoTagString, REBOOT2_TYPE_BOOTSEL,
+  formatRange, binaryInfoTagString, REBOOT2_TYPE_BOOTSEL, BINARY_INFO_MARKER_END, BINARY_INFO_ID, loadBinaryInfo,
+  decodePinsWithFunc, parseUf2Flash, planFlashSegments, familyMatchesChip, parseNum, sectorRange, detectFlashSize,
+  programFlash, compareFlash, eraseFlash,
 } from '../src/utils/picoboot';
 
 // ---- UF2 builder for test vectors (512-byte blocks, layout from the UF2 spec) ----
@@ -161,11 +163,12 @@ describe('binary_info parsing', () => {
     const img = new Uint8Array(0x800).fill(0xff);
     const dv = new DataView(img.buffer);
     const ptr = (o) => XIP_BASE + o;
-    // header: marker, version, table start, table end
+    // header: marker, table start, table end, RAM copy table, end marker (crt0.S order)
     dv.setUint32(0x100, BINARY_INFO_MARKER_START, true);
-    dv.setUint32(0x104, 1, true);
-    dv.setUint32(0x108, ptr(0x200), true);
-    dv.setUint32(0x10c, ptr(0x208), true);
+    dv.setUint32(0x104, ptr(0x200), true);
+    dv.setUint32(0x108, ptr(0x208), true);
+    dv.setUint32(0x10c, 0, true);
+    dv.setUint32(0x110, 0xe71aa390, true);
     // table of two entry pointers
     dv.setUint32(0x200, ptr(0x300), true);
     dv.setUint32(0x204, ptr(0x320), true);
@@ -200,13 +203,12 @@ describe('binary_info parsing', () => {
     expect(parseBinaryInfo(new Uint8Array(4)).found).toBe(false);
   });
 
-  it('keeps pin and other entry types as raw, not decoded', () => {
+  it('keeps entry types it does not decode as raw', () => {
     const img = craftImage();
-    const dv = new DataView(img.buffer);
-    dv.setUint16(0x320, 8, true); // PINS_WITH_FUNC
+    new DataView(img.buffer).setUint16(0x320, 7, true); // BLOCK_DEVICE
     const r = parseBinaryInfo(img);
-    expect(r.entries[1]).toMatchObject({ type: 8, raw: true });
-    expect(r.program.pinEntries).toBe(1);
+    expect(r.entries[1]).toMatchObject({ type: 7, raw: true });
+    expect(r.program.otherEntries).toBe(1);
   });
 
   it('does not trust a string that does not stay inside the image', () => {
@@ -316,5 +318,137 @@ describe('PicobootConnection transport sequence', () => {
     const cmd = decodeCommand(Uint8Array.from(dev.calls[0][2]));
     expect(cmd.cmdId).toBe(PICOBOOT_CMD.REBOOT2);
     expect(new DataView(cmd.args.buffer, cmd.args.byteOffset, 4).getUint32(0, true)).toBe(0x2);
+  });
+});
+
+// ---- Added with the product UI: bug fixes and flash jobs ----
+
+describe('binary_info layout and lookup', () => {
+  const put = (img, at, ...words) => words.forEach((w, i) => new DataView(img.buffer).setUint32(at + i * 4, w >>> 0, true));
+  /** Header in the first 4 KB, table and strings far past the 64 KB first read. */
+  function bigImage() {
+    const img = new Uint8Array(0x30000);
+    put(img, 0x200, BINARY_INFO_MARKER_START, XIP_BASE + 0x20000, XIP_BASE + 0x20004, XIP_BASE + 0x300, BINARY_INFO_MARKER_END);
+    put(img, 0x300, XIP_BASE + 0x22000, 0x20000000, 0x20000100, 0); // RAM copy table
+    put(img, 0x20000, XIP_BASE + 0x21000);
+    put(img, 0x21000, 6 | (0x5052 << 16), BINARY_INFO_ID.name, 0x20000000); // string pointer in RAM
+    img.set(new TextEncoder().encode('big_program\0'), 0x22000);
+    return img;
+  }
+
+  it('fetches a table and RAM-resident strings that lie past the first read', async () => {
+    const img = bigImage();
+    const asked = [];
+    const info = await loadBinaryInfo(img.subarray(0, 0x10000), async (o, n) => { asked.push(o); return img.slice(o, o + n); });
+    expect(info.program.name).toBe('big_program');
+    expect(asked).toContain(0x20000);
+  });
+
+  it('needs the end marker, so a stray start marker is not a header', () => {
+    const img = bigImage();
+    put(img, 0x210, 0);
+    expect(parseBinaryInfo(img).found).toBe(false);
+  });
+
+  it('decodes pin ranges', () => {
+    expect(decodePinsWithFunc(1 | (6 << 3) | (2 << 7) | (5 << 12))).toEqual({ func: 6, pins: [2, 3, 4, 5] });
+  });
+});
+
+describe('UF2 handling', () => {
+  it('leaves out the RP2350-E10 block so the whole 16 MB window is not erased', () => {
+    const e10 = uf2Block({ addr: 0x10ffff00, payload: new Uint8Array(256), family: 0xe48bff57 });
+    const app = uf2Block({ addr: XIP_BASE, payload: new Uint8Array(256).fill(1), family: 0xe48bff59 });
+    const u = parseUf2Flash(uf2File([e10, app]));
+    expect(u.skipped).toBe(1);
+    expect(u.families).toEqual([0xe48bff59]);
+    expect(planFlashSegments(u.segments).eraseBytes).toBe(4096);
+  });
+
+  it('erases only sectors that hold data when blocks are far apart', () => {
+    const plan = planFlashSegments([{ offset: 0, data: new Uint8Array(16) }, { offset: 0x100000, data: new Uint8Array(16) }]);
+    expect(plan.erases).toEqual([{ start: 0, size: 4096 }, { start: 0x100000, size: 4096 }]);
+    expect(plan.writeBytes).toBe(512);
+  });
+
+  it('keeps both segments when they share a page', () => {
+    const plan = planFlashSegments([{ offset: 0, data: Uint8Array.of(1) }, { offset: 100, data: Uint8Array.of(2) }]);
+    expect(plan.writes).toHaveLength(1);
+    expect([plan.writes[0].data[0], plan.writes[0].data[100], plan.writes[0].data[1]]).toEqual([1, 2, 0xff]);
+  });
+
+  it('matches families to chips', () => {
+    expect(familyMatchesChip('RP2350', [0xe48bff56])).toBe(false);
+    expect(familyMatchesChip('RP2040', [0xe48bff59])).toBe(false);
+    expect(familyMatchesChip('RP2350', [0xe48bff59, 0xe48bff58])).toBe(true);
+    expect(familyMatchesChip('RP2040', [])).toBe(true);
+  });
+
+  it('names the block in a magic error', () => {
+    const bad = uf2Block({ addr: XIP_BASE, payload: new Uint8Array(4) });
+    bad[0] = 0;
+    expect(() => parseUf2Flash(uf2File([uf2Block({ addr: XIP_BASE, payload: new Uint8Array(4) }), bad]))).toThrow(/block 1 \(file offset 0x200\)/);
+  });
+});
+
+describe('numbers and ranges', () => {
+  it('rejects partly numeric input', () => {
+    expect(parseNum('0x1g')).toBeNull();
+    expect(parseNum('12k')).toBeNull();
+    expect(parseNum('0x10')).toBe(16);
+    expect(parseNum('4096')).toBe(4096);
+  });
+
+  it('widens an erase range to whole sectors', () => {
+    expect(sectorRange(0x1001, 1)).toEqual({ start: 0x1000, size: 0x1000 });
+    expect(() => sectorRange(0, 0)).toThrow(/greater than zero/);
+    expect(() => sectorRange(0, 17 * 1024 * 1024)).toThrow(/16 MB/);
+  });
+});
+
+/** A flash chip behind the PicobootConnection methods; addresses wrap at its size. */
+function fakeFlash(size, seed = true) {
+  const mem = new Uint8Array(size).fill(0xff);
+  if (seed) for (let i = 0; i < 512; i++) mem[i] = i % 251;
+  const calls = [];
+  return {
+    mem,
+    calls,
+    async read(a, n) { return Uint8Array.from({ length: n }, (_, i) => mem[(a - XIP_BASE + i) % size]); },
+    async exitXip() { calls.push('exit'); },
+    async enterCmdXip() { calls.push('xip'); },
+    async flashErase(a, n) { calls.push(['erase', a - XIP_BASE, n]); mem.fill(0xff, a - XIP_BASE, a - XIP_BASE + n); },
+    async write(a, d) { calls.push(['write', a - XIP_BASE, d.length]); mem.set(d, a - XIP_BASE); },
+  };
+}
+
+describe('flash jobs', () => {
+  it('detects the flash size from wrap-around and gives up on blank flash', async () => {
+    expect(await detectFlashSize(fakeFlash(2 * 1024 * 1024))).toBe(2 * 1024 * 1024);
+    expect(await detectFlashSize(fakeFlash(1024 * 1024, false))).toBe(0);
+  });
+
+  it('programs and verifies a plan, then reports a changed byte', async () => {
+    const c = fakeFlash(1024 * 1024);
+    const data = new Uint8Array(9000).fill(0x5a);
+    const plan = planFlashSegments([{ offset: 0x2000, data }]);
+    const seen = [];
+    await programFlash(c, plan, { onErase: (d, t) => seen.push(['e', d, t]), onProgram: (d, t) => seen.push(['p', d, t]) });
+    expect(c.calls[0]).toBe('exit');
+    expect(c.calls.at(-1)).toBe('xip');
+    expect(seen.at(-1)).toEqual(['p', plan.writeBytes, plan.writeBytes]);
+    expect((await compareFlash(c, plan.writes)).mismatches).toBe(0);
+    c.mem[0x2003] = 0;
+    expect(await compareFlash(c, [{ offset: 0x2000, data }])).toEqual({ total: 9000, mismatches: 1, first: 0x2003 });
+  });
+
+  it('erases in 64 KB steps and restores XIP when a step fails', async () => {
+    const c = fakeFlash(1024 * 1024);
+    await eraseFlash(c, [{ start: 0, size: 0x18000 }]);
+    expect(c.calls.filter(Array.isArray)).toEqual([['erase', 0, 0x10000], ['erase', 0x10000, 0x8000]]);
+    c.flashErase = async () => { throw new Error('stall'); };
+    c.calls.length = 0;
+    await expect(eraseFlash(c, [{ start: 0, size: 4096 }])).rejects.toThrow('stall');
+    expect(c.calls).toEqual(['exit', 'xip']);
   });
 });

@@ -2,118 +2,142 @@ export default {
   id: 'smartcard',
   toolId: 'smartcard',
   category: 'pentesting',
-  title: 'Smart Card Toolkit — ATR, APDU, TLV and trace analysis (offline)',
-  summary: 'Offline analysis for smart card data: parse an ATR per ISO 7816-3, decode command and response APDUs and status words, read a pasted trace log as a conversation, decode BER-TLV with EMV and PIV tag names, and build common APDUs to copy into a reader tool. It does not talk to a reader.',
+  title: 'Smart Card Toolkit: ATR, APDU console, trace and TLV inspector',
+  summary: 'Step by step: decode an ATR byte by byte, work through APDUs and status words with your own reader tool, check the PIN retry counter before a VERIFY, load trace logs and read TLV data. A web page cannot drive the reader itself; a labelled sample card lets you try every panel.',
   tags: ['Smart card', 'ATR', 'APDU', 'ISO 7816', 'TLV', 'BER-TLV', 'EMV', 'PIV', 'PC/SC', 'pcsc-tools', 'Proxmark3', 'hf 14a apdu', 'Status word', 'GlobalPlatform', 'OpenPGP'],
-  readTime: '8 min read',
+  readTime: '10 min read',
   content: `
 # Smart Card Toolkit
 
-The **Smart Card Toolkit** is an offline analyser for smart card data. Paste hex or a trace captured somewhere else and the tool explains it: what the card said in its ATR, what each command asked for, what each status word means, and what a TLV record contains. It has five tabs: **ATR**, **APDU**, **Trace**, **TLV** and **Build**.
+A card shell and inspector for your own cards, in the style of the desktop programs that ship with a PC/SC reader: a slot with a card lamp, the ATR, an APDU console, a command history and an application list.
 
-## What this tool cannot do
+**It cannot drive a smart card reader.** Chrome's WebUSB blocks the smart card interface class (0x0B), so a CCID reader, contact or contactless, cannot be opened from a normal web page. The Web Smart Card API exists only for Isolated Web Apps. You send commands with your own reader tool and paste the replies here.
 
-**It cannot drive a smart card reader.** Chrome's WebUSB blocks the smart card interface class (0x0B), so a CCID reader, contact or contactless, cannot be opened from an ordinary web page. The standard Web Smart Card API is only available to Isolated Web Apps, not to pages like this one. The tool therefore never sends an APDU and never reads a card. Every result comes from text you paste.
+## What you need
 
-Capture the data with a tool that can talk to the reader, then paste it here:
+- Any modern browser. No hardware permission is used.
+- To read a real card: a reader and a tool that talks to it, such as \`pcsc_scan\` and \`scriptor\` from pcsc-tools, or \`hf 14a apdu\` on a Proxmark3.
+- Without a reader: the built-in sample card, which has invented data.
 
-- **pcsc-tools** (for example \`scriptor\` or \`pcsc_scan\`) on a PC with a PC/SC reader.
-- **Proxmark3** with \`hf 14a apdu\` for ISO 14443-4 cards, or its other 14A and 14B commands.
-- **Flipper Zero** NFC dumps, where the card's data was saved to a file.
-- Your own **logs** from a reader library or a test rig.
+![The tool as it opens, with no card data](/wiki/shots/smartcard-start.png)
 
-## ATR tab
+## How to explore with the sample card
 
-The Answer To Reset is the first bytes a contact card sends after power-up. Paste the hex (for example from pcsc-tools or \`pcsc_scan\`).
+1. Press **Load sample card** (or **Sample card** in the header). The lamp reads SAMPLE and a banner says the data is simulated. **Exit sample** brings your own session back.
 
-The parser follows ISO/IEC 7816-3 and shows:
+![The sample card loaded, with its ATR, history and applications](/wiki/shots/smartcard-sample.png)
 
-- **Convention:** TS is \`3B\` (direct) or \`3F\` (inverse). For inverse, the bytes after TS are bit-reversed before parsing; the raw hex is still displayed unchanged.
-- **T0:** the Y1 nibble (which interface bytes follow) and K, the number of historical bytes.
-- **Interface bytes:** every TA, TB, TC and TD in each group, with a note on what TA1 (FI/DI), TB1 (deprecated VPP), TC1 (extra guard time) and TDi (protocol) mean.
-- **Protocols:** T=0 and T=1 as listed by the TDi nibbles.
-- **Transmission (FI/DI):** a bit-rate estimate from TA1 at the ISO default clock of 3.5712 MHz. Only the common FI and DI values are tabulated; others show as "not tabulated here" rather than a guessed number. With no TA1 the ISO default (9600 bps) is shown and labelled as the default.
-- **TCK:** required when a protocol other than T=0 is indicated. The XOR of T0 through TCK must be zero, and the result is shown.
-- **Historical bytes:** the hex, an ASCII preview, the category byte (0x00 status, 0x10 DIR reference, 0x80 compact-TLV) and, for category 0x80, the compact-TLV objects.
-- **Length:** the expected length from the interface bytes, K and TCK, with errors for truncation and warnings for extra bytes.
+## How to read an ATR
 
-There is a small table of **known patterns**. These are hints, not identifications: the PC/SC pseudo-ATR that a reader synthesises for a contactless ISO 14443 tag, a historical-bytes text match for "YubiKey", and a text match for "Java". A text match does not prove the card model, so check the application list before relying on it.
+1. On the **ATR** tab, paste the ATR from \`pcsc_scan\` or your reader log, or press one of the example buttons.
 
-## APDU tab
+![An example ATR pasted and decoded](/wiki/shots/smartcard-atr-paste.png)
 
-Paste a **command APDU** and the tool splits it into CLA, INS, P1, P2, Lc, data and Le. It recognises the four ISO 7816-4 cases in both encodings:
+2. Select any byte to see what it says. Colours group the bytes: header, interface bytes (TA, TB, TC), TD, historical bytes and the check byte.
 
-- **Case 1:** header only.
-- **Case 2:** header and Le.
-- **Case 3:** header, Lc and data.
-- **Case 4:** header, Lc, data and Le.
-- **Short:** one-byte Lc and Le, where an Le of 00 means 256.
-- **Extended:** a leading 00 with two-byte Lc and Le, where an extended Le of 0000 means 65536.
+![TA3 selected, showing the T=1 information field size](/wiki/shots/smartcard-atr-byte.png)
 
-For the CLA byte it shows the ISO chaining bit, the secure messaging mode and the logical channel. Proprietary classes are labelled as application-specific.
+Below the bytes are the convention, the protocols in words, FI and DI with a bit rate estimate, the length, the TCK result, the historical bytes with their category, and a full byte table. "Hint" lines are text or pattern matches, not identification.
 
-The INS name comes from a table of ISO 7816-4 instructions plus common GlobalPlatform, EMV, PIV and OpenPGP instructions. The same INS byte can mean different things in different applets, so the tool lists which families use it.
+## How to select an application and read the reply
 
-Paste a **response APDU** (optional) and the tool shows the status word and its meaning. The table covers \`90 00\`, \`61 xx\` (more data, use GET RESPONSE), \`6C xx\` (wrong Le, use xx), \`63 Cx\` (verification failed, x tries left), \`62\` and \`63\` warnings, \`64\`/\`65\` memory errors, \`67 00\` wrong length, \`68\` CLA not supported, \`69\` security and command-not-allowed errors (for example \`69 82\`, \`69 83\`, \`69 84\`), \`6A\` parameter and file errors (\`6A 82\` file not found, \`6A 83\` record not found, \`6A 86\` wrong P1P2), \`6B 00\`, \`6D 00\`, \`6E 00\`, and \`6F 00\`. Vendor-specific words such as \`91 xx\` are labelled as such.
+1. On the **APDU console** tab, select an application in the **Applications** list. Its SELECT command appears in the command field, split into CLA, INS, P1, P2, Lc, data and Le.
 
-## Trace tab
+![SELECT for the OpenPGP application, decoded](/wiki/shots/smartcard-app-select.png)
 
-Paste a trace log. Reader-to-card lines start with \`>>\` (or \`>\`, \`->\` or \`TX\`) and card-to-reader lines start with \`<<\` (or \`<\`, \`<-\` or \`RX\`). Timestamps before the marker and comments after the hex are ignored.
+2. With a real card, press **Copy hex**, run the command in your reader tool, paste the reply (data and SW1 SW2) under **Response APDU** and press **Record**. With the sample card, just press **Send**.
 
-The tool shows the conversation step by step: an ATR if the first response starts with \`3B\` or \`3F\`, then each command with its decoded fields and each response with its status word. A command with no response line is flagged. Responses without a command are flagged as orphans. Each line has a copy button for its hex.
+![The sample card reply with status 90 00 and decoded data](/wiki/shots/smartcard-app-reply.png)
 
-The example trace in the tool is illustrative, not a capture from a real card.
+3. You can also record a refusal. Here a card without the application answered 6A 82.
 
-## TLV tab
+![A recorded exchange with status 6A 82](/wiki/shots/smartcard-record.png)
 
-Paste BER-TLV data, for example the response of a READ RECORD, a GET DATA, or the FCI from a SELECT. The decoder handles:
+The list then shows each application as **Current**, **Selected OK**, **Not on card**, **Refused** or **Not tried**. It reflects only the SELECT commands in your history.
 
-- Multi-byte tags (for example \`9F36\`, \`9F8101\`).
-- Short and long-form lengths.
-- Constructed objects, shown as a collapsible tree with byte offsets.
-- Padding bytes (00 and FF) between top-level objects.
+## How to follow up 61 xx and 6C xx
 
-It flags truncated values and indefinite lengths (BER only, not supported here) and stops descending past 12 levels.
+1. When a card answers \`61 xx\` (more data waiting) or \`6C xx\` (wrong Le), a follow-up button appears above the response.
 
-Names come from an **EMV dictionary** of about 80 common tags (for example \`4F\` AID, \`5A\` PAN, \`5F24\` expiry, \`82\` AIP, \`94\` AFL, \`9F26\` cryptogram, \`9F27\` CID, \`9F36\` ATC, \`9F38\` PDOL, \`BF0C\` issuer data, \`A5\`, \`6F\`, \`70\`, \`77\`, \`80\`, \`61\`), then a **PIV dictionary** (NIST SP 800-73: \`53\`, \`5C\`, the \`5FC1xx\` data objects such as CHUID \`5FC102\` and the PIV authentication certificate \`5FC105\`, plus \`7E\`, \`7F21\`, \`7F49\`). Where the two dictionaries overlap, the EMV meaning is shown. Tags not in either dictionary show no name.
+![A 61 xx status with the Get response button](/wiki/shots/smartcard-follow-up.png)
 
-## Build tab
+2. Press it to build the next command, then send or record it. Nothing is sent on its own.
 
-Build an APDU and copy the hex:
+![The GET RESPONSE reply decoded as TLV](/wiki/shots/smartcard-follow-up-done.png)
 
-- **SELECT by AID:** choose from a list of known AIDs (PIV, OpenPGP, Visa, Mastercard, Maestro, the GlobalPlatform default Issuer Security Domain, the NFC Forum NDEF application, and the PPSE payment directories), or enter a custom AID of 5 to 16 bytes. The output is \`00 A4 04 00 Lc AID 00\`.
-- **GET RESPONSE:** the Le from a \`61 xx\` response.
-- **READ RECORD:** record number, SFI (0 means the currently selected file) and Le.
-- **GET DATA:** a one- or two-byte tag.
-- **VERIFY:** a note only. A VERIFY command carries a PIN, and this tool does not build PIN APDUs. Watch the retry counter: a wrong PIN returns \`63 Cx\`, and a blocked PIN returns \`69 83\` or \`69 84\`.
-- **Custom:** CLA, INS, P1, P2, optional data, optional Le, and an option to force extended length.
+## How to verify your own PIN without locking the card
 
-Short encoding is used unless the data or Le needs extended length. Paste the hex into the raw APDU field of your reader tool, or the hex payload of \`hf 14a apdu\` on a Proxmark3 (check \`hf 14a apdu -h\` for your client version).
+A wrong PIN uses up a try, and a card with no tries left blocks that PIN. The tool has no PIN generator and never repeats a command.
 
-## Browser requirements
+1. Type your VERIFY command in the command field. The field turns into dots, and **Copy hex** (or **Send**) stays disabled while the retry counter is unknown.
 
-Nothing special. The tool runs in any modern browser, including Firefox and Safari, because it uses no hardware API. Copy buttons use the clipboard API, which needs a secure context (https or localhost).
+![A VERIFY command blocked because the retry counter is unknown](/wiki/shots/smartcard-pin-unknown.png)
+
+2. Press **Query tries**. It builds a VERIFY with no data (\`00 20 00 xx\`), which asks for the counter without using a try. Run it, paste the reply and **Record** it. \`63 C3\` means three tries left.
+
+![The status query recorded with 63 C3](/wiki/shots/smartcard-pin-query.png)
+
+3. Type the VERIFY command again. The counter is shown beside it before you can copy or send it.
+
+![The retry counter shown above a VERIFY command](/wiki/shots/smartcard-pin-send.png)
+
+4. Run it and record the reply. On the last try, or if the card gave no number, you must tick a box first. A blocked PIN cannot be sent. After copying a PIN command you must record its reply, or query again, before copying another.
+
+The PIN is kept in the history only as \`**\`, and is never written to the Session Log or an export. Selecting an application again, or changing the ATR, forgets the counter. The clipboard does hold the real command after **Copy hex**, and so may your reader tool's own history.
+
+## How to load a trace log
+
+1. On the **Trace** tab, paste a log. Commands start with \`>>\`, \`>\`, \`->\` or \`TX\`; replies and the ATR start with \`<<\`, \`<\`, \`<-\` or \`RX\`. **Example trace** shows the format. Spaced and compact hex both work.
+
+![The example trace read line by line](/wiki/shots/smartcard-trace.png)
+
+2. Press **Load into history** to add the exchanges to the command history and the application list. **Open log** above the history does the same from a file (up to 1 MB).
+
+![The trace loaded into the history](/wiki/shots/smartcard-trace-loaded.png)
+
+**Export** above the history saves a trace log that can be opened again. PIN and key commands are left out, and account numbers are masked.
+
+## How to decode TLV data
+
+1. On the **TLV** tab, paste response data, or press **Open in TLV** in the console.
+
+![An example record decoded, with the account number masked](/wiki/shots/smartcard-tlv.png)
+
+Payment account numbers and track data are masked on screen. The last four digits of a PAN stay visible. **Show account numbers** uncovers them on screen only; exports stay masked and nothing goes to the Session Log. While a field is masked it is read-only.
+
+## Panels and controls
+
+| Part | What it does |
+| --- | --- |
+| Slot strip | Card lamp, ATR, protocol, current application, PIN tries |
+| APDU console | Command builder, command and response decode, status word lookup |
+| Command builder | SELECT by AID, GET RESPONSE, READ RECORD, GET DATA, a VERIFY note with the tries query, and a custom APDU with optional extended length |
+| ATR, Trace, TLV | The decoders described above |
+| Command history | Every exchange; select one to show it again in the console |
+| Applications | Well-known AIDs; select one to build its SELECT |
+| Clear session | Removes the ATR and history, after a confirmation |
+
+The lamp reads **No card**, **ATR loaded**, **Log loaded**, **Bad ATR** or **SAMPLE**.
+
+![The same tool in a narrow window](/wiki/shots/smartcard-narrow.png)
 
 ## Limits
 
-- It does not read or write any card or reader, and it has no simulation mode. Everything shown comes from the text you pasted.
-- The FI table covers the common values only; others are reported as not tabulated.
-- The historical-byte category interpretation follows ISO 7816-4 at a basic level. Vendor structures inside the historical bytes are shown raw.
-- The EMV and PIV dictionaries are incomplete by design. Unknown tags are shown without a name.
-- A pattern hint is not a card identification.
-- Trace parsing uses the leading hex run after each marker. A line with no marker, or whose marker is not one of the listed forms, is counted as ignored.
+- No reader or card is ever contacted. "Card data present" means an ATR is loaded, not that a card is in a reader.
+- The session is not saved. It is lost when the tool is closed or the page reloads; use **Export**.
+- The retry counter is what your recorded replies say. It cannot notice tries used elsewhere, or a swapped card with the same ATR. Query again if in doubt.
+- Some cards, EMV cards among them, do not answer the empty VERIFY with a counter.
+- Masking looks for EMV account and track tags, magnetic stripe text and card-number text. Data in a proprietary layout may not be recognised, so check before you share a screenshot.
+- The FI table covers common values only, and the EMV and PIV tag dictionaries are incomplete.
+- There is no key attack, PIN guessing, cloning or card emulation.
 
 ## Troubleshooting
 
-- **"Not a hex string":** remove anything that is not hex. Separators (spaces, colons, commas, dashes) and a 0x prefix are accepted.
-- **"Hex has an odd number of digits":** a byte is cut in half; check the copy.
-- **TCK check failed:** the ATR was altered, truncated or copied wrongly. Re-capture it.
-- **Command shows "does not match any APDU case":** the length does not fit any of the four cases. A common cause is a trailing byte from a log timestamp pasted into the hex field.
-- **Trace shows many ignored lines:** the markers are not one of the forms listed above. Add \`>>\` and \`<<\` markers, or reformat the log.
-- **A TLV tag shows no name:** it is outside the dictionaries. Search the EMV book or the issuer specification for that tag.
-
-## Related tools in this app
-
-The Proxmark3 and Flipper Zero tools can capture the raw card exchanges that this toolkit analyses. The FIDO2 workbench covers a different authenticator protocol (CTAP) that also runs over USB. Use the Hash Calculator to check a dump file's integrity before analysing it.
+- **"Not a hex string" or "odd number of digits":** remove labels and check that no byte was cut in half.
+- **TCK check failed:** the ATR was altered or cut off. Capture it again.
+- **The send button is disabled:** the command or response does not parse, or the PIN guard above explains why.
+- **A field is read-only:** it holds a PIN or account number. Press **Clear field** to paste something else.
+- **Ignored trace lines:** add one of the direction markers at the start of the line.
+- **A tag has no name:** it is outside the dictionaries. Check the card or issuer specification.
 `,
 };

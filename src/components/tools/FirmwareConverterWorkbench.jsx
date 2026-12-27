@@ -1,63 +1,66 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { FileCode, Upload, Download, Copy, Check, Layers, Scissors, GitMerge, AlertTriangle, ShieldCheck, ShieldAlert, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FirmwareError, FORMAT_INFO, OUTPUT_FORMATS, UF2_FAMILIES, parseFirmware, parseNumber, describeImage,
-  convertImage, verifyOutput, relocateImage, splitImageAt, splitImageBySegment, mergeImages,
+  AlertTriangle, ArrowRightLeft, Check, Combine, Copy, Crop, Download, FileCode, FlaskConical,
+  FolderOpen, GitCompare, Hammer, MoveHorizontal, PaintBucket, Scissors, ShieldAlert, ShieldCheck, Trash2, X,
+} from 'lucide-react';
+import { Chip, EmptyState, ProductShell, SplitPane, Toolbar, ToolbarButton } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
+import {
+  FirmwareError, FORMAT_INFO, OUTPUT_FORMATS, UF2_FAMILIES, parseFirmware, parseNumber, parseUF2, describeImage,
+  convertImage, verifyOutput, cropImage, relocateImage, splitImageAt, splitImageBySegment, mergeImages,
 } from '../../utils/firmwareConvert.js';
+import { compareImages } from '../../utils/firmwareConvertView.js';
+import { sampleFiles } from '../../data/samples/firmware-converterSample.js';
+import {
+  FIELD, LABEL, Field, SectionTitle, MemoryMap, HexView, SegmentTable, Uf2Table, DiffTable, OutputPreview,
+  hx, hx32, fmtBytes,
+} from './FirmwareConverterViews';
 
 /**
  * Firmware File Converter & Inspector. Fully offline: files are read in the browser and
- * never uploaded. Inspect a .bin / .hex / .srec / .uf2 / .elf file (segment map, gaps,
- * CRC-32 and SHA-256, start address, UF2 block headers, warnings), relocate it, split or
- * merge, and write it back out as .bin, Intel HEX, S-record or UF2. Each output is re-read
- * and compared with the source before it can be downloaded.
+ * never uploaded. Inspect a .bin / .hex / .srec / .uf2 / .elf file (memory map, hex view,
+ * CRC-32 and SHA-256, start address, UF2 blocks, warnings), crop, relocate, fill, split,
+ * merge or compare it, and write it back out as .bin, Intel HEX, S-record or UF2. Each
+ * output is re-read and compared with the source before it can be downloaded.
  */
 
 const IN_OPTIONS = [['auto', 'Auto-detect'], ['bin', 'Raw binary (.bin)'], ['hex', 'Intel HEX'], ['srec', 'Motorola S-record'], ['uf2', 'UF2'], ['elf', 'ELF']];
 const PAYLOAD_OPTIONS = ['32', '64', '128', '256', '476'];
-const ROW_LIMIT = 200;
+const ACCEPT = '.bin,.hex,.ihx,.srec,.s19,.s28,.s37,.mot,.uf2,.elf,.axf,.out';
+const OPS = [
+  ['convert', 'Convert', ArrowRightLeft], ['relocate', 'Relocate', MoveHorizontal], ['fill', 'Fill', PaintBucket],
+  ['crop', 'Crop', Crop], ['split', 'Split', Scissors], ['merge', 'Merge', Combine], ['compare', 'Compare', GitCompare],
+];
 
 const attempt = (fn) => {
   try { return { value: fn(), error: '' }; } catch (e) { return { value: null, error: e.message || String(e) }; }
 };
-const hx = (n, width) => `0x${n.toString(16).toUpperCase().padStart(width ?? (n > 0xffffffff ? 16 : 8), '0')}`;
-const hx32 = (n) => `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
-const fmtBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(2)} MiB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KiB` : `${n} B`);
 
-const inputCls = 'bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs font-mono text-gray-200 focus:outline-none focus:border-cyan-700';
-const cardCls = 'bg-slate-950 border border-slate-800 rounded p-3';
+let fileSeq = 0;
+const newFile = (name, bytes, extra = {}) => ({
+  id: `f${++fileSeq}`, name, size: bytes.length, bytes, format: 'auto', base: '0x00000000', inMerge: true, sample: false, ...extra,
+});
+const exampleFiles = () => sampleFiles().map((f) => newFile(f.name, f.bytes, { inMerge: f.inMerge, sample: true }));
 
-function Field({ label, children, hint }) {
-  return (
-    <label className="flex flex-col gap-1 text-[10px] text-slate-500">
-      <span>{label}</span>
-      {children}
-      {hint && <span className="text-[10px] text-slate-600 normal-case">{hint}</span>}
-    </label>
-  );
+/** One loaded file plus its parsed image, or why it could not be read. */
+export function parseEntry(file) {
+  const base = attempt(() => parseNumber(file.base));
+  const res = attempt(() => {
+    const image = parseFirmware(file.bytes, { format: file.format, filename: file.name, baseAddress: base.value ?? 0 });
+    // A bad base must not silently place a raw binary at address 0.
+    if (image.meta.format === 'bin' && base.error) throw new FirmwareError(`Base address: ${base.error}`);
+    return image;
+  });
+  return { ...file, image: res.value, error: res.error };
 }
 
-function Kpi({ label, value }) {
-  return (
-    <div className="bg-slate-900 border border-slate-800 rounded px-2 py-1.5 min-w-0">
-      <div className="text-[10px] text-slate-500 uppercase tracking-wide">{label}</div>
-      <div className="font-mono text-xs text-cyan-200 truncate" title={String(value)}>{value}</div>
-    </div>
-  );
-}
-
-function CopyButton({ text }) {
-  const [done, setDone] = useState(false);
-  const copy = () => {
-    navigator.clipboard?.writeText(String(text));
-    setDone(true);
-    setTimeout(() => setDone(false), 1000);
-  };
-  return (
-    <button onClick={copy} aria-label="Copy" className="text-slate-600 hover:text-cyan-400">
-      {done ? <Check size={11} /> : <Copy size={11} />}
-    </button>
-  );
+/** The status lamp for the current state. SAMPLE wins over everything. */
+export function firmwareLamp({ sample, files, error, outputs }) {
+  if (sample) return { state: 'idle', label: 'SAMPLE' };
+  if (!files) return { state: 'idle', label: 'No file' };
+  if (error) return { state: 'error', label: 'Check input' };
+  if (outputs) return outputs.every((o) => o.verify.ok) ? { state: 'ready', label: 'Verified' } : { state: 'error', label: 'Verify failed' };
+  return { state: 'ready', label: 'Loaded' };
 }
 
 function download(output) {
@@ -70,33 +73,57 @@ function download(output) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function CopyButton({ text, label }) {
+  const [done, setDone] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(String(text));
+      setDone(true);
+      setTimeout(() => setDone(false), 1000);
+    } catch { /* clipboard blocked: the value stays selectable */ }
+  };
+  return (
+    <button type="button" onClick={copy} aria-label={`Copy ${label}`} title={`Copy ${label}`} className="shrink-0 text-slate-300 hover:text-sky-300">
+      {done ? <Check size={13} /> : <Copy size={13} />}
+    </button>
+  );
+}
+
 function VerifyBadge({ verify }) {
-  if (!verify) return null;
   const c = verify.checks;
   const mark = (v) => (v === true ? 'ok' : v === false ? 'FAIL' : 'n/a');
   const detail = `data ${mark(c.data)} · base ${mark(c.base)} · start ${mark(c.start)} · family ${mark(c.family)}`;
-  if (verify.ok) {
-    return (
-      <span className="inline-flex items-center gap-1 text-[10px] text-emerald-300" title={detail}>
-        <ShieldCheck size={11} /> re-read and matches the source
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 text-[10px] text-red-300" title={detail}>
-      <ShieldAlert size={11} /> verification failed ({detail})
+  return verify.ok ? (
+    <span className="inline-flex items-center gap-1 text-xs text-emerald-300" title={detail}>
+      <ShieldCheck size={13} /> re-read and matches the source
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1 text-xs text-rose-300" title={detail}>
+      <ShieldAlert size={13} /> verification failed ({detail})
     </span>
   );
 }
 
-export default function FirmwareConverterWorkbench({ onLogMessage }) {
-  const [files, setFiles] = useState([]);
+const Stat = ({ label, value, wide }) => (
+  <div className={`min-w-0 ${wide ? 'col-span-2' : ''}`}>
+    <div className={LABEL}>{label}</div>
+    <div className="break-words text-sm font-bold tabular-nums text-slate-100">{value}</div>
+  </div>
+);
+
+export default function FirmwareConverterWorkbench({ onLogMessage, initialSample = false }) {
+  const [files, setFiles] = useState(() => (initialSample ? exampleFiles() : []));
   const [activeId, setActiveId] = useState(null);
-  const [view, setView] = useState('file');
+  const [merged, setMerged] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [inFormat, setInFormat] = useState('auto');
-  const [baseAddr, setBaseAddr] = useState('0x00000000');
+  const [op, setOp] = useState('convert');
+  const [tab, setTab] = useState('hex');
+  const [compact, setCompact] = useState(false);
+  const [jump, setJump] = useState(null);
   const [offset, setOffset] = useState('0');
+  const [cropFrom, setCropFrom] = useState('');
+  const [cropTo, setCropTo] = useState('');
+  const [compareId, setCompareId] = useState('');
   const [outFormat, setOutFormat] = useState('hex');
   const [fillText, setFillText] = useState('FF');
   const [fillGaps, setFillGaps] = useState(false);
@@ -107,410 +134,515 @@ export default function FirmwareConverterWorkbench({ onLogMessage }) {
   const [uf2Custom, setUf2Custom] = useState('0xe48bff56');
   const [splitMode, setSplitMode] = useState('none');
   const [splitAddr, setSplitAddr] = useState('0x08000000');
-  const [outputs, setOutputs] = useState(null);
+  const [result, setResult] = useState(null); // { outputs, notes }
+  const [previewName, setPreviewName] = useState('');
   const [outError, setOutError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const picker = useRef(null);
 
   const log = (text, level = 'info') => onLogMessage?.(text, level);
 
-  // Numeric settings, each with its own error message.
-  const baseRes = useMemo(() => attempt(() => parseNumber(baseAddr)), [baseAddr]);
   const offsetRes = useMemo(() => attempt(() => parseNumber(offset)), [offset]);
+  const fromRes = useMemo(() => attempt(() => (cropFrom.trim() ? parseNumber(cropFrom) : null)), [cropFrom]);
+  const toRes = useMemo(() => attempt(() => (cropTo.trim() ? parseNumber(cropTo) : null)), [cropTo]);
   const fillRes = useMemo(() => attempt(() => {
-    const n = parseNumber(fillText);
-    if (n < 0 || n > 255) throw new FirmwareError('Fill byte must be 0x00 to 0xFF');
+    const n = parseNumber(/^0x/i.test(fillText.trim()) ? fillText : `0x${fillText.trim()}`);
+    if (n < 0 || n > 255) throw new FirmwareError('Fill byte must be 00 to FF');
     return n;
   }), [fillText]);
   const splitRes = useMemo(() => attempt(() => parseNumber(splitAddr)), [splitAddr]);
 
-  // Parse every loaded file with the chosen input format.
-  const parsed = useMemo(() => files.map((f) => {
-    try {
-      const image = parseFirmware(f.bytes, { format: inFormat, filename: f.name, baseAddress: baseRes.value ?? 0 });
-      return { ...f, image, error: '' };
-    } catch (e) {
-      return { ...f, image: null, error: e.message || String(e) };
-    }
-  }), [files, inFormat, baseRes]);
-
+  const parsed = useMemo(() => files.map(parseEntry), [files]);
   const active = parsed.find((p) => p.id === activeId) ?? parsed[0] ?? null;
-  const mergedRes = useMemo(() => {
-    const imgs = parsed.filter((p) => p.image).map((p) => p.image);
-    return imgs.length > 1 ? attempt(() => mergeImages(imgs)) : { value: null, error: '' };
-  }, [parsed]);
+  const picked = parsed.filter((p) => p.inMerge);
+  const canMerge = picked.length > 1;
+  const isMerged = merged && canMerge;
 
-  const sourceImage = view === 'merged' && mergedRes.value ? mergedRes.value : active?.image ?? null;
+  // Source: the selected file, or every file ticked for merging (all must parse).
+  const sourceRes = useMemo(() => {
+    if (!isMerged) return { value: active?.image ?? null, error: active?.error ? `${active.name}: ${active.error}` : '' };
+    const bad = picked.filter((p) => p.error);
+    if (bad.length) return { value: null, error: `Merge: ${bad.map((p) => `${p.name}: ${p.error}`).join('; ')}. Untick the file or fix it.` };
+    const r = attempt(() => mergeImages(picked.map((p) => p.image)));
+    return { value: r.value, error: r.error ? `Merge: ${r.error}` : '' };
+  }, [parsed, activeId, isMerged]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Crop (source addresses), then relocate.
   const workRes = useMemo(() => {
-    if (!sourceImage) return { value: null, error: '' };
+    if (!sourceRes.value) return { value: null, error: '' };
+    if (fromRes.error) return { value: null, error: `Crop start: ${fromRes.error}` };
+    if (toRes.error) return { value: null, error: `Crop end: ${toRes.error}` };
     if (offsetRes.error) return { value: null, error: `Offset: ${offsetRes.error}` };
-    return attempt(() => relocateImage(sourceImage, offsetRes.value));
-  }, [sourceImage, offsetRes]);
+    return attempt(() => {
+      const cropped = fromRes.value === null && toRes.value === null ? sourceRes.value : cropImage(sourceRes.value, fromRes.value, toRes.value);
+      return offsetRes.value ? relocateImage(cropped, offsetRes.value) : cropped;
+    });
+  }, [sourceRes, fromRes, toRes, offsetRes]);
   const working = workRes.value;
   const info = useMemo(() => (working ? describeImage(working) : null), [working]);
 
+  const other = parsed.find((p) => p.id === compareId && p.image) ?? null;
+  const diff = useMemo(() => (working && other ? compareImages(working, other.image) : null), [working, other]);
+
   // Outputs belong to the settings they were built with; drop them when anything changes.
   useEffect(() => {
-    setOutputs(null);
+    setResult(null);
     setOutError('');
+    setTab((t) => (t === 'output' ? 'hex' : t));
   }, [working, outFormat, fillText, fillGaps, recordSize, srecHeader, uf2Payload, uf2Family, uf2Custom, splitMode, splitAddr]);
 
   const addFiles = async (fileList) => {
     const list = Array.from(fileList || []);
     if (!list.length) return;
+    setLoadError('');
     const added = [];
     for (const f of list) {
-      const bytes = new Uint8Array(await f.arrayBuffer());
-      added.push({ id: `${f.name}-${f.size}-${Math.random().toString(36).slice(2, 8)}`, name: f.name, size: f.size, bytes });
+      try {
+        added.push(newFile(f.name, new Uint8Array(await f.arrayBuffer())));
+      } catch (e) {
+        setLoadError(`Could not read ${f.name}: ${e.message || e}`);
+      }
     }
-    setFiles((prev) => [...prev, ...added]);
-    setActiveId((cur) => cur ?? added[0].id);
-    setView('file');
+    if (!added.length) return;
+    // Example files never mix with the user's own.
+    setFiles((prev) => [...prev.filter((p) => !p.sample), ...added]);
+    setActiveId(added[0].id);
+    setMerged(false);
     log(`Loaded ${added.length} file(s) for firmware inspection`, 'info');
   };
 
+  const reset = (next = []) => {
+    setFiles(next);
+    setActiveId(null);
+    setMerged(false);
+    setCompareId('');
+    setOffset('0');
+    setCropFrom('');
+    setCropTo('');
+    setSplitMode('none');
+    setLoadError('');
+    setTab('hex');
+  };
+  const loadExample = () => { reset(exampleFiles()); log('Loaded the made-up example firmware files', 'info'); };
+
+  const patchFile = (id, patch) => setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)));
   const removeFile = (id) => {
     setFiles((prev) => prev.filter((f) => f.id !== id));
-    setActiveId((cur) => (cur === id ? null : cur));
+    if (activeId === id) setActiveId(null);
+    if (compareId === id) setCompareId('');
   };
 
   const familyOption = () => {
     if (uf2Family === 'auto' || uf2Family === 'none') return uf2Family;
-    if (uf2Family === 'custom') return parseNumber(uf2Custom);
-    return parseNumber(uf2Family);
+    return parseNumber(uf2Family === 'custom' ? uf2Custom : uf2Family);
   };
 
+  const sourceName = isMerged ? 'merged' : (active?.name || 'firmware').replace(/\.[^.]+$/, '');
+
   const build = () => {
-    setOutputs(null);
+    setResult(null);
     setOutError('');
     try {
       if (!working) throw new FirmwareError('Load a file first');
       if (fillRes.error) throw new FirmwareError(`Fill: ${fillRes.error}`);
       const fill = fillRes.value;
-      const family = familyOption();
+      const family = outFormat === 'uf2' ? familyOption() : 'auto';
       let parts;
       if (splitMode === 'address') {
         if (splitRes.error) throw new FirmwareError(`Split address: ${splitRes.error}`);
         parts = splitImageAt(working, splitRes.value);
-      } else if (splitMode === 'segment') {
-        parts = splitImageBySegment(working);
-      } else {
-        parts = [working];
-      }
-      const base = (active?.name || 'merged').replace(/\.[^.]+$/, '');
-      const result = [];
-      parts.forEach((img, i) => {
-        if (!img.segments.length) return;
-        const opts = {
-          fill,
-          fillGaps,
-          recordSize: Number(recordSize),
-          header: srecHeader,
-          payloadSize: Number(uf2Payload),
-          family,
-        };
-        const out = convertImage(img, outFormat, opts);
+      } else if (splitMode === 'segment') parts = splitImageBySegment(working);
+      else parts = [working];
+      const notes = [];
+      const written = parts.filter((p) => p.segments.length);
+      if (splitMode === 'address' && written.length < 2) notes.push(`All the data is on one side of ${hx(splitRes.value)}, so only one file was written.`);
+      const outputs = written.map((img, i) => {
+        const header = srecHeader || working.meta?.srecHeader || '';
+        const out = convertImage(img, outFormat, { fill, fillGaps, recordSize: Number(recordSize), header, payloadSize: Number(uf2Payload), family });
         const verify = verifyOutput(img, outFormat, out.bytes, { fill, fillGaps, family });
-        const suffix = parts.length > 1 ? `.part${i + 1}` : '';
-        result.push({ name: `${base}${suffix}.${out.ext}`, bytes: out.bytes, mime: out.mime, verify, blocks: out.blocks ?? null });
+        const suffix = written.length > 1 ? `.part${i + 1}` : '';
+        const name = `${sourceName}${suffix}.${out.ext}`;
+        if (outFormat === 'uf2' && parseUF2(out.bytes).warnings.some((w) => w.includes('misaligned'))) {
+          notes.push(`${name} has blocks whose address or length is not a multiple of 4; many UF2 bootloaders reject those. Tick Fill gaps or relocate.`);
+        }
+        return { name, bytes: out.bytes, mime: out.mime, verify, blocks: out.blocks ?? null };
       });
-      if (!result.length) throw new FirmwareError('Nothing to write (the split left no data)');
-      setOutputs(result);
-      const failed = result.filter((r) => !r.verify.ok);
-      log(failed.length ? `Output verification failed for ${failed.length} file(s)` : `Built ${result.length} output file(s)`, failed.length ? 'warn' : 'info');
+      if (!outputs.length) throw new FirmwareError('Nothing to write (the split left no data)');
+      setResult({ outputs, notes });
+      setPreviewName(outputs[0].name);
+      const failed = outputs.filter((r) => !r.verify.ok);
+      log(failed.length ? `Output verification failed for ${failed.length} file(s)` : `Built ${outputs.length} output file(s)`, failed.length ? 'warn' : 'info');
     } catch (e) {
       setOutError(e.message || String(e));
     }
   };
 
-  // Segment map rows, with the gap that follows each segment.
-  const segRows = useMemo(() => {
-    if (!working) return [];
-    return working.segments.map((s, i) => {
-      const end = s.address + s.data.length;
-      const next = working.segments[i + 1];
-      return { i, start: s.address, end, size: s.data.length, gapAfter: next ? next.address - end : 0 };
-    });
-  }, [working]);
-
-  const uf2Blocks = working?.meta?.uf2Blocks ?? null;
+  const outputs = result?.outputs ?? null;
+  const sample = files.some((f) => f.sample);
+  const error = loadError || sourceRes.error || workRes.error;
+  const status = firmwareLamp({ sample, files: files.length, error, outputs });
   const warnings = working?.warnings ?? [];
-  const parseErrors = view === 'merged' ? [] : parsed.filter((p) => p.error).map((p) => `${p.name}: ${p.error}`);
-  const fileFormat = info?.format ? (FORMAT_INFO[info.format]?.label ?? info.format) : '-';
+  const uf2Blocks = working?.meta?.uf2Blocks ?? null;
+  const fileFormat = info?.format ? (FORMAT_INFO[info.format]?.label.replace(/ \(.*\)$/, '') ?? 'Merged') : '-';
+  const used = {
+    relocate: offset.trim() !== '0' && offset.trim() !== '',
+    fill: fillGaps,
+    crop: !!(cropFrom.trim() || cropTo.trim()),
+    split: splitMode !== 'none',
+    merge: isMerged,
+    compare: !!other,
+  };
+  const pick = (address) => { setTab('hex'); setJump({ address }); };
 
-  return (
-    <div className="p-3 space-y-3 text-gray-200 text-xs bg-slate-950 min-h-full">
-      <div className="flex items-center gap-2 flex-wrap">
-        <FileCode size={18} className="text-cyan-400" />
-        <h2 className="text-sm font-semibold text-gray-100">Firmware File Converter &amp; Inspector</h2>
-        <span className="px-2 py-0.5 rounded text-[10px] bg-cyan-900/40 text-cyan-200 border border-cyan-800">OFFLINE</span>
-        <span className="text-[10px] text-slate-500">Files stay in this browser. Nothing is uploaded.</span>
-      </div>
+  const lanes = working ? [
+    { id: 'result', label: 'Result', segments: working.segments, strong: true },
+    ...(parsed.length > 1 ? parsed.filter((p) => p.image).map((p) => ({ id: p.id, label: p.name, segments: p.image.segments })) : []),
+  ] : [];
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-        {/* Input */}
-        <section className={`${cardCls} space-y-3`}>
-          <div className="text-[10px] uppercase tracking-wide text-slate-500">1. Input</div>
-          <div
-            onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
-            className={`border-2 border-dashed rounded p-4 text-center ${dragging ? 'border-cyan-500 bg-cyan-950/30' : 'border-slate-800'}`}
-          >
-            <Upload size={18} className="mx-auto text-slate-500 mb-1" />
-            <div className="text-slate-400 mb-2">Drop firmware files here, or choose them</div>
-            <label className="inline-block px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer text-gray-200">
-              Choose file(s)
-              <input
-                type="file"
-                multiple
-                accept=".bin,.hex,.ihx,.srec,.s19,.s28,.s37,.mot,.uf2,.elf,.axf,.out"
-                className="hidden"
-                onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }}
-              />
-            </label>
-            <div className="text-[10px] text-slate-600 mt-2">Several files can be loaded to merge them. Nothing runs until you choose an action.</div>
-          </div>
+  const opControls = {
+    convert: (
+      <>
+        <Field label="Output format">
+          <select value={outFormat} onChange={(e) => setOutFormat(e.target.value)} className={FIELD} aria-label="Output format">
+            {OUTPUT_FORMATS.map((f) => <option key={f} value={f}>{FORMAT_INFO[f].label}</option>)}
+          </select>
+        </Field>
+        {(outFormat === 'hex' || outFormat === 'srec') && (
+          <Field label="Bytes per record">
+            <select value={recordSize} onChange={(e) => setRecordSize(e.target.value)} className={FIELD} aria-label="Bytes per record">
+              {['8', '16', '32', '64'].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </Field>
+        )}
+        {outFormat === 'srec' && (
+          <Field label="S0 header">
+            <input value={srecHeader} onChange={(e) => setSrecHeader(e.target.value)} maxLength={60} placeholder={working?.meta?.srecHeader || 'optional text'} className={`${FIELD} w-44`} aria-label="S0 header" />
+          </Field>
+        )}
+        {outFormat === 'uf2' && (
+          <>
+            <Field label="Payload">
+              <select value={uf2Payload} onChange={(e) => setUf2Payload(e.target.value)} className={FIELD} aria-label="UF2 payload">
+                {PAYLOAD_OPTIONS.map((n) => <option key={n} value={n}>{n} bytes</option>)}
+              </select>
+            </Field>
+            <Field label="Family">
+              <select value={uf2Family} onChange={(e) => setUf2Family(e.target.value)} className={`${FIELD} max-w-[13rem]`} aria-label="UF2 family">
+                <option value="auto">Keep source family (if exactly one)</option>
+                <option value="none">No family ID</option>
+                {UF2_FAMILIES.map((f) => <option key={f.id} value={`0x${f.id.toString(16).padStart(8, '0')}`}>{f.name} {hx32(f.id)}</option>)}
+                <option value="custom">Custom hex</option>
+              </select>
+            </Field>
+            {uf2Family === 'custom' && (
+              <input value={uf2Custom} onChange={(e) => setUf2Custom(e.target.value)} className={`${FIELD} w-28`} aria-label="Custom family" spellCheck={false} />
+            )}
+          </>
+        )}
+        <span className="text-xs text-slate-400">
+          {outFormat === 'bin' && `Starts at ${info ? hx(info.start) : 'the lowest address'}; the address is not stored in the file.`}
+          {outFormat === 'uf2' && 'No start address field. Gaps are omitted unless filled.'}
+          {outFormat === 'hex' && 'Type 04 upper addresses, type 05 start address.'}
+          {outFormat === 'srec' && 'S1, S2 or S3 chosen from the highest address.'}
+        </span>
+      </>
+    ),
+    relocate: (
+      <>
+        <Field label="Offset">
+          <input value={offset} onChange={(e) => setOffset(e.target.value)} className={`${FIELD} w-36`} spellCheck={false} aria-label="Offset" />
+        </Field>
+        <span className="text-xs text-slate-400">Added to every address and the start address. Decimal, 0x hex or negative.</span>
+      </>
+    ),
+    fill: (
+      <>
+        <Field label="Fill byte">
+          <input value={fillText} onChange={(e) => setFillText(e.target.value)} className={`${FIELD} w-16`} spellCheck={false} aria-label="Fill byte" />
+        </Field>
+        <label className="flex items-center gap-1.5 text-xs text-slate-100">
+          <input type="checkbox" checked={fillGaps} onChange={(e) => setFillGaps(e.target.checked)} />
+          Fill gaps (write a contiguous image)
+        </label>
+        <span className="text-xs text-slate-400">{fillRes.error || 'Applies to the output files. Raw .bin always fills gaps.'}</span>
+      </>
+    ),
+    crop: (
+      <>
+        <Field label="Keep from">
+          <input value={cropFrom} onChange={(e) => setCropFrom(e.target.value)} placeholder="lowest" className={`${FIELD} w-32`} spellCheck={false} aria-label="Crop from" />
+        </Field>
+        <Field label="Up to">
+          <input value={cropTo} onChange={(e) => setCropTo(e.target.value)} placeholder="highest" className={`${FIELD} w-32`} spellCheck={false} aria-label="Crop to" />
+        </Field>
+        <span className="text-xs text-slate-400">End address is not included. Uses source addresses, before relocation.</span>
+      </>
+    ),
+    split: (
+      <>
+        <Field label="Split">
+          <select value={splitMode} onChange={(e) => setSplitMode(e.target.value)} className={FIELD} aria-label="Split mode">
+            <option value="none">No split</option>
+            <option value="address">At an address (two files)</option>
+            <option value="segment">One file per segment</option>
+          </select>
+        </Field>
+        {splitMode === 'address' && (
+          <Field label="At">
+            <input value={splitAddr} onChange={(e) => setSplitAddr(e.target.value)} className={`${FIELD} w-32`} spellCheck={false} aria-label="Split address" />
+          </Field>
+        )}
+        <span className="text-xs text-slate-400">{splitMode === 'address' && splitRes.error ? splitRes.error : 'Takes effect when you build.'}</span>
+      </>
+    ),
+    merge: (
+      <>
+        <button
+          type="button"
+          onClick={() => setMerged((m) => !m)}
+          disabled={!canMerge}
+          aria-pressed={isMerged}
+          className="rounded border border-sky-500/50 bg-sky-500/10 px-2.5 py-1 text-xs font-bold uppercase text-sky-200 disabled:opacity-40"
+        >
+          {isMerged ? 'Back to one file' : `Merge ${picked.length} ticked files`}
+        </button>
+        <span className="text-xs text-slate-400">{canMerge ? 'Files are combined in list order; a later file wins where they overlap.' : 'Tick at least two files in the list.'}</span>
+      </>
+    ),
+    compare: (
+      <>
+        <Field label="Compare the result with">
+          <select value={compareId} onChange={(e) => { setCompareId(e.target.value); if (e.target.value) setTab('diff'); }} className={`${FIELD} max-w-[16rem]`} aria-label="Compare with">
+            <option value="">Nothing</option>
+            {parsed.filter((p) => p.image).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </Field>
+        <span className="text-xs text-slate-400">Differing bytes are tinted in the hex view.</span>
+      </>
+    ),
+  };
 
-          <div className="grid grid-cols-2 gap-2">
-            <Field label="Input format">
-              <select value={inFormat} onChange={(e) => setInFormat(e.target.value)} className={inputCls} aria-label="Input format">
+  const toolbar = files.length ? (
+    <div className="space-y-1.5">
+      <Toolbar>
+        {OPS.map(([id, label, icon]) => (
+          <ToolbarButton key={id} icon={icon} label={used[id] ? `${label} •` : label} active={op === id} onClick={() => setOp(id)} />
+        ))}
+      </Toolbar>
+      <div className="flex min-h-[30px] flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-slate-800 pt-1.5">{opControls[op]}</div>
+    </div>
+  ) : null;
+
+  const actions = (
+    <>
+      <Chip>OFFLINE</Chip>
+      <ToolbarButton icon={FolderOpen} label="Open" onClick={() => picker.current?.click()} />
+      <ToolbarButton icon={FlaskConical} label="Load example" onClick={loadExample} />
+      {files.length > 0 && <ToolbarButton icon={X} label="Clear" onClick={() => reset()} />}
+      {files.length > 0 && (
+        <ToolbarButton icon={Hammer} label={splitMode === 'none' ? 'Build output' : 'Build outputs'} variant={outputs ? 'ghost' : 'primary'} onClick={build} disabled={!working} title={working ? undefined : 'There is no readable image to build from'} />
+      )}
+    </>
+  );
+
+  const left = (
+    <>
+      <section className="space-y-1">
+        <SectionTitle extra={<span className="text-xs text-slate-400">tick = in merge</span>}>Input files</SectionTitle>
+        <ul>
+          {parsed.map((p) => {
+            const selected = !isMerged && p.id === active?.id;
+            const s = p.image?.segments;
+            return (
+              <li key={p.id} className={`flex items-start gap-2 border-b border-slate-800 py-1 pl-1 ${selected || (isMerged && p.inMerge) ? 'bg-sky-500/10' : ''}`}>
+                <input type="checkbox" className="mt-1" checked={p.inMerge} onChange={(e) => patchFile(p.id, { inMerge: e.target.checked })} aria-label={`Include ${p.name} in merge`} />
+                <button type="button" onClick={() => { setActiveId(p.id); setMerged(false); }} aria-pressed={selected} className="min-w-0 flex-1 text-left">
+                  <span className="block break-all font-bold text-slate-100">{p.name}</span>
+                  {p.error ? (
+                    <span className="block break-words text-rose-300">{p.error}</span>
+                  ) : (
+                    <span className="block text-slate-300">
+                      <span className="text-sky-300">{FORMAT_INFO[p.image.meta.format]?.label.replace(/ \(.*\)$/, '')}</span> · {fmtBytes(p.size)}
+                      {s.length > 0 && <span className="block tabular-nums">{hx(s[0].address)} to {hx(s[s.length - 1].address + s[s.length - 1].data.length)}</span>}
+                    </span>
+                  )}
+                </button>
+                <button type="button" onClick={() => removeFile(p.id)} aria-label={`Remove ${p.name}`} className="mt-0.5 text-slate-300 hover:text-rose-300"><Trash2 size={13} /></button>
+              </li>
+            );
+          })}
+        </ul>
+        {active && !isMerged && (
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <Field label="Read as">
+              <select value={active.format} onChange={(e) => patchFile(active.id, { format: e.target.value })} className={FIELD} aria-label="Input format">
                 {IN_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
             </Field>
-            <Field label="Raw .bin base address" hint={baseRes.error ? `Invalid: ${baseRes.error}` : 'Used only for raw binary input'}>
-              <input value={baseAddr} onChange={(e) => setBaseAddr(e.target.value)} className={`${inputCls} ${baseRes.error ? 'border-red-800' : ''}`} spellCheck={false} aria-label="Base address" />
-            </Field>
-          </div>
-
-          {files.length > 0 && (
-            <div className="space-y-1">
-              {parsed.map((p) => (
-                <div key={p.id} className={`flex items-center gap-2 px-2 py-1 rounded border ${p.id === active?.id && view === 'file' ? 'border-cyan-700 bg-cyan-950/30' : 'border-slate-800 bg-slate-900'}`}>
-                  <button onClick={() => { setActiveId(p.id); setView('file'); }} className="flex-1 text-left font-mono truncate text-gray-200" title={p.name}>
-                    {p.name} <span className="text-slate-500">({fmtBytes(p.size)})</span>
-                  </button>
-                  {p.error ? <span className="text-[10px] text-red-300 truncate max-w-[50%]">{p.error}</span> : <span className="text-[10px] text-emerald-400">{FORMAT_INFO[p.image.meta.format]?.label ?? p.image.meta.format}</span>}
-                  <button onClick={() => removeFile(p.id)} aria-label={`Remove ${p.name}`} className="text-slate-600 hover:text-red-400"><Trash2 size={12} /></button>
-                </div>
-              ))}
-              {mergedRes.error && <div className="text-[10px] text-red-300">Merge: {mergedRes.error}</div>}
-              {parsed.filter((p) => p.image).length > 1 && (
-                <div className="flex gap-2 pt-1">
-                  <button onClick={() => setView('file')} className={`px-2 py-1 rounded text-[11px] ${view === 'file' ? 'bg-cyan-800 text-white' : 'bg-slate-800 text-gray-300'}`}>Single file</button>
-                  <button onClick={() => setView('merged')} className={`px-2 py-1 rounded text-[11px] inline-flex items-center gap-1 ${view === 'merged' ? 'bg-cyan-800 text-white' : 'bg-slate-800 text-gray-300'}`}><GitMerge size={11} /> Merge all {parsed.filter((p) => p.image).length} files</button>
-                </div>
-              )}
-            </div>
-          )}
-
-          <Field label="Relocate by offset" hint={offsetRes.error ? `Invalid: ${offsetRes.error}` : 'Added to every address (decimal, 0x hex or negative). Applies to the view and to outputs.'}>
-            <input value={offset} onChange={(e) => setOffset(e.target.value)} className={`${inputCls} ${offsetRes.error ? 'border-red-800' : ''}`} spellCheck={false} aria-label="Offset" />
-          </Field>
-          {parseErrors.length > 0 && (
-            <div className="p-2 border border-red-900 rounded bg-red-950/30 text-red-300 space-y-0.5">
-              {parseErrors.map((e) => <div key={e} className="font-mono break-all">{e}</div>)}
-            </div>
-          )}
-          {workRes.error && <div className="p-2 border border-red-900 rounded bg-red-950/30 text-red-300 font-mono break-all">{workRes.error}</div>}
-        </section>
-
-        {/* Inspector */}
-        <section className={`${cardCls} space-y-3`}>
-          <div className="text-[10px] uppercase tracking-wide text-slate-500">2. Inspector</div>
-          {!info && <div className="text-slate-500 py-6 text-center">Load a file to see its segment map, digests, start address and warnings.</div>}
-          {info && (
-            <>
-              <div className="grid grid-cols-2 xl:grid-cols-3 gap-2">
-                <Kpi label="Format" value={fileFormat} />
-                <Kpi label="Data bytes" value={`${info.dataBytes.toLocaleString()} (${fmtBytes(info.dataBytes)})`} />
-                <Kpi label="Address range" value={info.span ? `${hx(info.start, 8)}..${hx(info.end, 8)}` : '-'} />
-                <Kpi label="Segments / gaps" value={`${info.segmentCount} / ${info.gaps.length}`} />
-                <Kpi label="Gap bytes" value={info.gapBytes.toLocaleString()} />
-                <Kpi label="Start address" value={info.startAddress === null ? 'none' : `${hx(info.startAddress, 8)}${info.startKind ? ` (${info.startKind})` : ''}`} />
-              </div>
-              <div className="space-y-1 font-mono text-[11px]">
-                <div className="flex items-center gap-2"><span className="text-slate-500 w-16">CRC-32</span><span className="text-cyan-200">{info.crc32}</span><CopyButton text={info.crc32} /></div>
-                <div className="flex items-center gap-2 min-w-0"><span className="text-slate-500 w-16">SHA-256</span><span className="text-cyan-200 break-all">{info.sha256 || '-'}</span>{info.sha256 && <CopyButton text={info.sha256} />}</div>
-                <div className="text-[10px] text-slate-600 font-sans">Digests cover the {info.digestBasis}.</div>
-              </div>
-              {info.familyIds.length > 0 && (
-                <div className="text-[11px]">
-                  <span className="text-slate-500">UF2 family: </span>
-                  <span className="font-mono text-cyan-200">{info.familyIds.map((f) => {
-                    const name = UF2_FAMILIES.find((x) => x.id === f)?.name;
-                    return `${hx32(f)}${name ? ` (${name})` : ''}`;
-                  }).join(', ')}</span>
-                </div>
-              )}
-              {warnings.length > 0 && (
-                <div className="p-2 border border-amber-900 rounded bg-amber-950/30 space-y-0.5">
-                  <div className="text-amber-300 inline-flex items-center gap-1 mb-1"><AlertTriangle size={12} /> Warnings</div>
-                  {warnings.map((w, i) => <div key={i} className="text-amber-200/90">{w}</div>)}
-                </div>
-              )}
-              {!warnings.length && <div className="text-[11px] text-emerald-400">No warnings.</div>}
-
-              <div>
-                <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Segment map</div>
-                <div className="max-h-56 overflow-auto border border-slate-800 rounded">
-                  <table className="w-full font-mono text-[11px]">
-                    <thead className="sticky top-0 bg-slate-900 text-slate-500 text-left">
-                      <tr><th className="px-2 py-1">#</th><th className="px-2">Start</th><th className="px-2">End (excl.)</th><th className="px-2">Size</th><th className="px-2">Gap after</th></tr>
-                    </thead>
-                    <tbody>
-                      {segRows.slice(0, ROW_LIMIT).map((r) => (
-                        <tr key={r.i} className="border-t border-slate-900">
-                          <td className="px-2 py-0.5 text-slate-500">{r.i}</td>
-                          <td className="px-2 text-cyan-200">{hx(r.start, 8)}</td>
-                          <td className="px-2">{hx(r.end, 8)}</td>
-                          <td className="px-2">{r.size.toLocaleString()}</td>
-                          <td className={`px-2 ${r.gapAfter > 0 ? 'text-amber-300' : 'text-slate-600'}`}>{r.gapAfter > 0 ? r.gapAfter.toLocaleString() : '-'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {segRows.length > ROW_LIMIT && <div className="text-[10px] text-slate-500 p-1">Showing the first {ROW_LIMIT} of {segRows.length} segments.</div>}
-                </div>
-              </div>
-
-              {uf2Blocks && (
-                <div>
-                  <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">UF2 blocks ({uf2Blocks.length})</div>
-                  <div className="max-h-56 overflow-auto border border-slate-800 rounded">
-                    <table className="w-full font-mono text-[11px]">
-                      <thead className="sticky top-0 bg-slate-900 text-slate-500 text-left">
-                        <tr><th className="px-2 py-1">#</th><th className="px-2">Target</th><th className="px-2">Payload</th><th className="px-2">Flags</th><th className="px-2">Family</th><th className="px-2">Block</th></tr>
-                      </thead>
-                      <tbody>
-                        {uf2Blocks.slice(0, ROW_LIMIT).map((b) => (
-                          <tr key={b.index} className="border-t border-slate-900">
-                            <td className="px-2 py-0.5 text-slate-500">{b.index}</td>
-                            <td className="px-2 text-cyan-200">{hx32(b.targetAddress)}</td>
-                            <td className="px-2">{b.payloadSize}</td>
-                            <td className="px-2">{hx32(b.flags)}</td>
-                            <td className="px-2">{b.familyId === null ? '-' : hx32(b.familyId)}</td>
-                            <td className="px-2">{b.blockNo}/{b.numBlocks}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {uf2Blocks.length > ROW_LIMIT && <div className="text-[10px] text-slate-500 p-1">Showing the first {ROW_LIMIT} of {uf2Blocks.length} blocks.</div>}
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </section>
-      </div>
-
-      {/* Convert */}
-      <section className={`${cardCls} space-y-3`}>
-        <div className="text-[10px] uppercase tracking-wide text-slate-500">3. Convert, split and download</div>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-          <Field label="Output format">
-            <select value={outFormat} onChange={(e) => setOutFormat(e.target.value)} className={inputCls} aria-label="Output format">
-              {OUTPUT_FORMATS.map((f) => <option key={f} value={f}>{FORMAT_INFO[f].label}</option>)}
-            </select>
-          </Field>
-          <Field label="Split" hint={splitMode === 'address' && splitRes.error ? `Invalid: ${splitRes.error}` : undefined}>
-            <select value={splitMode} onChange={(e) => setSplitMode(e.target.value)} className={inputCls} aria-label="Split mode">
-              <option value="none">No split</option>
-              <option value="address">At an address (two files)</option>
-              <option value="segment">One file per segment</option>
-            </select>
-          </Field>
-          {splitMode === 'address' && (
-            <Field label="Split address">
-              <input value={splitAddr} onChange={(e) => setSplitAddr(e.target.value)} className={`${inputCls} ${splitRes.error ? 'border-red-800' : ''}`} spellCheck={false} aria-label="Split address" />
-            </Field>
-          )}
-          {(outFormat === 'bin' || outFormat === 'hex' || outFormat === 'srec') && (
-            <Field label="Fill byte for gaps" hint={fillRes.error ? `Invalid: ${fillRes.error}` : 'Raw .bin always fills gaps'}>
-              <input value={fillText} onChange={(e) => setFillText(e.target.value)} className={`${inputCls} ${fillRes.error ? 'border-red-800' : ''}`} spellCheck={false} aria-label="Fill byte" />
-            </Field>
-          )}
-          {outFormat !== 'bin' && (
-            <label className="flex items-center gap-2 text-[11px] text-gray-300">
-              <input type="checkbox" checked={fillGaps} onChange={(e) => setFillGaps(e.target.checked)} />
-              Fill gaps (write a contiguous image)
-            </label>
-          )}
-          {(outFormat === 'hex' || outFormat === 'srec') && (
-            <Field label="Bytes per record">
-              <select value={recordSize} onChange={(e) => setRecordSize(e.target.value)} className={inputCls} aria-label="Bytes per record">
-                {['8', '16', '32', '64'].map((n) => <option key={n} value={n}>{n}</option>)}
-              </select>
-            </Field>
-          )}
-          {outFormat === 'srec' && (
-            <Field label="S0 header text (optional)">
-              <input value={srecHeader} onChange={(e) => setSrecHeader(e.target.value)} maxLength={60} className={inputCls} aria-label="S0 header" />
-            </Field>
-          )}
-          {outFormat === 'uf2' && (
-            <>
-              <Field label="Payload per block (bytes)">
-                <select value={uf2Payload} onChange={(e) => setUf2Payload(e.target.value)} className={inputCls} aria-label="UF2 payload">
-                  {PAYLOAD_OPTIONS.map((n) => <option key={n} value={n}>{n}</option>)}
-                </select>
+            {(active.format === 'bin' || active.image?.meta.format === 'bin' || active.error.startsWith('Base')) && (
+              <Field label="Base address">
+                <input value={active.base} onChange={(e) => patchFile(active.id, { base: e.target.value })} className={`${FIELD} w-32`} spellCheck={false} aria-label="Base address" />
               </Field>
-              <Field label="UF2 family ID">
-                <select value={uf2Family} onChange={(e) => setUf2Family(e.target.value)} className={inputCls} aria-label="UF2 family">
-                  <option value="auto">Keep source family (if exactly one)</option>
-                  <option value="none">No family ID</option>
-                  {UF2_FAMILIES.map((f) => <option key={f.id} value={`0x${f.id.toString(16).padStart(8, '0')}`}>{f.name} {hx32(f.id)}</option>)}
-                  <option value="custom">Custom hex</option>
-                </select>
-              </Field>
-              {uf2Family === 'custom' && (
-                <Field label="Custom family (hex)">
-                  <input value={uf2Custom} onChange={(e) => setUf2Custom(e.target.value)} className={inputCls} aria-label="Custom family" spellCheck={false} />
-                </Field>
-              )}
-            </>
-          )}
-        </div>
-        {outFormat === 'uf2' && <div className="text-[10px] text-slate-500">UF2 has no start-address field, so it is not written. Blocks cover only the data present; gaps are omitted unless filled.</div>}
-        {outFormat === 'bin' && <div className="text-[10px] text-slate-500">Raw .bin starts at the lowest address ({info ? hx(info.start, 8) : 'none loaded'}); the base address is not stored in the file.</div>}
-        {outFormat === 'hex' && <div className="text-[10px] text-slate-500">Intel HEX output uses type 04 for upper addresses and type 05 for the start address.</div>}
-
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            onClick={build}
-            disabled={!working}
-            className="px-3 py-1.5 rounded bg-cyan-800 hover:bg-cyan-700 disabled:bg-slate-800 disabled:text-slate-600 text-white text-xs inline-flex items-center gap-1"
-          >
-            <Layers size={12} /> Build output{splitMode !== 'none' ? 's' : ''}
-          </button>
-          {!working && <span className="text-[10px] text-slate-500">Load a file first.</span>}
-        </div>
-
-        {outError && <div className="p-2 border border-red-900 rounded bg-red-950/30 text-red-300 font-mono break-all">{outError}</div>}
-
-        {outputs && (
-          <div className="space-y-1">
-            {outputs.map((o) => (
-              <div key={o.name} className="flex items-center gap-2 flex-wrap px-2 py-1.5 rounded border border-slate-800 bg-slate-900">
-                <span className="font-mono text-gray-200">{o.name}</span>
-                <span className="text-slate-500">{fmtBytes(o.bytes.length)}</span>
-                {o.blocks !== null && <span className="text-slate-500">{o.blocks} block(s)</span>}
-                <VerifyBadge verify={o.verify} />
-                <button
-                  onClick={() => download(o)}
-                  disabled={!o.verify.ok}
-                  className="ml-auto px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:text-slate-600 text-cyan-300 inline-flex items-center gap-1"
-                  title={o.verify.ok ? 'Download' : 'Not downloadable: the re-read did not match the source'}
-                >
-                  <Download size={12} /> Download
-                </button>
-              </div>
-            ))}
-            {outputs.some((o) => o.verify.checks.data === null) && (
-              <div className="text-[10px] text-slate-500">Some checks could not run because the address span is too large to expand; the segment comparison still applies.</div>
             )}
           </div>
         )}
-        <div className="flex items-center gap-1 text-[10px] text-slate-600"><Scissors size={10} /> Split and merge run on the file as it is shown (after any relocation). Outputs are re-read and compared before download.</div>
       </section>
+
+      <section className="space-y-1.5">
+        <SectionTitle extra={outputs?.length > 1 && (
+          <ToolbarButton icon={Download} label="Download all" variant="primary" onClick={() => outputs.filter((o) => o.verify.ok).forEach(download)} />
+        )}
+        >
+          Output
+        </SectionTitle>
+        {outError && <div role="alert" className="break-words text-rose-300">{outError}</div>}
+        {!outputs && !outError && <p className="text-slate-300">Nothing built yet. Press <b className="text-slate-100">Build output</b>: each file is re-read and compared before it can be downloaded.</p>}
+        {outputs?.map((o) => (
+          <div key={o.name} className="space-y-1 border-b border-slate-800 pb-1.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <button type="button" onClick={() => { setPreviewName(o.name); setTab('output'); }} className="break-all font-bold text-sky-300 underline-offset-2 hover:underline" title="Preview this file">{o.name}</button>
+              <span className="text-slate-300">{fmtBytes(o.bytes.length)}{o.blocks !== null && ` · ${o.blocks} block(s)`}</span>
+              <span className="ml-auto">
+                <ToolbarButton icon={Download} label="Download" variant={outputs.length === 1 && o.verify.ok ? 'primary' : 'ghost'} onClick={() => download(o)} disabled={!o.verify.ok} title={o.verify.ok ? 'Download' : 'Not downloadable: the re-read did not match the source'} />
+              </span>
+            </div>
+            <VerifyBadge verify={o.verify} />
+          </div>
+        ))}
+        {result?.notes.map((n) => <p key={n} className="break-words text-amber-300">{n}</p>)}
+        {outputs?.some((o) => o.verify.checks.data === null) && (
+          <p className="text-slate-300">Some checks could not run because the address span is too large to expand.</p>
+        )}
+      </section>
+
+      {info && (
+        <section className="space-y-1.5">
+          <SectionTitle>Checksums</SectionTitle>
+          {[['CRC-32', info.crc32], ['SHA-256', info.sha256]].map(([label, value]) => (
+            <div key={label} className="flex items-start gap-2">
+              <span className={`${LABEL} w-16 shrink-0`}>{label}</span>
+              <span className="min-w-0 flex-1 break-all tabular-nums text-slate-100">{value || '-'}</span>
+              {value && <CopyButton text={value} label={label} />}
+            </div>
+          ))}
+          <p className="text-slate-400">Over the {info.digestBasis}.</p>
+        </section>
+      )}
+    </>
+  );
+
+  const tabs = [
+    ['hex', 'Hex view'],
+    ['segments', `Segments (${info?.segmentCount ?? 0})`],
+    ['warnings', `Warnings (${warnings.length})`],
+    ...(uf2Blocks ? [['uf2', `UF2 blocks (${uf2Blocks.length})`]] : []),
+    ...(other ? [['diff', diff?.identical ? 'Differences (0)' : `Differences (${diff?.runs ?? 0})`]] : []),
+    ...(outputs ? [['output', 'Output file']] : []),
+  ];
+  const shownTab = tabs.some(([id]) => id === tab) ? tab : 'hex';
+  const preview = outputs?.find((o) => o.name === previewName) ?? outputs?.[0];
+
+  const right = !info ? (
+    <EmptyState icon={AlertTriangle} title="Nothing to show" body={error || 'This file could not be read. Pick another file, or change how it is read.'} />
+  ) : (
+    <>
+      <div className="grid shrink-0 grid-cols-2 gap-x-4 gap-y-1 @3xl:grid-cols-4">
+        <Stat label="Format" value={fileFormat} />
+        <Stat label="Data" value={`${info.dataBytes.toLocaleString()} B`} />
+        <Stat label="Segments / gaps" value={`${info.segmentCount} / ${info.gaps.length} (${fmtBytes(info.gapBytes)})`} />
+        <Stat label="Start address" value={info.startAddress === null ? 'none' : `${hx(info.startAddress)}${info.startKind ? ` ${info.startKind}` : ''}`} />
+        <Stat label="Address range" value={info.span ? `${hx(info.start)} to ${hx(info.end)}` : '-'} wide />
+        {info.familyIds.length > 0 && (
+          <Stat label="UF2 family" wide value={info.familyIds.map((f) => `${hx32(f)}${UF2_FAMILIES.find((x) => x.id === f)?.name ? ` (${UF2_FAMILIES.find((x) => x.id === f).name})` : ''}`).join(', ')} />
+        )}
+      </div>
+
+      <section className="shrink-0 space-y-1">
+        <SectionTitle extra={(
+          <label className="flex items-center gap-1.5 text-xs text-slate-300">
+            <input type="checkbox" checked={compact} onChange={(e) => setCompact(e.target.checked)} /> Squeeze gaps
+          </label>
+        )}
+        >
+          Memory map
+        </SectionTitle>
+        <MemoryMap lanes={lanes} compact={compact} onPick={pick} />
+      </section>
+
+      <div role="tablist" className="flex shrink-0 flex-wrap gap-1 border-b border-slate-700">
+        {tabs.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={shownTab === id}
+            onClick={() => setTab(id)}
+            className={`border-b-2 px-2.5 py-1 text-xs font-bold uppercase tracking-wide ${shownTab === id ? 'border-sky-400 text-sky-300' : 'border-transparent text-slate-300 hover:text-slate-100'} ${id === 'warnings' && warnings.length ? '!text-amber-300' : ''}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="shrink-0">
+        {shownTab === 'hex' && <HexView image={working} jump={jump} marks={diff?.ranges} />}
+        {shownTab === 'segments' && <SegmentTable segments={working.segments} onPick={pick} />}
+        {shownTab === 'warnings' && (warnings.length ? (
+          <ul className="space-y-1">
+            {warnings.map((w) => <li key={w} className="flex gap-2 text-amber-200"><AlertTriangle size={13} className="mt-0.5 shrink-0" />{w}</li>)}
+          </ul>
+        ) : <p className="text-emerald-300">No warnings.</p>)}
+        {shownTab === 'uf2' && <Uf2Table blocks={uf2Blocks} />}
+        {shownTab === 'diff' && diff && <DiffTable diff={diff} otherName={other.name} onPick={pick} />}
+        {shownTab === 'output' && preview && <OutputPreview output={preview} />}
+      </div>
+    </>
+  );
+
+  return (
+    <div
+      className="h-full min-h-0"
+      onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false); }}
+      onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
+    >
+      <ProductShell
+        title="Firmware File Converter"
+        subtitle="Hex-file utility: inspect, patch, merge and convert images"
+        icon={FileCode}
+        accent="sky"
+        surface="brushed"
+        brand="HEX-CONV"
+        status={status}
+        actions={actions}
+        toolbar={toolbar}
+        footer={(
+          <>
+            <span>Files stay in this browser. Nothing is uploaded or flashed.</span>
+            {info && <span className="ml-auto tabular-nums">{isMerged ? `${picked.length} files merged` : active?.name} · CRC-32 {info.crc32}</span>}
+          </>
+        )}
+      >
+        <input ref={picker} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+        {sample && <DemoBanner className="shrink-0">Example files made up by this tool. They are not firmware for any real device and nothing here came from hardware.</DemoBanner>}
+        {files.length > 0 && error && <div role="alert" className="shrink-0 break-words rounded border border-rose-500/50 bg-rose-500/10 px-2 py-1 text-rose-300">{error}</div>}
+        {!files.length && loadError && <div role="alert" className="text-rose-300">{loadError}</div>}
+        {dragging && <div className="shrink-0 rounded border border-dashed border-sky-400 bg-sky-500/10 px-2 py-2 text-center text-sky-200">Release to add the files</div>}
+        {files.length === 0 ? (
+          <EmptyState
+            icon={FileCode}
+            title="Drop firmware files here"
+            body="Load a file to see its segment map, memory map, hex view, checksums and warnings. Raw .bin, Intel HEX, S-record, UF2 and ELF are read; several files can be merged or compared."
+            action={(
+              <>
+                <ToolbarButton icon={FolderOpen} label="Choose file(s)" variant="primary" onClick={() => picker.current?.click()} />
+                <ToolbarButton icon={FlaskConical} label="Load example" onClick={loadExample} />
+              </>
+            )}
+          />
+        ) : (
+          <SplitPane initial={0.3} min={240} left={left} right={right} />
+        )}
+      </ProductShell>
     </div>
   );
 }

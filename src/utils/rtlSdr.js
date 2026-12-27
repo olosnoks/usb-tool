@@ -38,6 +38,16 @@ export class RtlSdrReceiver {
     this.sampleRate = 0;
     this.streaming = false;
     this.opened = false;
+    this.streamRun = 0;
+    this.queue = Promise.resolve();
+  }
+
+  // Control operations run one at a time: two tunes that overlap would close the
+  // I2C repeater under each other and lose tuner writes.
+  serial(fn) {
+    const p = this.queue.then(fn);
+    this.queue = p.catch(() => {});
+    return p;
   }
 
   /** Bring the dongle up: baseband, IF, tuner init. Call after the device is opened. */
@@ -64,16 +74,24 @@ export class RtlSdrReceiver {
   }
 
   /** Re-apply the crystal (after a ppm change): IF, PLL reference and current rate/frequency. */
-  async applyCorrection(ppm) {
+  applyCorrection(ppm) {
+    return this.serial(() => this.applyCorrectionNow(ppm));
+  }
+
+  async applyCorrectionNow(ppm) {
     this.ppm = Number(ppm) || 0;
     this.xtalHz = xtalWithPpm(this.ppm);
     this.tuner.setXtal(this.xtalHz);
     await this.demod.setIfFrequency(R82XX_IF_HZ, this.xtalHz);
     if (this.sampleRate) await this.demod.setSampleRate(this.sampleRate, this.xtalHz);
-    if (this.centerHz) await this.tune(this.centerHz);
+    if (this.centerHz) await this.tuneNow(this.centerHz);
   }
 
-  async setSampleRate(rate) {
+  setSampleRate(rate) {
+    return this.serial(() => this.setSampleRateNow(rate));
+  }
+
+  async setSampleRateNow(rate) {
     if (!isValidSampleRate(rate)) throw new Error(`Unsupported sample rate ${rate}`);
     await this.demod.setSampleRate(rate, this.xtalHz);
     this.sampleRate = rate;
@@ -81,7 +99,11 @@ export class RtlSdrReceiver {
   }
 
   /** Tune the tuner to `hz` (LO = hz + IF). Throws if the PLL does not lock. */
-  async tune(hz) {
+  tune(hz) {
+    return this.serial(() => this.tuneNow(hz));
+  }
+
+  async tuneNow(hz) {
     await this.demod.openI2C();
     try {
       await this.tuner.setFrequency(hz);
@@ -93,7 +115,11 @@ export class RtlSdrReceiver {
   }
 
   /** Manual gain in tenths of a dB (e.g. 496 = 49.6 dB), or null for the tuner's automatic gain. */
-  async setGain(gainTenths) {
+  setGain(gainTenths) {
+    return this.serial(() => this.setGainNow(gainTenths));
+  }
+
+  async setGainNow(gainTenths) {
     await this.demod.openI2C();
     try {
       if (gainTenths === null || gainTenths === undefined) await this.tuner.setGain(false, 0);
@@ -104,7 +130,7 @@ export class RtlSdrReceiver {
   }
 
   setRtlAgc(on) {
-    return this.demod.setRtlAgc(!!on);
+    return this.serial(() => this.demod.setRtlAgc(!!on));
   }
 
   /**
@@ -114,14 +140,19 @@ export class RtlSdrReceiver {
   async startStreaming(onChunk) {
     if (this.streaming) return;
     this.streaming = true;
-    await this.demod.resetBuffer();
+    // A read from a stopped run can still be pending; the run number retires that loop.
+    const run = ++this.streamRun;
+    const live = () => this.streaming && run === this.streamRun;
     try {
-      while (this.streaming) {
+      await this.serial(() => this.demod.resetBuffer());
+      while (live()) {
         const bytes = await this.transport.bulkRead();
-        if (bytes && bytes.length) onChunk(bytes);
+        if (live() && bytes && bytes.length) onChunk(bytes);
       }
+    } catch (e) {
+      if (run === this.streamRun) throw e;
     } finally {
-      this.streaming = false;
+      if (run === this.streamRun) this.streaming = false;
     }
   }
 
@@ -133,8 +164,10 @@ export class RtlSdrReceiver {
     this.streaming = false;
     try {
       if (this.tuner) {
-        await this.demod.openI2C();
-        try { await this.tuner.standby(); } finally { await this.demod.closeI2C(); }
+        await this.serial(async () => {
+          await this.demod.openI2C();
+          try { await this.tuner.standby(); } finally { await this.demod.closeI2C(); }
+        });
       }
     } catch { /* device may already be gone */ }
     if (this.transport.close) await this.transport.close();

@@ -5,8 +5,11 @@ import {
   parseQeng, parseCpsi, parseRegistration, parseCops, parseCgdcont, buildCgdcont,
   parseCmgl, parseCmgr, parseCmti, parseCmgs, validateSmsNumber, smsPartCount,
   parseGnssCoord, parseCgpsinfo, parseQgpsloc, riskyReason, parseIccid, parseImei,
-  detectFamily, parseQuickCommandText,
+  detectFamily, parseQuickCommandText, firstValue, maskSecrets, validateSmsText, smsLength,
+  parseCgact, parseCgpaddr, parseCgatt, isRegistrationReply,
 } from '../src/utils/atModem.js';
+import { signalCsv, signalStats, diagnosticReport, maskId } from '../src/utils/atModemReport.js';
+import { sampleState } from '../src/data/samples/at-modemSample.js';
 
 const enc = (s) => new TextEncoder().encode(s);
 
@@ -332,5 +335,123 @@ describe('AT engine', () => {
     expect(await first).toMatchObject({ ok: false, error: { type: 'ABORT', text: 'Disconnected' } });
     expect(await second).toMatchObject({ ok: false, error: { type: 'ABORT' } });
     expect(engine.busy).toBe(false);
+  });
+});
+
+describe('fixes', () => {
+  const scripted = (chunks) => {
+    const writes = [];
+    let engine;
+    engine = createAtEngine({
+      write: (b) => {
+        writes.push(new TextDecoder().decode(b));
+        const reply = chunks.shift();
+        if (reply) queueMicrotask(() => [].concat(reply).forEach((c) => engine.feed(c)));
+      },
+    });
+    return { engine, writes };
+  };
+
+  it('collects the reply of a query sent without prefixes (console AT+CREG?)', async () => {
+    const urcs = [];
+    let engine;
+    engine = createAtEngine({
+      write: () => queueMicrotask(() => engine.feed('+CREG: 1,"1A2B","3C4D",7\r\n+CREG: 2,1\r\nOK\r\n')),
+      onLine: (l, urc) => { if (urc) urcs.push(l); },
+    });
+    const r = await engine.send('AT+CREG?');
+    expect(r.lines).toEqual(['+CREG: 2,1']);
+    expect(urcs).toEqual(['+CREG: 1,"1A2B","3C4D",7']);
+    expect(isRegistrationReply('+CREG: 1')).toBe(false);
+  });
+
+  it('does not let an echoed SMS body line "OK" or "ERROR" end the send', async () => {
+    const { engine } = scripted(['AT+CMGS="+15550100"\r\r\n> ', 'ERROR\r\n> OK\x1a\r\n+CMGS: 4\r\n\r\nOK\r\n']);
+    const r = await engine.send('AT+CMGS="+15550100"', { prompt: 'ERROR\rOK', prefixes: ['+CMGS:'] });
+    expect(r).toMatchObject({ ok: true, lines: ['+CMGS: 4'] });
+  });
+
+  it('cancels text entry with ESC when AT+CMGS is typed without a message', async () => {
+    const { engine, writes } = scripted(['\r\n> ']);
+    const r = await engine.send('AT+CMGS="+15550100"');
+    expect(r.error.type).toBe('PROMPT');
+    expect(writes[1]).toBe('\x1b');
+  });
+
+  it('adds no blank line when a chunk ends between CR and LF', async () => {
+    const { engine } = scripted([['+CMGR: "REC READ","+15550100",,""\r', '\nfirst\r', '\nsecond\r', '\nOK\r\n']]);
+    const r = await engine.send('AT+CMGR=1', { prefixes: ['+CMGR:'] });
+    expect(parseCmgr(r.lines).body).toBe('first\nsecond');
+  });
+
+  it('reads RSRP and RSRQ from CPSI in either order and in tenths', () => {
+    const r = parseCpsi('+CPSI: LTE,Online,001-01,0x1A2B,1,101,EUTRAN-BAND3,1300,5,5,-94,-850,-545,15');
+    expect(r).toMatchObject({ rsrp: -85, rsrq: -9.4, rssi: -54.5, sinr: 15 });
+  });
+
+  it('reads the SIM7600 ICCID and prefixed revision replies', () => {
+    expect(parseIccid(['+ICCID: 8900000000000000000'])).toBe('8900000000000000000');
+    expect(firstValue(['+CGMR: LE20B03'])).toBe('LE20B03');
+  });
+
+  it('refuses control characters in SMS text and counts escaped characters twice', () => {
+    expect(validateSmsText('hi\x1aAT+CFUN=0')).toMatch(/control/);
+    expect(validateSmsText('line\nline')).toBeNull();
+    expect(validateSmsText('caf\u00e9')).toMatch(/ASCII/);
+    expect(validateSmsText('  ')).toMatch(/Enter/);
+    expect(smsLength('[a]')).toBe(5);
+    expect(smsPartCount('{'.repeat(81))).toBe(2);
+  });
+
+  it('asks before a risky command chained after a harmless one', () => {
+    expect(riskyReason('AT+CSQ;+CFUN=0')).toMatch(/radio/);
+    expect(riskyReason('AT+CSQ;+COPS?')).toBeNull();
+  });
+
+  it('masks SIM PINs and passwords', () => {
+    expect(maskSecrets('AT+CPIN="1234"')).toBe('AT+CPIN=****');
+    expect(maskSecrets('AT+CLCK="SC",1,"1234"')).toBe('AT+CLCK="SC",1,****');
+    expect(maskSecrets('AT+CGAUTH=1,1,"secret","user"')).toBe('AT+CGAUTH=1,1,****');
+    expect(maskSecrets('AT+CPIN?')).toBe('AT+CPIN?');
+    expect(maskSecrets('+CPIN: READY')).toBe('+CPIN: READY');
+  });
+});
+
+describe('PDP state, exports and sample', () => {
+  it('parses CGATT, CGACT and CGPADDR', () => {
+    expect(parseCgatt(['+CGATT: 1'])).toBe(true);
+    expect(parseCgatt([])).toBeNull();
+    expect(parseCgact(['+CGACT: 1,1', '+CGACT: 2,0'])).toEqual({ 1: true, 2: false });
+    expect(parseCgpaddr(['+CGPADDR: 1,"192.0.2.1"', '+CGPADDR: 2,"0.0.0.0"', '+CGPADDR: 3'])).toEqual({ 1: '192.0.2.1' });
+  });
+
+  it('writes CSV and statistics, neutralising formula cells', () => {
+    const points = [{ time: 't1', rsrp: -100, cellId: '=1+1' }, { time: 't2', rsrp: -90 }];
+    const csv = signalCsv(points);
+    expect(csv.split('\n')[0]).toBe('time,rssi_dbm,rsrp_dbm,rsrq_db,sinr_reported,band,cell_id');
+    expect(csv).toContain("t1,,-100,,,,'=1+1");
+    expect(signalStats(points, 'rsrp')).toEqual({ n: 2, last: -90, min: -100, max: -90, avg: -95 });
+    expect(signalStats(points, 'rssi')).toBeNull();
+  });
+
+  it('masks identifiers in the report and leaves SMS out of it', () => {
+    const s = sampleState();
+    const report = diagnosticReport(s, { sample: true });
+    expect(maskId('8900000000000001234')).toBe('***************1234');
+    expect(report).toContain('SAMPLE DATA');
+    expect(report).toContain('IMSI: ***********0000');
+    expect(report).not.toContain(s.identity.imsi);
+    expect(report).not.toMatch(/1555|Sample message/);
+    expect(diagnosticReport(s, { includeIds: true })).toContain(s.identity.imsi);
+  });
+
+  it('builds a complete sample through the real parsers, with fictional numbers', () => {
+    const s = sampleState();
+    expect(s.signal.cell).toMatchObject({ rsrp: -93, rsrq: -9.5, mcc: '001', mnc: '01' });
+    expect(s.reg.CEREG.registered).toBe(true);
+    expect(s.contexts[0]).toMatchObject({ active: true, ip: '192.0.2.45' });
+    expect(s.messages).toHaveLength(3);
+    s.messages.forEach((m) => expect(m.sender).toMatch(/^\+155501\d\d$/));
+    expect(s.gnss).toMatchObject({ fix: true, lat: 39, lon: -98 });
   });
 });

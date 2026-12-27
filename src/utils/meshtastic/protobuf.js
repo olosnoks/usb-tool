@@ -316,7 +316,7 @@ function skipValue(r, wire) {
  * JSON-safe copy of a decoded message: bytes become lowercase hex strings, BigInts become
  * decimal strings. Keys whose names look like secrets are replaced by '[redacted]'.
  */
-const SECRET_KEY = /psk|password|private_key|secret/i;
+const SECRET_KEY = /psk|password|private_key|secret|fixed_pin/i;
 export function toJsonSafe(value, redact = true) {
   if (value instanceof Uint8Array) {
     return Array.from(value, (b) => b.toString(16).padStart(2, '0')).join('');

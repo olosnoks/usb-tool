@@ -527,6 +527,7 @@ export class MqttStreamParser {
 export function brokerUrlError(url) {
   if (typeof url !== 'string' || !url.trim()) return 'Enter a broker URL such as wss://broker.example.com:8884/mqtt';
   if (!/^wss?:\/\/[^/\s]+/i.test(url.trim())) return 'The URL must start with ws:// or wss:// (MQTT over WebSocket)';
+  if (/^wss?:\/\/[^/?#\s]*@/i.test(url.trim())) return 'Put the user name and password in their own boxes, not in the URL';
   return null;
 }
 
@@ -543,19 +544,25 @@ export function mixedContentWarning(pageProtocol, url) {
 
 export const PROFILE_STORAGE_KEY = 'usbtool.mqttClient.profiles.v1';
 
+/** A broker URL with any user:password@ part removed (for saved profiles and exports). */
+export function safeBrokerUrl(url) {
+  return String(url ?? '').trim().replace(/^(wss?:\/\/)[^/?#\s]*@/i, '$1');
+}
+
 /**
- * Removes the password unless the profile was saved with "remember password" ticked.
+ * The password is never stored. `savePassword` is dropped too: older versions could write the
+ * password in plain text, and rewriting the profiles removes it.
  */
 export function stripProfileSecrets(profile) {
-  const { password, ...rest } = profile || {};
-  return rest.savePassword ? { ...rest, password: password ?? '' } : rest;
+  const { password, savePassword, ...rest } = profile || {};
+  return typeof rest.url === 'string' ? { ...rest, url: safeBrokerUrl(rest.url) } : rest;
 }
 
 export function loadProfiles(storage) {
   try {
     const raw = storage?.getItem?.(PROFILE_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((p) => p && typeof p.name === 'string') : [];
+    return Array.isArray(parsed) ? parsed.filter((p) => p && typeof p.name === 'string').map(stripProfileSecrets) : [];
   } catch {
     return [];
   }
@@ -595,9 +602,9 @@ export function hexDump(bytes, maxBytes = 4096) {
   return lines.join('\n');
 }
 
-/** Parses hex digits (spaces, colons, dashes and an optional 0x prefix are ignored). */
+/** Parses hex digits. Spaces, colons, commas, dashes and a 0x prefix on any group are ignored. */
 export function parseHex(text) {
-  const clean = String(text).replace(/[\s:,_-]/g, '').replace(/^0x/i, '');
+  const clean = String(text).replace(/(^|[\s:,_-])0x/gi, '$1').replace(/[\s:,_-]/g, '');
   if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) {
     throw new Error('Hex payload must be an even number of hex digits');
   }

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   isElf, parseElf, parseMapFile, aggregateMap, filterSymbols, groupByNamespace, squarify, buildTree, layoutTree,
-  capItems, diffRows, toCsv, formatBytes,
+  capItems, diffRows, toCsv, formatBytes, demangle, parseSize,
 } from '../src/utils/elfSize.js';
 
 /**
@@ -410,5 +410,81 @@ describe('diff and CSV', () => {
     expect(formatBytes(512)).toBe('512 B');
     expect(formatBytes(2048)).toBe('2.0 KiB');
     expect(formatBytes(null)).toBe('-');
+  });
+});
+
+describe('GNU ld map accounting', () => {
+  const head = (origin) => `Memory Configuration
+
+Name             Origin             Length             Attributes
+FLASH            ${origin} 0x0000000000001000 xr
+RAM              0x0000000020000000 0x0000000000001000 xrw
+
+Linker script and memory map
+
+`;
+
+  it('ignores debug sections even when flash starts at address 0', () => {
+    const map = parseMapFile(`${head('0x0000000000000000')}.text           0x00000000      0x100
+ .text          0x00000000      0x100 build/main.o
+
+.debug_info     0x00000000     0x9000
+ .debug_info    0x00000000     0x9000 build/main.o
+.comment        0x00000000       0x40
+`);
+    expect(map.regions[0].used).toBe(0x100);
+    expect(map.outputSections.map((s) => s.name)).toEqual(['.text']);
+    expect(aggregateMap(map).byObject[0].size).toBe(0x100);
+  });
+
+  it('does not charge .bss or heap/stack to flash when ld prints a load address for them', () => {
+    const map = parseMapFile(`${head('0x0000000008000000')}.data          0x20000000       0x10 load address 0x08000100
+.bss           0x20000010       0x80 load address 0x08000110
+._user_heap_stack
+               0x20000090      0x200 load address 0x08000110
+`);
+    expect(map.regions[0].used).toBe(0x10);
+    expect(map.regions[1].used).toBe(0x10 + 0x80 + 0x200);
+  });
+
+  it('reads output sections whose names have no leading dot (Zephyr)', () => {
+    const map = parseMapFile(`${head('0x0000000008000000')}rom_start      0x08000000       0x40
+text
+                0x08000040       0x60
+ .text.main     0x08000040       0x60 app/libapp.a(main.c.obj)
+`);
+    expect(map.outputSections.map((s) => s.name)).toEqual(['rom_start', 'text']);
+    expect(map.regions[0].used).toBe(0xa0);
+    expect(map.inputs[0].library).toBe('app/libapp.a');
+  });
+});
+
+describe('demangle, sizes and budgets', () => {
+  it.each([
+    ['_ZN3app5Motor4stepEv', 'app::Motor::step'],
+    ['_ZN3app5MotorC1Ev', 'app::Motor::Motor'],
+    ['_ZN3app5MotorD2Ev', 'app::Motor::~Motor'],
+    ['_ZNK3app6Sensor4readEv', 'app::Sensor::read'],
+    ['_ZN4util4RingIhLj64EE4pushEh', 'util::Ring<>::push'],
+    ['_ZL8log_ring', 'log_ring'],
+    ['_ZTVN3app7DisplayE', 'vtable for app::Display'],
+    ['main', 'main'],
+    ['_Z', '_Z'],
+    ['_ZN99bad', '_ZN99bad'],
+  ])('demangles %s', (raw, out) => expect(demangle(raw)).toBe(out));
+
+  it('groups and filters mangled names by their C++ names', () => {
+    const symbols = [{ name: '_ZN3app5Motor4stepEv', size: 8 }];
+    expect(groupByNamespace(symbols)[0].name).toBe('app');
+    expect(filterSymbols(symbols, { query: 'motor::step' })).toHaveLength(1);
+  });
+
+  it('parses size limits', () => {
+    expect(parseSize('512K')).toBe(524288);
+    expect(parseSize('1.5 MiB')).toBe(1572864);
+    expect(parseSize('0x80000')).toBe(524288);
+    expect(parseSize('1000')).toBe(1000);
+    expect(parseSize('12Q')).toBeNull();
+    expect(parseSize('')).toBeNull();
   });
 });

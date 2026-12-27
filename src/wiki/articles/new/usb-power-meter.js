@@ -2,85 +2,155 @@ export default {
   id: 'usb-power-meter',
   toolId: 'usb-power-meter',
   category: 'programmers',
-  title: 'USB Power Meter Logger — RuiDeng and FNIRSI live V/A/W, mAh and CSV',
-  summary: 'Live voltage, current, power and temperature from RuiDeng UM24C/UM25C/UM34C and FNIRSI FNB48/FNB58/C1 USB testers, with the meter\'s own accumulated mAh/mWh, computed totals, session min/max, a live chart and CSV export.',
-  tags: ['USB power meter', 'USB tester', 'RuiDeng', 'UM25C', 'UM34C', 'FNIRSI', 'FNB58', 'C1', 'WebHID', 'Web Serial', 'mAh', 'mWh', 'USB-C charger'],
-  readTime: '6 min read',
+  title: 'USB Power Meter: live volts, amps, watts, charge and alarms from an inline tester',
+  summary: 'PC companion for RuiDeng UM24C/UM25C/UM34C and FNIRSI FNB48/FNB58/C1 USB testers: large live readings, D+/D- and charging protocol, a pausable multi-trace chart, statistics, threshold alarms and CSV export. Includes a labelled sample meter.',
+  tags: ['USB power meter', 'USB tester', 'RuiDeng', 'UM25C', 'UM34C', 'FNIRSI', 'FNB58', 'C1', 'WebHID', 'Web Serial', 'mAh', 'mWh', 'charging protocol', 'USB-C charger'],
+  readTime: '8 min read',
   content: `
-# USB Power Meter Logger
+# USB Power Meter
 
-The **USB Power Meter Logger** reads live measurements from two families of inexpensive USB testers and logs them in your browser. Each reading comes from the meter. Nothing is simulated, and no data is uploaded.
+This tool is the computer side of an **inline USB power meter**: the small stick you plug between a charger and a device to see what flows. It stands in for the maker's PC app, showing the meter's readings in large digits, charting them, keeping totals, raising alarms and saving CSV. Readings come from your meter, or from a sample meter that is clearly labelled. Nothing is uploaded.
 
-## Supported meters
+![The tool before anything is connected](/wiki/shots/usb-power-meter-start.png)
 
-| Family | Models | Link | Browser API |
+## What you need
+
+| Meter family | Models | Connection | Browser API |
 |---|---|---|---|
-| RuiDeng | UM24C, UM25C, UM34C | Bluetooth SPP, which Windows shows as a serial (COM) port | Web Serial, 9600 baud |
-| FNIRSI | FNB48, FNB58, C1 (also FNB48S) | USB HID | WebHID |
+| RuiDeng | UM24C, UM25C, UM34C | Bluetooth serial (SPP) port | Web Serial, 9600 baud |
+| FNIRSI | FNB48, FNB58, C1, FNB48S | USB HID, from the meter's PC port | WebHID |
 
-Models outside this list are not supported. The tool does not guess. A RuiDeng dump with an unknown model ID is rejected, and a FNIRSI HID device that is not in the table is refused.
+- Chrome or Edge on a computer, over HTTPS or localhost. Firefox and Safari have neither API.
+- For RuiDeng: a computer with Bluetooth, and the meter already paired in the operating system.
+- No driver is needed for the FNIRSI HID link.
+
+## Try it without a meter
+
+1. Press **Sample device**. The lamp reads **SAMPLE**, a "Simulated data" banner appears and **Connect** is disabled. The data is an invented ten-minute phone charge.
+
+![The sample meter loaded](/wiki/shots/usb-power-meter-sample.png)
+
+Press **Exit sample** to return to real hardware. If you have a recording of your own, the tool asks before replacing it with the sample.
+
+## Connect a meter
+
+1. Choose the family in the toolbar.
+
+![Choosing the FNIRSI family](/wiki/shots/usb-power-meter-family.png)
+
+2. Put the meter inline and, for FNIRSI, plug its PC port into the computer. Then press **Connect** and pick the device in the browser's chooser. For RuiDeng pick the Bluetooth serial port. The lamp goes to **Waiting** and then **Receiving**. (The connected state needs real hardware, so it is not pictured. The screen fills the same way as the sample above.)
+
+![The toolbar and Connect button before connecting](/wiki/shots/usb-power-meter-family.png)
+
+3. Press **Disconnect** when you are done. The recording stays on screen. If the meter is unplugged, the lamp reads **Meter lost**; reconnect and the recording continues, with no charge counted for the time away.
+
+## Read the values at a point in time
+
+1. Move the pointer over the chart. Each lane shows the value under the pointer.
+2. Click to pin the cursor, and click again to release it.
+
+![A pinned cursor showing volts, amps and watts](/wiki/shots/usb-power-meter-cursor.png)
+
+## Pause and zoom
+
+1. Pick a **Window** length (5 s to 15 min, or All), or use the two zoom buttons.
+2. Press **Pause**. The chart freezes and recording carries on.
+3. Drag the **Paused** slider to scroll through the recording. The "Visible window" statistics follow what you see. Press **Resume** to go back to live.
+
+![Paused with a five minute window](/wiki/shots/usb-power-meter-zoom.png)
+
+## Choose the traces
+
+1. Use **Voltage**, **Current**, **Power** and **Temperature** to show or hide lanes. Each lane has its own scale, printed at its top and bottom right.
+
+![Current, power and temperature lanes](/wiki/shots/usb-power-meter-traces.png)
+
+## Set alarms
+
+1. Open the **Alarms** tab.
+2. Type a limit: over-voltage, under-voltage, over-current, over-power or over-temperature. Leave a box empty to turn it off.
+3. Each excursion is listed with its start, length and worst value. Readings already recorded are checked too, and limits are drawn as dashed lines on the chart. While a live reading is past a limit, a red banner appears, the digit is marked and the alarm is written to the Session Log.
+
+![Over-current and over-temperature alarms on the sample](/wiki/shots/usb-power-meter-alarms.png)
+
+The alarms are only on screen. They do not switch anything off, so do not rely on them to protect hardware.
+
+## Record and export
+
+1. Every reading is recorded from the moment you connect. The **Data** tab lists the latest 100.
+
+![The data rows](/wiki/shots/usb-power-meter-data.png)
+
+2. Press **Export CSV**. The file has one row per reading: ISO time, elapsed seconds, source, volts, amps, watts, temperature, D+, D-, the meter's own mAh/mWh and the computed mAh/mWh.
+
+![Export CSV is the main button once there is data](/wiki/shots/usb-power-meter-sample.png)
+
+The recording holds 200,000 rows. A FNIRSI meter sends about 100 a second, so that is roughly half an hour; after that the oldest rows are dropped and the status bar says so. Export before then if you need the whole run.
+
+## Meter information and data groups
+
+1. Open the **Meter** tab for the model, packet and CRC counters, and, for RuiDeng, the ten stored data groups with their mAh and mWh.
+
+![The Meter tab](/wiki/shots/usb-power-meter-meter.png)
+
+## Start a new measurement
+
+1. Press **Reset session** and confirm. Session mAh and mWh, elapsed time, statistics, alarms and the recording go to zero. The meter's own counters are not touched. In sample mode no confirmation is needed, and **Reload sample readings** brings the data back.
+
+![After a reset in sample mode](/wiki/shots/usb-power-meter-reset.png)
+
+## Panels and controls
+
+| Item | Meaning |
+|---|---|
+| VOLT, AMP, WATT | Latest reading |
+| D+ and D- | Data line voltages |
+| Charging mode / Protocol | RuiDeng: the mode the meter reports. Otherwise a guess from D+/D- |
+| Load | RuiDeng: the meter's resistance value. Otherwise volts divided by amps |
+| Session mAh / mWh | Integrated by the tool with the trapezoid rule. Gaps over 5 s are not counted |
+| Meter mAh / mWh | The meter's selected data group (RuiDeng only) |
+| Elapsed | Time from the first recorded reading to the latest, including any time disconnected |
+| Statistics | Min, average and max over the visible window and the whole session |
+
+The window also fits narrow screens:
+
+![The tool at phone width](/wiki/shots/usb-power-meter-narrow.png)
+
+## About the protocol guess
+
+The guess compares D+ and D- with well-known charger signatures: Apple and Samsung dividers, and Quick Charge levels. **USB Power Delivery negotiates on the CC pins**, which these readings do not include, so a PD charger at 9 V with idle data lines is only reported as "often USB PD". Treat the line as a hint.
 
 ## Protocols
 
-**RuiDeng.** The host sends one byte, **0xF0**, and the meter answers with a **130-byte status dump**. All multi-byte fields are big-endian. The first two bytes are the model ID: **0x0963** UM24C, **0x09c9** UM25C, **0x0d4c** UM34C. The UM25C reports volts in mV and current in 0.1 mA units. The UM24C and UM34C report centivolts and milliamps. Each dump carries the live V, A and W, temperature (°C and °F), D+/D- voltages, the charging-mode index, resistance, the recording threshold and ten data groups. Each group holds mAh and mWh, stored as 1/1000 units.
+**RuiDeng.** The host sends **0xF0** and the meter answers with a **130-byte dump**, big-endian. The first two bytes are the model: **0x0963** UM24C, **0x09c9** UM25C, **0x0d4c** UM34C. The UM25C uses mV and 0.1 mA units, the others centivolts and mA. The tool polls once a second and skips any stray byte in front of a dump.
 
-The tool polls once a second. Before each request it discards stale bytes, so a dump is never read out of alignment.
+**FNIRSI.** 64-byte HID reports starting **0xAA**, with a CRC-8 (polynomial 0x39, initial 0x42) in the last byte. After an init sequence the tool sends a keepalive once a second. Sample packets (type 0x04) each carry four samples. Packets with a bad CRC are dropped and counted.
 
-**FNIRSI.** The host sends 64-byte HID reports. Each one starts with **0xAA**, then a command byte, zero padding, and a **CRC-8** in the last byte. The CRC uses polynomial 0x39, initial value 0x42, no reflection. The tool runs an init sequence (0x81, 0x82, then 0x82 or 0x83 depending on the model) and sends a keepalive 0xAA 0x83 once a second. The meter streams sample packets (type 0x04). Each packet holds four 15-byte little-endian samples at 100 samples per second with volts, amps, D+, D- and temperature. Packets whose CRC does not match are dropped, and the drop count is shown.
+## Limits
 
-## Using it
-
-1. Pick the family at the top.
-2. Press **Choose ... and connect**.
-   - **RuiDeng:** pair the meter in Windows Bluetooth settings first. It then appears as a COM port in the Chrome or Edge port picker. Choose it.
-   - **FNIRSI:** choose the meter in the HID picker.
-3. Live tiles show voltage, current, power and temperature. For RuiDeng, D+/D-, the charging mode and resistance appear too.
-4. **Device-reported** mAh and mWh show the data group the meter has selected. Only RuiDeng reports these in the verified layout.
-5. **Computed this session** integrates the samples over time with the trapezoid rule. It starts when you connect or press **Clear session**. Gaps longer than 5 seconds are not integrated.
-6. **Session min / max** tracks the extremes for V, A, W and temperature.
-7. The chart shows the last 600 samples. Each line is scaled to its own range, and the legend shows the range.
-8. **Export CSV** saves every sample with an ISO timestamp, elapsed seconds, the device and computed totals. Up to 200,000 rows are kept.
-
-## Browser requirements
-
-- Chrome or Edge (Chromium). Firefox and Safari do not have Web Serial or WebHID.
-- A secure context: HTTPS or localhost.
-- Connect requires a click, because both APIs need a user gesture for the device picker.
-- RuiDeng: the meter must be paired as a Bluetooth serial port. If Windows does not show a COM port for it, the tool cannot see it.
-- FNIRSI: the device must be visible to WebHID. The tool asks Chrome for access through the picker.
-
-## What it does not do
-
-- It does not write to the meter. Screen, brightness, threshold and group-clear commands are not implemented.
-- It does not use the meter's own accumulated totals for FNIRSI. The verified FNIRSI packet has no mAh/mWh field, so those totals are computed.
-- It does not record without a browser tab. If the tab is closed, logging stops.
-- It does not decode the RuiDeng header markers or the UM34C checksum. The sources disagree or do not give those values, so the dump is accepted by length and model ID.
-- The RuiDeng temperature field is read as unsigned. A sub-zero reading may appear as a large number.
-
-## Status and limits
-
-**None of this has been run against real hardware yet.** The decoders are tested with byte vectors built from the documented offsets, and the FNIRSI CRC is checked against the published command checksums. Before you rely on a reading, compare it with the meter's own display.
-
-Known gaps:
-- FNB48, C1 and FNB48S use the FNB58 keepalive rate of once per second. The source logger used a different interval for them, and this was not confirmed.
-- The RuiDeng Bluetooth SPP link is assumed to run at 9600 baud, as the sources state for the meter's internal board link. The host-side setting is not stated in the sources. Windows usually ignores the baud rate on a Bluetooth COM port.
+- **None of this has been run against real hardware yet.** The decoders are tested with byte vectors built from documented offsets. Compare the first readings with the meter's own screen.
+- The tool does not write to the meter: no screen, brightness, threshold or group-clear commands.
+- Recording stops if the tab or tool window is closed. Background tabs may be slowed by the browser.
+- FNB48, C1 and FNB48S use the same keepalive rate as the FNB58, which is not confirmed for them.
+- The RuiDeng temperature is read as unsigned, so a sub-zero value would show as a large number.
+- Unsupported models are refused rather than guessed at.
 
 ## Troubleshooting
 
-- **No COM port for the RuiDeng meter:** pair it in Windows Bluetooth settings first, then reload the page.
-- **"Unknown RuiDeng model id":** the device replied with something other than a dump, often because a different Bluetooth device was chosen. Choose the meter again.
-- **FNIRSI connected but no readings:** check that the meter is on and sending. The CRC-rejected count tells you whether packets arrive but fail the checksum.
-- **Values jump after a gap:** the computed totals skip intervals longer than 5 seconds. A pause in polling does not add charge.
+- **No serial port for a RuiDeng meter:** pair it in the operating system's Bluetooth settings, then try again.
+- **"Timed out waiting for a RuiDeng 130-byte dump":** the meter is off, out of range, connected to a phone app, or the wrong port was chosen.
+- **"Unknown RuiDeng model id":** the reply was not from a supported meter.
+- **FNIRSI connected but Waiting:** check the meter is powered and on its PC port. A rising CRC rejected count means packets arrive but fail the check.
+- **"Connect" is greyed out:** you are in sample mode, or the browser lacks the API for that family.
 
 ## Sources
 
-- RuiDeng command table and 130-byte layout: [smandon/rdumtool](https://github.com/smandon/rdumtool) (\`rdum/__init__.py\`, \`rdum/tool.py\`), [Black-FX/rdserialtool](https://github.com/Black-FX/rdserialtool) (\`rdserial/um/__init__.py\`), and the [sigrok RDTech UM24C page](https://sigrok.org/wiki/RDTech_UM24C), which describes the model IDs, 0xF0 response and 9600 8-N-1 board link.
-- FNIRSI HID framing, init and keepalive commands, CRC-8 and sample layout: [yeckel/OpenFNB58](https://github.com/yeckel/OpenFNB58) (\`fnb58.py\`, FNB58 PID 2E3C:5558) and [baryluk/fnirsi-usb-power-data-logger](https://github.com/baryluk/fnirsi-usb-power-data-logger) (\`fnirsi_logger.py\`, FNB48 0483:003A, C1 0483:003B, FNB48S 2E3C:0049).
+- RuiDeng command and layout: [smandon/rdumtool](https://github.com/smandon/rdumtool), [Black-FX/rdserialtool](https://github.com/Black-FX/rdserialtool) and the [sigrok UM24C page](https://sigrok.org/wiki/RDTech_UM24C).
+- FNIRSI framing and samples: [yeckel/OpenFNB58](https://github.com/yeckel/OpenFNB58) and [baryluk/fnirsi-usb-power-data-logger](https://github.com/baryluk/fnirsi-usb-power-data-logger).
 
 ## Related tools
 
-- **USB PD workbench** for USB-C Power Delivery negotiation.
-- **USB Descriptor Explorer** for the descriptors of a connected USB device.
-- **HID Inspector** for raw HID reports from any device, including a FNIRSI meter.
+- **USB PD** for Power Delivery negotiation.
+- **Power Profiler (PPK2)** for microamp-level current measurement.
 `,
 };

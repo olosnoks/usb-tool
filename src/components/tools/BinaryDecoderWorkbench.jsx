@@ -1,192 +1,79 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Binary, ChevronRight, ChevronDown, Copy, Download, FileUp, Send, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Binary, ChevronsDownUp, ChevronsUpDown, Copy, Download, FileUp, FlaskConical, PenLine, Scissors, Search, Send, Trash2,
+} from 'lucide-react';
+import {
+  ProductShell, SplitPane, EmptyState, ToolbarButton, ToolbarSeparator, ACCENTS,
+} from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
 import {
   resolveInput, detectFormats, decodeAs, encodeJson, splitFrames, FORMAT_LABELS, TEXT_ENCODINGS,
   FRAMINGS, toHex, toBase64,
 } from '../../utils/binaryDecoder.js';
+import { nodeAt, findPathAt, ancestorsOf, visibleRows, expandAll, headerLength } from '../../utils/binaryDecoder/tree.js';
+import { EXAMPLES, ENCODE_EXAMPLE, FRAMING_EXAMPLE } from '../../data/samples/binary-decoderSample.js';
+import {
+  PAGE, FIELD, Pane, FieldTree, HexView, Inspector, FrameTable, copyText, downloadBlob,
+} from './BinaryDecoderViews';
 
 /**
- * Binary Payload Decoder: offline, schema-less decoding of serialized payloads.
+ * Binary Payload Decoder: offline, schema-less inspector for serialized payloads.
  * Decode (protobuf, CBOR, MessagePack, BSON; COBS / COBS-R / SLIP / HDLC framing),
  * Encode (JSON to CBOR or MessagePack) and Framing (COBS / COBS-R / SLIP / HDLC).
  * Nothing leaves the browser; no hardware is involved.
  */
 
-const PAGE = 2048;
-const MAX_CHILDREN_SHOWN = 500;
-const TABS = [['decode', 'Decode'], ['encode', 'Encode JSON'], ['framing', 'Framing']];
+const MAX_FILE = 16 * 1024 * 1024;
+const TABS = [['decode', 'Decode', Search], ['encode', 'Encode JSON', PenLine], ['framing', 'Framing', Scissors]];
 const FRAMING_OPTIONS = [['none', 'None'], ['cobs', 'COBS'], ['cobs-r', 'COBS/R'], ['slip', 'SLIP'], ['hdlc', 'HDLC-style (0x7E/0x7D)']];
+const COBS_MODES = new Set(['cobs', 'cobs-r']);
+const AREA = `w-full resize-y break-all ${FIELD}`;
+const LABEL = 'flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-300';
+const emptySource = { kind: 'text', text: '', name: '' };
 
-const CBOR_SAMPLE_HEX = 'a3' + '6673656e736f72' + '63696d75' + '6474656d70' + 'f94d60' + '626f6b' + 'f5';
-const EXAMPLES = [
-  { label: 'Protobuf', text: '089601120774657374696e671a03089601', format: 'protobuf' },
-  { label: 'CBOR map', text: CBOR_SAMPLE_HEX, format: 'cbor' },
-  { label: 'MessagePack', text: '82a16101a16292c3c0', format: 'msgpack' },
-  { label: 'BSON', text: '16000000' + '02' + '68656c6c6f00' + '06000000' + '776f726c6400' + '00', format: 'bson' },
-  { label: 'SLIP frame', text: 'c001dbdcdbdd02c0', framing: 'slip' },
-  { label: 'COBS frame', text: '0311220233' + '00', framing: 'cobs' },
-];
+const exampleSource = (ex) => ({ kind: 'text', text: ex.text, name: '' });
 
-const copyText = (t) => navigator.clipboard?.writeText(String(t));
-
-function download(name, data, type) {
-  const blob = new Blob([data], { type });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  a.click();
-  URL.revokeObjectURL(a.href);
+/** Lamp for the decode tab, from real state only. */
+function lampFor({ source, sample, inputError, payload, result, frameError }) {
+  if (inputError || (result && !result.ok) || frameError) return { state: 'error', label: 'Decode error' };
+  if (sample) return { state: 'idle', label: 'SAMPLE' };
+  if (source.kind === 'text' && !source.text.trim()) return { state: 'idle', label: 'No payload' };
+  if (result?.ok) return { state: 'ready', label: 'Decoded' };
+  return { state: 'idle', label: payload?.length ? 'Unrecognised' : 'No payload' };
 }
 
-const selectCls = 'bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs font-mono text-gray-200';
-const btnCls = 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] bg-slate-800 text-gray-300 hover:bg-slate-700 hover:text-white disabled:opacity-40';
+/** initialExample (an example id) and initialSelection (a tree path) exist for tests. */
+export default function BinaryDecoderWorkbench({ onLogMessage, initialExample = '', initialSelection = '' }) {
+  const initial = EXAMPLES.find((x) => x.id === initialExample);
+  const [tab, setTab] = useState('decode');
 
-function Panel({ title, children, right }) {
-  return (
-    <div className="bg-slate-950 border border-slate-800 rounded p-3">
-      <div className="flex items-center justify-between mb-2 gap-2">
-        <span className="text-[10px] uppercase tracking-wider text-slate-500">{title}</span>
-        {right}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-const MODE_LABELS = { bytes: 'bytes', string: 'string', message: 'nested message', packed: 'packed varints' };
-
-function NodeRow({ node, path, depth, sel, onSelect, expanded, onToggle, overrides, onMode }) {
-  const children = node.children || [];
-  const hasKids = children.length > 0;
-  const open = expanded[path] ?? depth < 2;
-  const isSel = sel && sel.path === path;
-  const shown = children.slice(0, MAX_CHILDREN_SHOWN);
-  const options = node.meta?.options;
-  return (
-    <div>
-      <div
-        onClick={() => onSelect({ path, offset: node.offset, length: node.length })}
-        className={`flex items-start gap-1 py-0.5 pr-1 rounded cursor-pointer text-xs font-mono ${isSel ? 'bg-cyan-900/40' : 'hover:bg-slate-900'}`}
-        style={{ paddingLeft: depth * 14 + 2 }}
-      >
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); if (hasKids) onToggle(path, !open); }}
-          className="w-3 shrink-0 text-slate-500 mt-px"
-          aria-label={hasKids ? (open ? 'Collapse' : 'Expand') : undefined}
-        >
-          {hasKids && (open ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
-        </button>
-        <span className="text-cyan-300 shrink-0">{node.label || '·'}</span>
-        <span className="text-[10px] text-slate-500 shrink-0 px-1 border border-slate-800 rounded">{node.type}</span>
-        <span className="text-gray-200 break-all min-w-0">{node.value}</span>
-        {node.note && <span className="text-slate-500 text-[10px] shrink-0">{node.note}</span>}
-        <span className="ml-auto text-[10px] text-slate-600 whitespace-nowrap shrink-0 pl-2">@{node.offset} +{node.length}</span>
-        {options && options.length > 1 && (
-          <select
-            aria-label={`Interpret field ${node.label} as`}
-            value={node.meta.mode}
-            onClick={(e) => e.stopPropagation()}
-            onChange={(e) => onMode(node.offset, e.target.value)}
-            className="ml-1 bg-slate-900 border border-slate-700 rounded text-[10px] text-amber-300 shrink-0"
-          >
-            {options.map((o) => <option key={o} value={o}>{MODE_LABELS[o]}</option>)}
-          </select>
-        )}
-      </div>
-      {node.error && <div className="text-[11px] text-red-400 font-mono" style={{ paddingLeft: depth * 14 + 18 }}>{node.error}</div>}
-      {hasKids && open && shown.map((c, i) => (
-        <NodeRow
-          key={`${path}.${i}`}
-          node={c}
-          path={`${path}.${i}`}
-          depth={depth + 1}
-          sel={sel}
-          onSelect={onSelect}
-          expanded={expanded}
-          onToggle={onToggle}
-          overrides={overrides}
-          onMode={onMode}
-        />
-      ))}
-      {hasKids && open && children.length > MAX_CHILDREN_SHOWN && (
-        <div className="text-[11px] text-slate-500 font-mono" style={{ paddingLeft: depth * 14 + 18 }}>
-          ... {children.length - MAX_CHILDREN_SHOWN} more not shown (use Export JSON for everything)
-        </div>
-      )}
-    </div>
-  );
-}
-
-function HexView({ bytes, sel, page, setPage }) {
-  const pages = Math.max(1, Math.ceil(bytes.length / PAGE));
-  const start = page * PAGE;
-  const rows = [];
-  for (let r = 0; r < PAGE / 16; r++) {
-    const rowStart = start + r * 16;
-    if (rowStart >= bytes.length) break;
-    const cells = [];
-    let ascii = '';
-    for (let i = rowStart; i < rowStart + 16; i++) {
-      if (i >= bytes.length) { cells.push(<span key={i} className="inline-block w-5" />); continue; }
-      const b = bytes[i];
-      const inSel = sel && i >= sel.offset && i < sel.offset + sel.length;
-      cells.push(
-        <span key={i} className={`inline-block w-5 text-center ${inSel ? 'bg-cyan-700 text-white rounded-sm' : 'text-gray-300'}`}>
-          {b.toString(16).padStart(2, '0')}
-        </span>,
-      );
-      ascii += b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '.';
-    }
-    rows.push(
-      <div key={rowStart} className="flex items-center gap-3 whitespace-nowrap">
-        <span className="text-slate-600 w-16 shrink-0">{rowStart.toString(16).padStart(8, '0')}</span>
-        <span className="flex gap-1">{cells}</span>
-        <span className="text-slate-500">{ascii}</span>
-      </div>,
-    );
-  }
-  return (
-    <div>
-      <div className="flex items-center gap-2 text-[10px] text-slate-500 mb-1">
-        <button className={btnCls} onClick={() => setPage(Math.max(0, page - 1))} disabled={page === 0}>Prev</button>
-        <span>page {page + 1} / {pages} · {bytes.length} bytes</span>
-        <button className={btnCls} onClick={() => setPage(Math.min(pages - 1, page + 1))} disabled={page >= pages - 1}>Next</button>
-        {sel && <span className="ml-auto text-cyan-300">selected @{sel.offset} +{sel.length}</span>}
-      </div>
-      <div className="max-h-[480px] overflow-auto font-mono text-[11px] leading-5 bg-slate-950 border border-slate-800 rounded p-2">
-        {rows}
-      </div>
-    </div>
-  );
-}
-
-// ---------- Decode tab ----------
-
-function DecodeTab({ onSendToFraming, handoff, handoffKey }) {
-  const [source, setSource] = useState({ kind: 'text', text: EXAMPLES[0].text, name: '' });
+  // decode
+  const [source, setSource] = useState(initial ? exampleSource(initial) : emptySource);
   const [encoding, setEncoding] = useState('auto');
-  const [format, setFormat] = useState('auto');
-  const [framing, setFraming] = useState('none');
+  const [format, setFormat] = useState(initial?.format ?? 'auto');
+  const [framing, setFraming] = useState(initial?.framing ?? 'none');
   const [frameIndex, setFrameIndex] = useState(0);
   const [overrides, setOverrides] = useState({});
   const [expanded, setExpanded] = useState({});
-  const [sel, setSel] = useState(null);
+  const [selected, setSelected] = useState(initialSelection);
   const [page, setPage] = useState(0);
+  const [query, setQuery] = useState('');
   const [fileError, setFileError] = useState('');
 
-  const resetView = () => { setOverrides({}); setExpanded({}); setSel(null); setPage(0); setFrameIndex(0); };
+  // encode
+  const [json, setJson] = useState('');
+  const [outFormat, setOutFormat] = useState('cbor');
 
-  // bytes sent from another tab (Encode / Framing) become the input
-  useEffect(() => {
-    if (!handoff) return;
-    setSource({ kind: 'bytes', bytes: handoff.bytes, name: 'bytes from another tab' });
-    setFraming('none');
-    setFormat('auto');
-    resetView();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handoffKey]);
+  // framing
+  const [mode, setMode] = useState('cobs-r');
+  const [direction, setDirection] = useState('encode');
+  const [stream, setStream] = useState('');
+  const [delim, setDelim] = useState(true);
 
+  const resetView = () => { setOverrides({}); setExpanded({}); setSelected(''); setPage(0); setQuery(''); };
+  const resetAll = () => { resetView(); setFrameIndex(0); setFileError(''); };
+
+  const hasInput = source.kind === 'bytes' || source.text.trim() !== '';
   const resolved = useMemo(() => {
     try {
       const r = source.kind === 'text'
@@ -200,17 +87,17 @@ function DecodeTab({ onSendToFraming, handoff, handoffKey }) {
 
   const frames = useMemo(() => {
     if (!resolved.ok || framing === 'none') return null;
-    try { return splitFrames(resolved.bytes, framing); } catch { return []; }
+    return splitFrames(resolved.bytes, framing);
   }, [resolved, framing]);
 
-  const payload = framing === 'none' ? (resolved.ok ? resolved.bytes : null) : frames?.[frameIndex]?.payload ?? null;
-  const payloadError = framing !== 'none' && frames && !frames.length ? 'No frames found in the input.' : null;
+  const frame = frames?.[frameIndex];
+  const payload = framing === 'none' ? (resolved.ok ? resolved.bytes : null) : frame?.payload ?? null;
 
-  const detected = useMemo(() => (payload && payload.length ? detectFormats(payload) : []), [payload]);
+  const detected = useMemo(() => (payload?.length ? detectFormats(payload) : []), [payload]);
   const activeFormat = format === 'auto' ? detected[0]?.format : format;
 
   const result = useMemo(() => {
-    if (!payload || !payload.length || !activeFormat) return null;
+    if (!payload?.length || !activeFormat) return null;
     try {
       return { ok: true, r: decodeAs(payload, activeFormat, { overrides: activeFormat === 'protobuf' ? overrides : {} }) };
     } catch (e) {
@@ -218,428 +105,452 @@ function DecodeTab({ onSendToFraming, handoff, handoffKey }) {
     }
   }, [payload, activeFormat, overrides]);
 
-  const onSelect = (s) => {
-    setSel({ path: s.path, offset: s.offset, length: s.length });
-    setPage(Math.floor(s.offset / PAGE));
-  };
-  const onToggle = (path, open) => setExpanded((e) => ({ ...e, [path]: open }));
-  const onMode = (offset, mode) => setOverrides((o) => ({ ...o, [offset]: mode }));
+  const root = result?.ok ? result.r.root : null;
+  const node = nodeAt(root, selected);
+  const header = node ? headerLength(node, payload, activeFormat) : 0;
+  const tree = useMemo(() => visibleRows(root, { expanded, query }), [root, expanded, query]);
 
-  const onFile = async (file) => {
-    setFileError('');
-    if (!file) return;
-    if (file.size > 16 * 1024 * 1024) { setFileError('File is larger than 16 MB; not decoded.'); return; }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    setSource({ kind: 'bytes', bytes, name: file.name });
-    resetView();
+  const example = EXAMPLES.find((x) => source.kind === 'text' && x.text === source.text);
+  const framingSample = stream !== '' && (stream === FRAMING_EXAMPLE);
+  const sample = tab === 'decode' ? !!example : tab === 'encode' ? json === ENCODE_EXAMPLE : framingSample;
+
+  const select = (path) => {
+    setSelected(path);
+    const n = nodeAt(root, path);
+    if (n) setPage(Math.floor(n.offset / PAGE));
+  };
+  const selectByte = (offset) => {
+    const path = findPathAt(root, offset);
+    if (!path) return;
+    setExpanded((e) => ({ ...e, ...Object.fromEntries(ancestorsOf(path).map((p) => [p, true])) }));
+    setQuery('');
+    setSelected(path);
   };
 
-  const setText = (text) => { setSource({ kind: 'text', text, name: '' }); resetView(); };
   const loadExample = (ex) => {
-    setSource({ kind: 'text', text: ex.text, name: '' });
+    setSource(exampleSource(ex));
     setEncoding('auto');
     setFormat(ex.format ?? 'auto');
     setFraming(ex.framing ?? 'none');
-    resetView();
+    resetAll();
+    setTab('decode');
   };
-  const clearFile = () => { setSource({ kind: 'text', text: '', name: '' }); resetView(); };
 
-  const jsonText = result?.ok ? JSON.stringify(result.r.json, null, 2) : '';
-  const payloadHex = payload ? toHex(payload) : '';
+  const openFile = async (input) => {
+    const file = input.files?.[0];
+    input.value = ''; // so that the same file can be opened again
+    if (!file) return;
+    setTab('decode');
+    if (file.size > MAX_FILE) { setFileError(`${file.name} is larger than 16 MB; not decoded.`); return; }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      resetAll();
+      setFormat('auto');
+      setSource({ kind: 'bytes', bytes, name: file.name });
+    } catch (e) {
+      setFileError(`${file.name} could not be read: ${e.message}`);
+    }
+  };
 
-  return (
-    <div className="space-y-3">
-      <Panel
-        title="Input"
-        right={(
-          <span className="flex gap-1 flex-wrap">
-            {EXAMPLES.map((ex) => (
-              <button key={ex.label} className={btnCls} onClick={() => loadExample(ex)}>{ex.label}</button>
-            ))}
-          </span>
-        )}
-      >
+  // bytes moving between tabs
+  const sendToDecode = (bytes) => {
+    setSource({ kind: 'bytes', bytes: new Uint8Array(bytes), name: 'bytes from another tab' });
+    setFraming('none');
+    setFormat('auto');
+    resetAll();
+    setTab('decode');
+    onLogMessage?.(`Binary decoder: ${bytes.length} byte(s) sent to the decoder tab`, 'info');
+  };
+  const sendToFraming = (bytes) => {
+    setStream(toHex(bytes, ' '));
+    setDirection('encode');
+    setTab('framing');
+    onLogMessage?.(`Binary decoder: ${bytes.length} byte(s) sent to the framing tab`, 'info');
+  };
+
+  // ---------- encode ----------
+  const encodedJson = useMemo(() => {
+    if (!json.trim()) return null;
+    try { return { ok: true, ...encodeJson(json, outFormat) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  }, [json, outFormat]);
+
+  // ---------- framing ----------
+  const framingInput = useMemo(() => {
+    try { return { ok: true, ...resolveInput({ text: stream, encoding: 'auto' }) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  }, [stream]);
+  const hasStream = framingInput.ok && framingInput.bytes.length > 0;
+
+  const framed = useMemo(() => {
+    if (!hasStream || direction !== 'encode') return null;
+    let enc = FRAMINGS[mode].encode(framingInput.bytes);
+    if (COBS_MODES.has(mode) && delim) {
+      const withZero = new Uint8Array(enc.length + 1);
+      withZero.set(enc);
+      enc = withZero;
+    }
+    // round-trip check through the matching decoder
+    const back = splitFrames(enc, mode);
+    const same = back.length === 1 && toHex(back[0].payload) === toHex(framingInput.bytes);
+    return { bytes: enc, same };
+  }, [framingInput, hasStream, mode, direction, delim]);
+
+  const splitResult = useMemo(
+    () => (hasStream && direction === 'decode' ? splitFrames(framingInput.bytes, mode) : null),
+    [framingInput, hasStream, mode, direction],
+  );
+
+  // ---------- chrome ----------
+  let status;
+  if (tab === 'decode') {
+    status = lampFor({ source, sample: !!example, inputError: !resolved.ok || !!fileError, payload, result, frameError: frame?.error });
+  } else if (tab === 'encode') {
+    status = encodedJson && !encodedJson.ok ? { state: 'error', label: 'Invalid JSON' }
+      : sample ? { state: 'idle', label: 'SAMPLE' }
+        : encodedJson ? { state: 'ready', label: 'Encoded' } : { state: 'idle', label: 'No JSON' };
+  } else {
+    status = !framingInput.ok || (framed && !framed.same) ? { state: 'error', label: 'Framing error' }
+      : sample ? { state: 'idle', label: 'SAMPLE' }
+        : hasStream ? { state: 'ready', label: direction === 'encode' ? 'Framed' : 'Split' } : { state: 'idle', label: 'No data' };
+  }
+
+  const clear = () => {
+    if (tab === 'decode') { setSource(emptySource); setEncoding('auto'); setFormat('auto'); setFraming('none'); resetAll(); }
+    else if (tab === 'encode') setJson('');
+    else setStream('');
+  };
+
+  const openButton = (primary) => (
+    <label className={`inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-bold uppercase tracking-wide focus-within:ring-2 focus-within:ring-indigo-400 ${primary ? `border-transparent ${ACCENTS.indigo.solid}` : 'border-slate-700 text-slate-200 hover:bg-slate-800'}`}>
+      <FileUp className="h-3.5 w-3.5" aria-hidden="true" /> Open file
+      <input type="file" aria-label="Open file" className="sr-only" onChange={(e) => openFile(e.target)} />
+    </label>
+  );
+
+  const toolbar = (
+    <div role="toolbar" className="flex flex-wrap items-center gap-1.5">
+      {TABS.map(([k, label, icon]) => <ToolbarButton key={k} icon={icon} label={label} active={tab === k} onClick={() => setTab(k)} />)}
+      <ToolbarSeparator />
+      {openButton(false)}
+      <ToolbarButton icon={Trash2} label="Clear" onClick={clear} />
+      <ToolbarSeparator />
+      <span className={LABEL}><FlaskConical className="h-3.5 w-3.5" aria-hidden="true" /> Load example</span>
+      {tab === 'decode' && EXAMPLES.map((x) => <ToolbarButton key={x.id} label={x.label} active={example?.id === x.id} onClick={() => loadExample(x)} />)}
+      {tab === 'encode' && <ToolbarButton label="Sensor JSON" onClick={() => setJson(ENCODE_EXAMPLE)} />}
+      {tab === 'framing' && <ToolbarButton label="COBS/R vector" onClick={() => { setStream(FRAMING_EXAMPLE); setMode('cobs-r'); setDirection('encode'); }} />}
+    </div>
+  );
+
+  const footer = (
+    <>
+      <span>Offline: nothing you paste or open leaves this browser.</span>
+      {tab === 'decode' && payload?.length > 0 && <span className="ml-auto tabular-nums">{payload.length} byte(s){activeFormat ? ` · ${FORMAT_LABELS[activeFormat]}` : ''}{node ? ` · selected @${node.offset} +${node.length}` : ''}</span>}
+    </>
+  );
+
+  // ---------- decode view ----------
+  const controls = (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-slate-800 px-3 py-1.5">
+      <label className={LABEL}>
+        Encoding
+        <select value={encoding} disabled={source.kind !== 'text'} onChange={(e) => { setEncoding(e.target.value); resetAll(); }} className={FIELD} aria-label="Text encoding">
+          {Object.entries(TEXT_ENCODINGS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+      </label>
+      <label className={LABEL}>
+        Framing
+        <select value={framing} onChange={(e) => { setFraming(e.target.value); setFrameIndex(0); resetView(); }} className={FIELD} aria-label="Framing">
+          {FRAMING_OPTIONS.map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+      </label>
+      <label className={LABEL}>
+        Format
+        <select value={format} onChange={(e) => { setFormat(e.target.value); resetView(); }} className={FIELD} aria-label="Payload format">
+          <option value="auto">Auto-detect</option>
+          {Object.entries(FORMAT_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+      </label>
+      {format === 'auto' && detected.length > 0 && (
+        <span className="flex flex-wrap items-center gap-1.5" title="Heuristic scores, not proof">
+          <span className="text-xs text-slate-300">Guess:</span>
+          {detected.map((d, i) => (
+            <button
+              key={d.format}
+              type="button"
+              title={d.reason}
+              onClick={() => { setFormat(d.format); resetView(); }}
+              className={`rounded border px-1.5 py-0.5 text-xs ${i === 0 ? 'border-indigo-500/50 bg-indigo-500/10 text-indigo-300' : 'border-slate-700 text-slate-300 hover:text-slate-50'}`}
+            >
+              {d.format} {Math.round(d.confidence * 100)}%
+            </button>
+          ))}
+        </span>
+      )}
+    </div>
+  );
+
+  const inputPane = (
+    <Pane title="Input" className="shrink-0" actions={resolved.ok && hasInput && <span>{resolved.bytes.length} byte(s) · {resolved.note}</span>}>
+      <div className="px-3 py-1.5">
         {source.kind === 'text' ? (
           <textarea
             value={source.text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => { setSource({ kind: 'text', text: e.target.value, name: '' }); resetAll(); }}
             spellCheck={false}
+            rows={2}
             aria-label="Payload text"
-            placeholder="Hex (with or without spaces), base64, base64url or base32 text"
-            className="w-full h-20 bg-slate-900 border border-slate-800 rounded p-2 font-mono text-xs text-gray-200"
+            placeholder="Paste hex (spaces allowed), base64, base64url or base32 text, or open a file"
+            className={AREA}
           />
         ) : (
-          <div className="flex items-center gap-2 text-xs font-mono text-gray-300">
-            <FileUp size={14} className="text-cyan-400" />
-            <span className="truncate">{source.name}</span>
-            <span className="text-slate-500">{source.bytes.length} bytes</span>
-            <button className={btnCls} onClick={clearFile}><X size={11} /> Clear file</button>
-          </div>
+          <p className="flex items-center gap-2 py-1 text-xs text-slate-100">
+            <FileUp className="h-4 w-4 text-indigo-300" aria-hidden="true" />
+            <span className="break-all">{source.name}</span>
+            <span className="text-slate-300">{source.bytes.length} bytes</span>
+          </p>
         )}
-        <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">
-          <label className="inline-flex items-center gap-1 text-slate-400">
-            <span>Text encoding</span>
-            <select value={encoding} disabled={source.kind !== 'text'} onChange={(e) => { setEncoding(e.target.value); resetView(); }} className={selectCls} aria-label="Text encoding">
-              {Object.entries(TEXT_ENCODINGS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
-          </label>
-          <label className={`${btnCls} cursor-pointer`}>
-            <FileUp size={11} /> Open file
-            <input type="file" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
-          </label>
-          {fileError && <span className="text-red-400">{fileError}</span>}
-        </div>
-        <div className="text-[11px] text-slate-500 font-mono mt-2">
-          {resolved.ok
-            ? `${resolved.bytes.length} byte(s) · ${resolved.note}`
-            : <span className="text-red-400">{resolved.error}</span>}
-          {resolved.ok && resolved.candidates?.length > 0 && (
-            <span className="ml-2 text-slate-600">
-              candidates: {resolved.candidates.map((c) => `${c.encoding} ${Math.round(c.confidence * 100)}%`).join(', ')}
-            </span>
-          )}
-        </div>
-      </Panel>
-
-      <Panel title="Format and framing">
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <label className="inline-flex items-center gap-1 text-slate-400">
-            <span>Payload format</span>
-            <select value={format} onChange={(e) => { setFormat(e.target.value); setOverrides({}); setExpanded({}); setSel(null); }} className={selectCls} aria-label="Payload format">
-              <option value="auto">Auto-detect</option>
-              {Object.entries(FORMAT_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
-          </label>
-          <label className="inline-flex items-center gap-1 text-slate-400">
-            <span>Framing</span>
-            <select value={framing} onChange={(e) => { setFraming(e.target.value); setFrameIndex(0); setSel(null); setOverrides({}); }} className={selectCls} aria-label="Framing">
-              {FRAMING_OPTIONS.map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
-          </label>
-        </div>
-        {format === 'auto' && detected.length > 0 && (
-          <div className="mt-2 space-y-1">
-            {detected.map((d) => (
-              <div key={d.format} className="flex items-center gap-2 text-[11px] font-mono">
-                <span className="w-24 text-gray-300">{FORMAT_LABELS[d.format]?.split(' ')[0] || d.format}</span>
-                <span className="w-12 text-cyan-300">{Math.round(d.confidence * 100)}%</span>
-                <span className="h-1.5 flex-1 max-w-[160px] bg-slate-800 rounded overflow-hidden"><span className="block h-full bg-cyan-600" style={{ width: `${Math.round(d.confidence * 100)}%` }} /></span>
-                <span className="text-slate-500">{d.reason}</span>
-              </div>
-            ))}
-            <div className="text-[10px] text-slate-600">Heuristic scores, not proof. Protobuf has no schema, so a valid-looking parse is only a suggestion.</div>
-          </div>
-        )}
-        {format === 'auto' && detected.length === 0 && payload && payload.length > 0 && (
-          <div className="mt-2 text-[11px] text-amber-300">No format recognised. Choose one explicitly, or check the framing.</div>
-        )}
-        {framing !== 'none' && frames && (
-          <div className="mt-3">
-            <div className="text-[10px] text-slate-500 mb-1">{frames.length} frame(s) found with {FRAMINGS[framing]?.label}. Click one to decode its payload.</div>
-            <div className="flex flex-wrap gap-1">
-              {frames.map((f, i) => (
-                <button
-                  key={`${f.offset}-${i}`}
-                  onClick={() => { setFrameIndex(i); setSel(null); setOverrides({}); setExpanded({}); }}
-                  className={`px-2 py-0.5 rounded text-[11px] font-mono border ${i === frameIndex ? 'border-cyan-600 bg-cyan-900/40 text-cyan-200' : 'border-slate-800 bg-slate-900 text-gray-400 hover:text-gray-200'} ${f.error ? 'text-red-300' : ''}`}
-                  title={f.error || ''}
-                >
-                  #{i} @{f.offset} · {f.payload ? f.payload.length : 0} B{f.error ? ' · error' : ''}{f.incomplete ? ' · incomplete' : ''}
-                </button>
-              ))}
-            </div>
-            {payloadError && <div className="text-amber-300 text-[11px] mt-1">{payloadError}</div>}
-          </div>
-        )}
-      </Panel>
-
-      {payload && payload.length > 0 && (
-        <Panel
-          title={`Decoded${activeFormat ? ` · ${FORMAT_LABELS[activeFormat]}` : ''}`}
-          right={(
-            <span className="flex gap-1 flex-wrap">
-              <button className={btnCls} onClick={() => copyText(payloadHex)}><Copy size={11} /> Copy hex</button>
-              <button className={btnCls} disabled={!result?.ok} onClick={() => download(`decoded-${activeFormat}.json`, jsonText, 'application/json')}><Download size={11} /> JSON</button>
-              {activeFormat === 'cbor' && result?.ok && result.r.diag && (
-                <button className={btnCls} onClick={() => download('decoded-cbor.diag.txt', result.r.diag, 'text/plain')}><Download size={11} /> Diagnostic</button>
-              )}
-              <button className={btnCls} onClick={() => onSendToFraming(payload)}><Send size={11} /> Send to Framing</button>
-            </span>
-          )}
-        >
-          {!activeFormat && <div className="text-amber-300 text-xs">Pick a format to decode.</div>}
-          {result && !result.ok && (
-            <div className="p-2 mb-2 border border-red-900 rounded bg-red-950/30 text-xs text-red-300 font-mono">
-              {activeFormat} decode failed{result.offset !== undefined ? ` at byte offset ${result.offset}` : ''}: {result.error}
-            </div>
-          )}
-          {result?.ok && result.r.warnings.map((w) => (
-            <div key={w} className="text-[11px] text-amber-300 mb-1">{w}</div>
-          ))}
-          {result?.ok && (
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-              <div>
-                <div className="text-[10px] text-slate-500 mb-1">Tree (click a node to highlight its bytes; offsets are into the payload)</div>
-                <div className="max-h-[480px] overflow-auto bg-slate-950 border border-slate-800 rounded p-1">
-                  <NodeRow
-                    node={result.r.root}
-                    path="r"
-                    depth={0}
-                    sel={sel}
-                    onSelect={onSelect}
-                    expanded={expanded}
-                    onToggle={onToggle}
-                    overrides={overrides}
-                    onMode={onMode}
-                  />
-                </div>
-              </div>
-              <HexView bytes={payload} sel={sel} page={page} setPage={setPage} />
-            </div>
-          )}
-          {!result && activeFormat && <div className="text-xs text-slate-500">Decoding...</div>}
-        </Panel>
-      )}
-      {!payload && framing !== 'none' && (
-        <div className="text-xs text-slate-500">Select a frame above to decode its payload.</div>
-      )}
-    </div>
+        {!resolved.ok && <p role="alert" className="mt-1 text-xs text-rose-300">{resolved.error}</p>}
+        {fileError && <p role="alert" className="mt-1 text-xs text-rose-300">{fileError}</p>}
+      </div>
+      {controls}
+    </Pane>
   );
-}
 
-// ---------- Encode tab ----------
+  const treePane = (
+    <Pane
+      title={`Fields${activeFormat ? ` · ${FORMAT_LABELS[activeFormat]}` : ''}`}
+      className="min-h-[14rem] flex-1"
+      actions={root && (
+        <>
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find field or value" aria-label="Find in fields" className={`w-40 ${FIELD}`} />
+          {query.trim() !== '' && <span>{tree.hits} match{tree.hits === 1 ? '' : 'es'}</span>}
+          <ToolbarButton icon={ChevronsUpDown} title="Expand all" onClick={() => setExpanded(expandAll(root, true))} />
+          <ToolbarButton icon={ChevronsDownUp} title="Collapse all" onClick={() => setExpanded(expandAll(root, false))} />
+        </>
+      )}
+    >
+      {result?.ok && result.r.warnings.map((w) => <p key={w} className="px-3 py-1 text-xs text-amber-300">{w}</p>)}
+      {root && (
+        <div className="min-h-0 flex-1 overflow-auto">
+          <FieldTree rows={tree.rows} selected={selected} onSelect={select} onToggle={(p, open) => setExpanded((e) => ({ ...e, [p]: open }))} />
+        </div>
+      )}
+      {result && !result.ok && (
+        <p role="alert" className="m-3 rounded border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+          {activeFormat} decode failed{result.offset !== undefined ? ` at byte offset ${result.offset}` : ''}: {result.error}
+        </p>
+      )}
+      {!result && <p className="px-3 py-3 text-xs text-amber-300">{payload?.length ? 'No format recognised. Choose one in Format, or check the framing.' : 'No payload bytes to decode.'}</p>}
+    </Pane>
+  );
 
-const ENCODE_SAMPLE = '{\n  "sensor": "imu",\n  "temp": 21.5,\n  "ok": true,\n  "samples": [1, -2, 300],\n  "raw": { "$hex": "deadbeef" }\n}';
-
-function EncodeTab({ onSendToDecode }) {
-  const [text, setText] = useState(ENCODE_SAMPLE);
-  const [format, setFormat] = useState('cbor');
-  const out = useMemo(() => {
-    try {
-      return { ok: true, ...encodeJson(text, format) };
-    } catch (e) {
-      return { ok: false, error: e.message };
-    }
-  }, [text, format]);
-
-  return (
-    <div className="space-y-3">
-      <Panel
-        title="JSON input"
-        right={(
-          <label className="inline-flex items-center gap-1 text-xs text-slate-400">
-            <span>Output</span>
-            <select value={format} onChange={(e) => setFormat(e.target.value)} className={selectCls} aria-label="Encode output format">
-              <option value="cbor">CBOR (RFC 8949)</option>
-              <option value="msgpack">MessagePack</option>
-            </select>
-          </label>
+  const hexPane = (
+    <>
+      <Pane
+        title="Bytes"
+        className="max-h-72 min-h-[7rem] shrink-0"
+        actions={payload?.length > 0 && (
+          <>
+            <ToolbarButton icon={Copy} label="Copy hex" onClick={() => copyText(toHex(payload))} />
+            <ToolbarButton icon={Send} label="Send to Framing" onClick={() => sendToFraming(payload)} />
+          </>
         )}
       >
-        <textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          spellCheck={false}
-          aria-label="JSON to encode"
-          className="w-full h-44 bg-slate-900 border border-slate-800 rounded p-2 font-mono text-xs text-gray-200"
-        />
-        <div className="text-[11px] text-slate-500 mt-2 leading-relaxed">
-          Wrappers for types JSON lacks: <span className="font-mono">{'{"$hex":"0102"}'}</span> byte string,
-          {' '}<span className="font-mono">{'{"$int":"18446744073709551616"}'}</span> big integer,
-          {' '}<span className="font-mono">{'{"$float":"NaN"}'}</span>,
-          {' '}<span className="font-mono">{'{"$tag":1,"$value":1363896240}'}</span> (CBOR only),
-          {' '}<span className="font-mono">{'{"$simple":16}'}</span> (CBOR only),
-          {' '}<span className="font-mono">{'{"$ext":5,"$hex":"ff"}'}</span> (MessagePack ext).
-          Other numbers use the smallest integer form, or float when fractional. MessagePack floats are always 64-bit.
+        <div className="min-h-0 overflow-auto">
+          {payload?.length > 0 && <HexView bytes={payload} sel={node} header={header} page={page} setPage={setPage} onByte={root ? selectByte : undefined} />}
         </div>
-      </Panel>
-      <Panel title="Output">
-        {!out.ok && <div className="p-2 border border-red-900 rounded bg-red-950/30 text-xs text-red-300 font-mono">{out.error}</div>}
-        {out.ok && (
-          <div className="space-y-2">
-            <div className="text-xs font-mono text-gray-300 break-all">{out.hex}</div>
-            <div className="text-[11px] font-mono text-slate-500 break-all">base64: {out.base64}</div>
-            {out.diag && <div className="text-[11px] font-mono text-cyan-300 break-all whitespace-pre-wrap">{out.diag}</div>}
-            <div className="text-[11px] text-slate-500">{out.bytes.length} byte(s) · round-trip decode: {out.roundTrip ? 'ok' : 'failed'}</div>
-            <div className="flex flex-wrap gap-1">
-              <button className={btnCls} onClick={() => copyText(out.hex)}><Copy size={11} /> Copy hex</button>
-              <button className={btnCls} onClick={() => download(`payload.${format === 'cbor' ? 'cbor' : 'msgpack'}`, out.bytes, 'application/octet-stream')}><Download size={11} /> Download .bin</button>
-              <button className={btnCls} onClick={() => onSendToDecode(out.bytes)}><Send size={11} /> Decode this</button>
-            </div>
-          </div>
-        )}
-      </Panel>
-    </div>
+      </Pane>
+      <Pane title="Field inspector" className="min-h-[10rem] flex-1">
+        <div className="min-h-0 flex-1 overflow-auto">
+          <Inspector node={node} bytes={payload || new Uint8Array(0)} header={header} onMode={(offset, m) => setOverrides((o) => ({ ...o, [offset]: m }))} />
+        </div>
+      </Pane>
+    </>
   );
-}
 
-// ---------- Framing tab ----------
+  const decodeView = !hasInput ? (
+    <>
+      {fileError && <p role="alert" className="text-xs text-rose-300">{fileError}</p>}
+      <textarea
+        value=""
+        onChange={(e) => { setSource({ kind: 'text', text: e.target.value, name: '' }); resetAll(); }}
+        rows={3}
+        aria-label="Payload text"
+        placeholder="Paste hex (spaces allowed), base64, base64url or base32 text here"
+        className={`shrink-0 ${AREA}`}
+      />
+      <EmptyState
+        icon={Binary}
+        title="Paste or open a payload"
+        body="Protobuf, CBOR, MessagePack and BSON are decoded without a schema into a field tree. Click a field to see its bytes, or click a byte to find its field. COBS, COBS/R, SLIP and HDLC-style streams can be split into frames first."
+        action={(
+          <>
+            <ToolbarButton icon={FlaskConical} label="Load example payload" variant="primary" onClick={() => loadExample(EXAMPLES[0])} />
+            {openButton(false)}
+          </>
+        )}
+      />
+    </>
+  ) : (
+    <>
+      {inputPane}
+      {frames && (
+        <Pane title={`${FRAMINGS[framing].label} frames`} className="shrink-0" actions={<span>{frames.length} found · click one to decode it</span>}>
+          <FrameTable frames={frames} selected={frameIndex} onSelect={(i) => { setFrameIndex(i); resetView(); }} />
+        </Pane>
+      )}
+      <SplitPane
+        initial={0.55}
+        left={treePane}
+        right={hexPane}
+      />
+      {root && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <ToolbarButton icon={Download} label="Export JSON" variant="primary" onClick={() => downloadBlob(`decoded-${activeFormat}.json`, JSON.stringify(result.r.json, null, 2), 'application/json')} />
+          {activeFormat === 'cbor' && result.r.diag && (
+            <ToolbarButton icon={Download} label="Diagnostic" onClick={() => downloadBlob('decoded-cbor.diag.txt', result.r.diag, 'text/plain')} />
+          )}
+          <span className="text-xs text-slate-300">Offsets count from the start of the {frames ? 'frame payload' : 'payload'}.</span>
+        </div>
+      )}
+    </>
+  );
 
-const COBS_MODES = new Set(['cobs', 'cobs-r']);
+  // ---------- encode view ----------
+  const encodeView = (
+    <SplitPane
+      initial={0.45}
+      left={(
+        <Pane
+          title="JSON input"
+          className="min-h-[18rem] flex-1"
+          actions={(
+            <label className={LABEL}>
+              Output
+              <select value={outFormat} onChange={(e) => setOutFormat(e.target.value)} className={FIELD} aria-label="Encode output format">
+                <option value="cbor">CBOR (RFC 8949)</option>
+                <option value="msgpack">MessagePack</option>
+              </select>
+            </label>
+          )}
+        >
+          <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
+            <textarea value={json} onChange={(e) => setJson(e.target.value)} spellCheck={false} aria-label="JSON to encode" placeholder='{"sensor": "imu", "temp": 21.5}' className={`min-h-[12rem] flex-1 ${AREA}`} />
+            <p className="text-xs leading-relaxed text-slate-300">
+              For types JSON lacks: {'{"$hex":"0102"}'} byte string, {'{"$int":"18446744073709551616"}'} big integer, {'{"$float":"NaN"}'},
+              {' '}{'{"$tag":1,"$value":1363896240}'} and {'{"$simple":16}'} (CBOR only), {'{"$ext":5,"$hex":"ff"}'} (MessagePack ext).
+              Whole numbers use the smallest integer form. MessagePack floats are always 64-bit.
+            </p>
+          </div>
+        </Pane>
+      )}
+      right={!encodedJson ? (
+        <EmptyState icon={PenLine} title="Type some JSON" body="The bytes appear here as you type, with a decode check." action={<ToolbarButton icon={FlaskConical} label="Load example JSON" variant="primary" onClick={() => setJson(ENCODE_EXAMPLE)} />} />
+      ) : !encodedJson.ok ? (
+        <p role="alert" className="rounded border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{encodedJson.error}</p>
+      ) : (
+        <Pane title="Encoded bytes" className="shrink-0" actions={<span>{encodedJson.bytes.length} byte(s) · {new TextEncoder().encode(JSON.stringify(JSON.parse(json))).length} as minified JSON · round-trip decode: ok</span>}>
+          <HexView bytes={encodedJson.bytes} />
+          <dl className="border-t border-slate-800 px-3 py-2 text-xs">
+            <dt className="font-bold uppercase tracking-wider text-slate-300">Hex</dt>
+            <dd className="mb-2 break-all text-slate-100">{encodedJson.hex}</dd>
+            <dt className="font-bold uppercase tracking-wider text-slate-300">Base64</dt>
+            <dd className="mb-2 break-all text-slate-100">{encodedJson.base64}</dd>
+            {encodedJson.diag && (
+              <>
+                <dt className="font-bold uppercase tracking-wider text-slate-300">Diagnostic notation</dt>
+                <dd className="whitespace-pre-wrap break-all text-indigo-300">{encodedJson.diag}</dd>
+              </>
+            )}
+          </dl>
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 px-3 py-2">
+            <ToolbarButton icon={Download} label="Download .bin" variant="primary" onClick={() => downloadBlob(`payload.${outFormat}`, encodedJson.bytes, 'application/octet-stream')} />
+            <ToolbarButton icon={Copy} label="Copy hex" onClick={() => copyText(encodedJson.hex)} />
+            <ToolbarButton icon={Send} label="Decode this" onClick={() => sendToDecode(encodedJson.bytes)} />
+          </div>
+        </Pane>
+      )}
+    />
+  );
 
-function FramingTab({ onSendToDecode }) {
-  const [mode, setMode] = useState('cobs-r');
-  const [dir, setDir] = useState('encode');
-  const [text, setText] = useState('2fa200927326');
-  const [delim, setDelim] = useState(true);
-
-  const input = useMemo(() => {
-    try {
-      return { ok: true, ...resolveInput({ text, encoding: 'auto' }) };
-    } catch (e) {
-      return { ok: false, error: e.message };
-    }
-  }, [text]);
-
-  const encoded = useMemo(() => {
-    if (!input.ok || dir !== 'encode') return null;
-    try {
-      let enc = FRAMINGS[mode].encode(input.bytes);
-      if (COBS_MODES.has(mode) && delim) {
-        const withZero = new Uint8Array(enc.length + 1);
-        withZero.set(enc);
-        enc = withZero;
-      }
-      // round-trip check through the matching decoder
-      const frames = splitFrames(enc, mode);
-      const back = frames.length === 1 ? frames[0].payload : null;
-      const same = !!back && back.length === input.bytes.length && back.every((b, i) => b === input.bytes[i]);
-      return { ok: true, bytes: enc, same };
-    } catch (e) {
-      return { ok: false, error: e.message };
-    }
-  }, [input, mode, dir, delim]);
-
-  const decoded = useMemo(() => {
-    if (!input.ok || dir !== 'decode') return null;
-    try {
-      return { ok: true, frames: splitFrames(input.bytes, mode) };
-    } catch (e) {
-      return { ok: false, error: e.message };
-    }
-  }, [input, mode, dir]);
-
-  return (
-    <div className="space-y-3">
-      <Panel title="Framing">
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <label className="inline-flex items-center gap-1 text-slate-400">
-            <span>Mode</span>
-            <select value={mode} onChange={(e) => setMode(e.target.value)} className={selectCls} aria-label="Framing mode">
+  // ---------- framing view ----------
+  const framingView = (
+    <>
+      <Pane title="Framing" className="shrink-0" actions={hasStream && <span>{framingInput.bytes.length} byte(s) · {framingInput.note}</span>}>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-1.5">
+          <label className={LABEL}>
+            Mode
+            <select value={mode} onChange={(e) => setMode(e.target.value)} className={FIELD} aria-label="Framing mode">
               {FRAMING_OPTIONS.filter(([k]) => k !== 'none').map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
           </label>
-          <label className="inline-flex items-center gap-1 text-slate-400">
-            <span>Direction</span>
-            <select value={dir} onChange={(e) => setDir(e.target.value)} className={selectCls} aria-label="Direction">
+          <label className={LABEL}>
+            Direction
+            <select value={direction} onChange={(e) => setDirection(e.target.value)} className={FIELD} aria-label="Direction">
               <option value="encode">Encode payload</option>
               <option value="decode">Split / decode stream</option>
             </select>
           </label>
-          {COBS_MODES.has(mode) && dir === 'encode' && (
-            <label className="inline-flex items-center gap-1 text-slate-400">
+          {COBS_MODES.has(mode) && direction === 'encode' && (
+            <label className="flex items-center gap-1.5 text-xs text-slate-200">
               <input type="checkbox" checked={delim} onChange={(e) => setDelim(e.target.checked)} />
-              <span>append 0x00 frame delimiter</span>
+              append 0x00 frame delimiter
             </label>
           )}
         </div>
-        <textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          spellCheck={false}
-          aria-label="Framing input"
-          placeholder={dir === 'encode' ? 'Payload as hex or base64' : 'Stream as hex or base64 (may hold several frames)'}
-          className="w-full h-20 mt-2 bg-slate-900 border border-slate-800 rounded p-2 font-mono text-xs text-gray-200"
-        />
-        {!input.ok && <div className="text-red-400 text-xs mt-1">{input.error}</div>}
-        <div className="text-[10px] text-slate-600 mt-1">
-          {input.ok && `${input.bytes.length} byte(s) · ${input.note}. Text is treated as hex or base64 when it looks like it, otherwise as UTF-8.`}
+        <div className="border-t border-slate-800 px-3 py-1.5">
+          <textarea
+            value={stream}
+            onChange={(e) => setStream(e.target.value)}
+            spellCheck={false}
+            rows={3}
+            aria-label="Framing input"
+            placeholder={direction === 'encode' ? 'Payload as hex or base64 (other text is taken as UTF-8)' : 'Stream as hex or base64 (may hold several frames)'}
+            className={AREA}
+          />
+          {!framingInput.ok && <p role="alert" className="text-xs text-rose-300">{framingInput.error}</p>}
         </div>
-      </Panel>
-
-      {encoded && (
-        <Panel title={`${FRAMINGS[mode].label} encoded`}>
-          {!encoded.ok && <div className="text-red-400 text-xs font-mono">{encoded.error}</div>}
-          {encoded.ok && (
-            <div className="space-y-2">
-              <div className="font-mono text-xs text-gray-200 break-all">{toHex(encoded.bytes)}</div>
-              <div className="font-mono text-[11px] text-slate-500 break-all">base64: {toBase64(encoded.bytes)}</div>
-              <div className="text-[11px] text-slate-500">{encoded.bytes.length} byte(s) · round-trip through the decoder: {encoded.same ? 'ok' : 'MISMATCH'}</div>
-              <div className="flex gap-1 flex-wrap">
-                <button className={btnCls} onClick={() => copyText(toHex(encoded.bytes))}><Copy size={11} /> Copy hex</button>
-                <button className={btnCls} onClick={() => download(`frame-${mode}.bin`, encoded.bytes, 'application/octet-stream')}><Download size={11} /> Download .bin</button>
-              </div>
-            </div>
-          )}
-        </Panel>
+      </Pane>
+      {!hasStream && framingInput.ok && (
+        <EmptyState icon={Scissors} title={direction === 'encode' ? 'Enter a payload to frame' : 'Enter a stream to split'} body="COBS, COBS/R, SLIP and HDLC-style byte stuffing, checked by decoding the result again." action={<ToolbarButton icon={FlaskConical} label="Load example bytes" variant="primary" onClick={() => { setStream(FRAMING_EXAMPLE); setDirection('encode'); }} />} />
       )}
-
-      {decoded && (
-        <Panel title={`${FRAMINGS[mode].label} frames`}>
-          {!decoded.ok && <div className="text-red-400 text-xs font-mono">{decoded.error}</div>}
-          {decoded.ok && decoded.frames.length === 0 && <div className="text-xs text-slate-500">No frames found.</div>}
-          {decoded.ok && decoded.frames.map((f, i) => (
-            <div key={`${f.offset}-${i}`} className="flex flex-wrap items-center gap-2 py-1 border-b border-slate-900 last:border-0 text-xs font-mono">
-              <span className="text-cyan-300">#{i}</span>
-              <span className="text-slate-500">@{f.offset} +{f.length}</span>
-              <span className={`break-all ${f.error ? 'text-red-300' : 'text-gray-200'}`}>{f.payload ? toHex(f.payload) : ''}</span>
-              {f.error && <span className="text-red-400">{f.error}</span>}
-              {f.payload && f.payload.length > 0 && (
-                <button className={`${btnCls} ml-auto`} onClick={() => onSendToDecode(f.payload)}><Send size={11} /> Decode payload</button>
-              )}
-            </div>
-          ))}
-        </Panel>
+      {framed && (
+        <Pane title={`${FRAMINGS[mode].label} encoded`} className="shrink-0" actions={<span>{framed.bytes.length} byte(s) · round-trip through the decoder: {framed.same ? 'ok' : 'MISMATCH'}</span>}>
+          <HexView bytes={framed.bytes} />
+          <p className="break-all border-t border-slate-800 px-3 py-1.5 text-xs text-slate-100"><span className="text-slate-300">hex </span>{toHex(framed.bytes)}</p>
+          <p className="break-all px-3 pb-1.5 text-xs text-slate-100"><span className="text-slate-300">base64 </span>{toBase64(framed.bytes)}</p>
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 px-3 py-2">
+            <ToolbarButton icon={Download} label="Download .bin" variant="primary" onClick={() => downloadBlob(`frame-${mode}.bin`, framed.bytes, 'application/octet-stream')} />
+            <ToolbarButton icon={Copy} label="Copy hex" onClick={() => copyText(toHex(framed.bytes))} />
+          </div>
+        </Pane>
       )}
-    </div>
+      {splitResult && (
+        <Pane title={`${FRAMINGS[mode].label} frames`} className="shrink-0" actions={<span>{splitResult.length} found</span>}>
+          <FrameTable
+            frames={splitResult}
+            action={(f) => f.payload?.length > 0 && <ToolbarButton icon={Send} label="Decode payload" onClick={() => sendToDecode(f.payload)} />}
+          />
+        </Pane>
+      )}
+    </>
   );
-}
-
-// ---------- shell ----------
-
-export default function BinaryDecoderWorkbench({ onLogMessage }) {
-  const [tab, setTab] = useState('decode');
-  const [handoff, setHandoff] = useState(null);
-  const [handoffKey, setHandoffKey] = useState(0);
-
-  // all tabs stay mounted (hidden with CSS) so that switching tabs keeps each tab's input
-  const sendTo = (bytes, to) => {
-    setHandoff({ bytes: new Uint8Array(bytes), to });
-    setHandoffKey((k) => k + 1);
-    setTab(to);
-    onLogMessage?.(`Binary decoder: ${bytes.length} byte(s) sent to the ${to === 'decode' ? 'decoder' : 'framing'} tab`, 'info');
-  };
-  const show = (k) => (tab === k ? '' : 'hidden');
 
   return (
-    <div className="p-3 space-y-3 text-gray-200">
-      <div className="flex items-center gap-3">
-        <Binary size={18} className="text-cyan-400" />
-        <div>
-          <div className="text-sm font-semibold">Binary Payload Decoder</div>
-          <div className="text-[11px] text-slate-500">Offline, schema-less. Protobuf, CBOR, MessagePack, BSON, COBS / COBS-R / SLIP / HDLC framing. Nothing is sent anywhere.</div>
-        </div>
-      </div>
-      <div className="flex gap-1 border-b border-slate-800">
-        {TABS.map(([k, label]) => (
-          <button
-            key={k}
-            onClick={() => setTab(k)}
-            className={`px-3 py-1.5 text-xs rounded-t ${tab === k ? 'bg-slate-800 text-cyan-300' : 'text-slate-400 hover:text-gray-200'}`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className={show('decode')}>
-        <DecodeTab
-          onSendToFraming={(b) => sendTo(b, 'framing')}
-          handoff={handoff?.to === 'decode' ? handoff : null}
-          handoffKey={handoffKey}
-        />
-      </div>
-      <div className={show('encode')}><EncodeTab onSendToDecode={(b) => sendTo(b, 'decode')} /></div>
-      <div className={show('framing')}><FramingTab onSendToDecode={(b) => sendTo(b, 'decode')} /></div>
-    </div>
+    <ProductShell
+      title="Binary Payload Decoder"
+      subtitle="Offline, schema-less protobuf, CBOR, MessagePack and BSON inspector"
+      icon={Binary}
+      accent="indigo"
+      surface="paper"
+      brand="WIRE-DECODE"
+      status={status}
+      toolbar={toolbar}
+      footer={footer}
+    >
+      {sample && <DemoBanner className="shrink-0">Made-up example input built into this tool. It was not captured from any device.</DemoBanner>}
+      {tab === 'decode' ? decodeView : tab === 'encode' ? encodeView : framingView}
+    </ProductShell>
   );
 }

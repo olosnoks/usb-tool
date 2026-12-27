@@ -288,20 +288,19 @@ describe('connection and profile helpers', () => {
     expect(mixedContentWarning('http:', 'ws://localhost:9001')).toBeNull();
   });
 
-  it('never stores the password unless "remember" was ticked', () => {
+  it('never stores the password, even for an old profile that asked to remember it', () => {
     const store = new Map();
     const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-    saveProfiles(storage, [
-      { name: 'a', url: 'wss://x', password: 'secret', savePassword: false },
-      { name: 'b', url: 'wss://y', password: 'kept', savePassword: true },
-    ]);
-    const raw = store.get(PROFILE_STORAGE_KEY);
-    expect(raw).not.toContain('secret');
-    expect(raw).toContain('kept');
-    const loaded = loadProfiles(storage);
-    expect(loaded.map((p) => p.name)).toEqual(['a', 'b']);
-    expect(loaded[0].password).toBeUndefined();
-    expect(stripProfileSecrets({ name: 'c', password: 'x' })).toEqual({ name: 'c' });
+    store.set(PROFILE_STORAGE_KEY, JSON.stringify([{ name: 'old', url: 'wss://u:hunter22@x', password: 'kept-before', savePassword: true }]));
+    expect(JSON.stringify(loadProfiles(storage))).not.toMatch(/kept-before|hunter22/);
+    saveProfiles(storage, [{ name: 'a', url: 'wss://x', password: 'secret', savePassword: true }]);
+    expect(store.get(PROFILE_STORAGE_KEY)).not.toContain('secret');
+    expect(stripProfileSecrets({ name: 'c', password: 'x', savePassword: true })).toEqual({ name: 'c' });
+  });
+
+  it('rejects credentials inside the broker URL', () => {
+    expect(brokerUrlError('wss://user:pw@broker.example.com/mqtt')).toMatch(/own boxes/);
+    expect(brokerUrlError('wss://broker.example.com/mqtt?x=a@b')).toBeNull();
   });
 
   it('loadProfiles tolerates missing or corrupt storage', () => {
@@ -313,6 +312,8 @@ describe('connection and profile helpers', () => {
   it('parses hex payloads and rejects odd digit counts', () => {
     expect(hx(parseHex('de ad:BE'))).toBe('de ad be');
     expect(hx(parseHex('0x0a'))).toBe('0a');
+    expect(hx(parseHex('0x01 0x02,0xff'))).toBe('01 02 ff');
+    expect(() => parseHex('a0x1')).toThrow(/hex/);
     expect(() => parseHex('abc')).toThrow(/even number/);
     expect(() => parseHex('zz')).toThrow(/even number/);
   });

@@ -206,20 +206,24 @@ export function buildSegments(chunks) {
   }
 
   if (overlapBytes > 0) {
-    // Rare path: resolve byte by byte in file order so the last write wins.
-    const map = new Map();
-    for (const c of live) for (let k = 0; k < c.data.length; k++) map.set(c.address + k, c.data[k]);
-    const keys = [...map.keys()].sort((a, b) => a - b);
-    const segments = [];
-    let i = 0;
-    while (i < keys.length) {
-      const start = keys[i];
-      let j = i;
-      while (j + 1 < keys.length && keys[j + 1] === keys[j] + 1) j++;
-      const data = new Uint8Array(j - i + 1);
-      for (let k = i; k <= j; k++) data[k - i] = map.get(keys[k]);
-      segments.push({ address: start, data });
-      i = j + 1;
+    // Lay out the union of the chunks, then copy them in file order so the last write wins.
+    // (No per-byte index, so two large overlapping files cannot exhaust a Map.)
+    const spans = [];
+    for (const c of sorted) {
+      const last = spans[spans.length - 1];
+      const end = c.address + c.data.length;
+      if (last && c.address <= last.end) last.end = Math.max(last.end, end);
+      else spans.push({ address: c.address, end });
+    }
+    const segments = spans.map((x) => ({ address: x.address, data: new Uint8Array(x.end - x.address) }));
+    for (const c of live) {
+      let lo = 0;
+      let hi = segments.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (segments[mid].address <= c.address) lo = mid; else hi = mid - 1;
+      }
+      segments[lo].data.set(c.data, c.address - segments[lo].address);
     }
     return { segments, overlapBytes };
   }
@@ -459,6 +463,7 @@ export function parseSrec(text) {
   const warnings = [];
   let start = null;
   let header = null;
+  let dataRecords = 0;
   const lines = text.split(/\r?\n/);
   for (let n = 0; n < lines.length; n++) {
     const line = lines[n].trim();
@@ -480,7 +485,12 @@ export function parseSrec(text) {
     const addr = readBE(bytes, 1, addrBytes);
     const data = bytes.subarray(1 + addrBytes, bytes.length - 1);
     if (type === 0) header = decodeText(data);
-    else if (type >= 1 && type <= 3) { if (data.length) chunks.push({ address: addr, data }); }
+    else if (type >= 1 && type <= 3) {
+      dataRecords++;
+      if (data.length) chunks.push({ address: addr, data });
+    } else if (type === 5 || type === 6) {
+      if (addr !== dataRecords) warnings.push(`Line ${lineNo}: S${type} counts ${addr} data record(s) but ${dataRecords} came before it; records may be missing`);
+    }
     else if (type >= 7) {
       if (start !== null) warnings.push(`Line ${lineNo}: more than one start record; the last one is used`);
       start = addr;
@@ -611,6 +621,11 @@ export function parseFirmware(input, { format = 'auto', filename = '', baseAddre
     case 'elf': parsed = parseElf(bytes); break;
     default: throw new FirmwareError(`Unknown input format: ${fmt}`);
   }
+  const warnings = [...(parsed.warnings ?? [])];
+  const named = /\.(hex|ihx|srec|s19|s28|s37|mot|uf2|elf|axf)$/i.exec(filename);
+  if (fmt === 'bin' && (format === 'auto' || !format) && named) {
+    warnings.push(`The name ends in .${named[1]} but the content was not recognised, so it was read as raw binary. Choose the input format if that is wrong`);
+  }
   return makeImage({
     chunks: parsed.chunks,
     startAddress: parsed.startAddress ?? null,
@@ -622,7 +637,7 @@ export function parseFirmware(input, { format = 'auto', filename = '', baseAddre
       uf2Blocks: parsed.blocks ?? null,
       srecHeader: parsed.header ?? null,
     },
-    warnings: parsed.warnings ?? [],
+    warnings,
   });
 }
 
@@ -922,4 +937,19 @@ export function mergeImages(images) {
     meta: { format: 'merged', filename: `${images.length} files`, familyIds },
     warnings: [...new Set(warnings)],
   });
+}
+
+/**
+ * Keep only the bytes in [from, to). Either bound may be null (open). The start address is
+ * dropped when it falls outside the kept range.
+ */
+export function cropImage(image, from = null, to = null) {
+  const lo = from ?? -Infinity;
+  const hi = to ?? Infinity;
+  if (hi <= lo) throw new FirmwareError('Crop end must be above the crop start (the end is not included)');
+  const segments = clipSegments(image.segments, lo, hi);
+  if (!segments.length) throw new FirmwareError('The crop range holds no data');
+  const sa = image.startAddress;
+  const keep = sa !== null && sa >= lo && sa < hi;
+  return { ...image, segments, startAddress: keep ? sa : null, startKind: keep ? image.startKind : null };
 }

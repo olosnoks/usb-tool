@@ -12,7 +12,11 @@ import {
   packetsToCsv,
   parseHandle,
   uuidStr,
+  exportBtsnoop,
+  summarizeDevices,
 } from '../src/utils/btsnoop.js';
+import { compileFilter } from '../src/utils/btsnoopFilter.js';
+import { buildSampleCapture, SAMPLE_LTK } from '../src/data/samples/bt-hci-logSample.js';
 
 const le16 = (n) => [n & 0xff, (n >> 8) & 0xff];
 const addrLE = (s) => s.split(':').reverse().map((x) => parseInt(x, 16));
@@ -303,3 +307,157 @@ describe('connections, GATT model and the example capture', () => {
 function utf8(bytes) {
   return new TextDecoder().decode(bytes);
 }
+
+describe('link keys and pairing secrets', () => {
+  const key = Array.from({ length: 16 }, (_, i) => 0xc0 + i);
+  const keyHex = key.map((b) => b.toString(16)).join(' ');
+  const peer = addrLE('00:00:5E:00:53:04');
+  const analyse = (packets) => analyzeCapture(parseCapture(btsnoopOf(packets)));
+  const everything = (an) => JSON.stringify(an.packets.map((p) => [p.summary, p.name, p.fields, p.sub, p.att, p.smp?.fields])) + packetsToCsv(an.packets);
+
+  it.each([
+    ['Link Key Notification', evt(0x18, [...peer, ...key, 0x05])],
+    ['Link Key Request Reply', cmd(0x040b, [...peer, ...key])],
+    ['PIN Code Request Reply', cmd(0x040d, [...peer, 16, ...key])],
+    ['LE Start Encryption', cmd(0x2019, [0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...key])],
+    ['LE Long Term Key Request Reply', cmd(0x201a, [0x40, 0, ...key])],
+    ['LE Add Device To Resolving List', cmd(0x2027, [0, ...peer, ...key, ...key])],
+    ['Return Link Keys', evt(0x15, [1, ...peer, ...key])],
+    ['Command Complete', evt(0x0e, [1, 0x18, 0x20, 0, ...key])],
+  ])('keeps the key of %s out of fields and CSV', (name, h4) => {
+    const an = analyse([{ dir: 'sent', h4 }]);
+    expect(an.packets[0].name).toBe(name);
+    expect(an.packets[0].secrets).toHaveLength(1);
+    expect(everything(an)).not.toContain(keyHex.slice(12, 40));
+  });
+
+  it('masks SMP keys, also when split across fragments or never completed', () => {
+    const full = l2cap(0x0006, [0x06, ...key]);
+    const an = analyse([
+      { dir: 'received', h4: acl(0x40, 2, full.slice(0, 2)) },
+      { dir: 'received', h4: acl(0x40, 1, full.slice(2, 12)) },
+      { dir: 'received', h4: acl(0x40, 1, full.slice(12)) },
+      { dir: 'received', h4: acl(0x41, 2, full.slice(0, 12)) },
+      { dir: 'received', h4: acl(0x42, 1, key) },
+    ]);
+    expect(an.packets[2].smp.name).toBe('Encryption Information');
+    expect(an.packets[2].l2cap.fragments).toBe(3);
+    for (const i of [1, 2, 3, 4]) expect(an.packets[i].secrets.length, `packet ${i + 1}`).toBe(1);
+    expect(everything(an)).not.toContain(keyHex.slice(12, 40));
+    const exported = parseCapture(exportBtsnoop(an.packets));
+    for (const r of exported.records) expect([...r.h4].join(',')).not.toContain('196,197,198');
+  });
+
+  it('zeroes key bytes in the btsnoop export and keeps everything else', () => {
+    const an = analyzeCapture(parseCapture(buildSampleCapture()));
+    const out = exportBtsnoop(an.packets);
+    const again = analyzeCapture(parseCapture(out));
+    expect(again.stats).toEqual(an.stats);
+    expect(again.packets.map((p) => p.unixUs)).toEqual(an.packets.map((p) => p.unixUs));
+    expect([...out].join(',')).not.toContain(SAMPLE_LTK.join(','));
+    expect([...buildSampleCapture()].join(',')).toContain(SAMPLE_LTK.join(','));
+  });
+});
+
+describe('parser fixes', () => {
+  const analyse = (packets) => analyzeCapture(parseCapture(btsnoopOf(packets)));
+  const att = (dir, p) => ({ dir, h4: acl(0x40, dir === 'sent' ? 0 : 2, l2cap(0x0004, p)) });
+
+  it('does not hang on a zero or too short ATT entry length', () => {
+    expect(decodeAtt(u8([0x09, 0x00, 1, 2, 3])).entries).toEqual([]);
+    expect(decodeAtt(u8([0x11, 0x00, 1, 2, 3])).entries).toEqual([]);
+    expect(decodeAtt(u8([0x11, 0x02, 1, 0, 2, 0])).entries).toEqual([]);
+  });
+
+  it('pairs a response with the request from the other direction', () => {
+    const an = analyse([
+      att('sent', [0x0a, 0x03, 0x00]),
+      att('received', [0x0a, 0x09, 0x00]),
+      att('received', [0x0b, 0x41]),
+      att('sent', [0x0b, 0x42]),
+    ]);
+    const reads = an.connections[0].gatt.events.map((e) => [e.handle, e.value[0]]);
+    expect(reads).toEqual([[3, 0x41], [9, 0x42]]);
+  });
+
+  it('applies a connection update and encryption change, and ignores a failed disconnect', () => {
+    const an = analyse([
+      { dir: 'received', h4: evt(0x3e, [0x01, 0, 0x40, 0, 0, 0, ...addrLE('00:00:5E:00:53:01'), 0x18, 0, 0, 0, 0xc8, 0, 0]) },
+      { dir: 'received', h4: evt(0x3e, [0x03, 0, 0x40, 0, 0x50, 0, 4, 0, 0x58, 2]) },
+      { dir: 'received', h4: evt(0x08, [0, 0x40, 0, 1]) },
+      { dir: 'received', h4: evt(0x05, [0x0c, 0x40, 0, 0x16]) },
+    ]);
+    expect(an.connections[0]).toMatchObject({ interval: 0x50, latency: 4, timeout: 600, encrypted: true, endNo: null });
+    expect(an.packets.map((p) => p.connId)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('decodes an extended advertising report', () => {
+    const data = [0x02, 0x01, 0x06];
+    const d = decodeH4(u8(evt(0x3e, [0x0d, 1, 0x01, 0, 0x01, ...addrLE('00:00:5E:00:53:03'), 1, 2, 0, 0x7f, 0xaf, 0, 0, 0, 0, 0, 0, 0, 0, 0, data.length, ...data])));
+    expect(d.adv[0]).toMatchObject({ addr: '00:00:5E:00:53:03', rssi: -81, addrType: 1 });
+    expect(d.summary).toContain('Extended Advertising Report');
+    expect(decodeH4(u8(evt(0x3e, [0x0d, 1, 0x01, 0]))).adv).toEqual([]);
+  });
+
+  it('refuses handle text with trailing junk', () => {
+    expect(parseHandle('40zz')).toBeNull();
+    expect(parseHandle('1g')).toBeNull();
+  });
+
+  it('does not list the end of a discovery walk as a handle access', () => {
+    const an = analyse([att('sent', [0x10, 0x17, 0, 0xff, 0xff, 0, 0x28]), att('received', [0x01, 0x10, 0x17, 0, 0x0a])]);
+    const g = buildGattModel(an.connections[0]);
+    expect(g.errors).toHaveLength(1);
+    expect(g.handles).toEqual([]);
+  });
+});
+
+describe('device summary and display filter', () => {
+  const an = analyzeCapture(parseCapture(buildSampleCapture()));
+  const hits = (text) => {
+    const f = compileFilter(text);
+    expect(f.error).toBeUndefined();
+    return an.packets.filter((p) => f.match(p, an));
+  };
+
+  it('has a clean, documentation-addressed sample', () => {
+    expect(an.warnings).toEqual([]);
+    expect(an.connections).toHaveLength(2);
+    const devices = summarizeDevices(an);
+    expect(devices.map((d) => d.addr.slice(0, 14))).toEqual(Array(4).fill('00:00:5E:00:53'));
+    expect(devices[0]).toMatchObject({ name: 'Example Sensor', adverts: 3, rssiMin: -58, rssiMax: -52, connections: [0] });
+    expect(devices[1].company).toBe('Nordic Semiconductor ASA');
+    expect(devices[2].name).toBe('Example Beacon');
+  });
+
+  it('matches protocols, comparisons and boolean operators', () => {
+    expect(hits('')).toHaveLength(an.packets.length);
+    expect(hits('smp')).toHaveLength(10);
+    expect(hits('att && dir == rx').every((p) => p.att && p.direction === 'received')).toBe(true);
+    expect(hits('att.opcode == 0x1b')).toHaveLength(5);
+    expect(hits('att.handle == 0x0b || att.handle == 3').length).toBe(2);
+    expect(hits('!(cmd || evt)')).toHaveLength(an.stats.acl);
+    expect(hits('not acl and no < 3').map((p) => p.no)).toEqual([1, 2]);
+    expect(hits('handle == 40 conn == 0')).toHaveLength(an.packets.filter((p) => p.connId === 0 && p.handle === 0x40).length);
+    expect(hits('addr == 00:00:5e:00:53:03').map((p) => p.no)).toEqual([14]);
+    expect(hits('addr contains 53:04').length).toBeGreaterThan(3);
+    expect(hits('"pairing confirm"')).toHaveLength(2);
+    expect(hits('secret')).toHaveLength(10);
+  });
+
+  it.each([
+    ['handle =', 'Use =='],
+    ['(att', 'Missing ")"'],
+    ['att &&', 'ends too early'],
+    ['foo == 1', 'Unknown field'],
+    ['no == abc', 'is not a number'],
+    ['"open', 'Unclosed quote'],
+    ['att )', 'Unexpected ")"'],
+    ['dir == up', 'tx or rx'],
+  ])('reports %s with a position', (text, message) => {
+    const f = compileFilter(text);
+    expect(f.ok).toBe(false);
+    expect(f.error).toContain(message);
+    expect(f.error).toMatch(/position \d+/);
+  });
+});

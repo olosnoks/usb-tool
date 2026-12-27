@@ -15,6 +15,10 @@ import {
   parseHexList,
   parseScanText,
   analyzeScan,
+  planAddresses,
+  matchIdReads,
+  formatAddressList,
+  I2C_DEVICES as ALL,
 } from '../src/utils/i2cAddressDb.js';
 
 describe('i2c address database integrity', () => {
@@ -293,6 +297,106 @@ describe('scan analysis', () => {
     expect(res.suggestion).toMatch(/Reserved/);
     expect(unknown.candidates).toEqual([]);
     expect(unknown.suggestion).toMatch(/Not in this database/);
+  });
+});
+
+describe('corrected database entries', () => {
+  const at = (id) => ALL.find((d) => d.id === id);
+
+  it('uses the right ID registers', () => {
+    expect(at('hdc2010').idCheck).toMatchObject({ reg: 0xFE, expect: 0xD0 });
+    expect(at('icm20649').idCheck).toMatchObject({ reg: 0x00, expect: 0xE1 });
+  });
+
+  it('puts the TCA9534 (not the A variant) at 0x20-0x27', () => {
+    expect(at('tca9534').addr).toEqual(range(0x20, 0x27));
+  });
+
+  it('has slots that agree with the address list', () => {
+    for (const d of ALL.filter((x) => x.slots)) {
+      expect([...new Set(d.slots.flat())].sort(), d.id).toEqual([...d.addr].sort());
+    }
+  });
+});
+
+describe('address planner', () => {
+  it('separates two parts that share both addresses', () => {
+    const r = checkConflicts(['bme280', 'bmp280']);
+    expect(r.clean).toBe(false);
+    expect(r.resolvable).toBe(true);
+    expect(r.plan.map((p) => p.addresses)).toEqual([[0x76], [0x77]]);
+  });
+
+  it('moves an earlier part when a later fixed one needs its address', () => {
+    const r = planAddresses(['bme280', 'ms5837']);
+    expect(r.resolvable).toBe(true);
+    expect(r.parts.map((p) => p.addresses)).toEqual([[0x77], [0x76]]);
+  });
+
+  it('handles several copies of one part', () => {
+    expect(planAddresses(['bme280', 'bme280']).resolvable).toBe(true);
+    expect(planAddresses(['bme280', 'bme280', 'bme280']).resolvable).toBe(false);
+  });
+
+  it('treats a part that answers on two addresses as using both', () => {
+    const r = checkConflicts(['lsm303', 'hmc5883l']);
+    expect(r.resolvable).toBe(false);
+    expect(r.chosen[0].adjustable).toBe(false);
+    expect(r.conflicts[0].devices[0]).toMatchObject({ adjustable: false, freeAlternatives: [] });
+    expect(planAddresses(['lsm303']).parts[0].addresses).toEqual([0x19, 0x1E]);
+  });
+});
+
+describe('scan parsing fixes', () => {
+  const addresses = (t) => parseScanText(t).found.map((f) => f.address);
+
+  it('reads a row whose blanks were collapsed', () => {
+    expect(addresses('00: -- -- -- -- -- -- 0e --')).toEqual([0x0E]);
+    const uu = parseI2cDetect('00: -- -- -- -- -- -- -- UU').found;
+    expect(uu).toEqual([{ address: 0x0F, inUse: true }]);
+  });
+
+  it('recognises a one-cell last row as a grid', () => {
+    expect(parseScanText('70: 77').format).toBe('i2cdetect');
+    expect(addresses('70: 77')).toEqual([0x77]);
+  });
+
+  it('reads i2c.scan() lists as decimal, and 0x items as hex', () => {
+    const r = parseScanText('>>> i2c.scan()\n[60, 104, 118]');
+    expect(r.format).toBe('python-list');
+    expect(r.found.map((f) => f.address)).toEqual([0x3C, 0x68, 0x76]);
+    expect(addresses("I2C addresses found: ['0x3c', '0x68']")).toEqual([0x3C, 0x68]);
+    expect(parseScanText('[200]').invalid).toEqual(['200']);
+  });
+
+  it('reads "Found address: 60 (0x3C)" and rejects addresses above 0x7F', () => {
+    expect(addresses('Found address: 60 (0x3C)')).toEqual([0x3C]);
+    const r = parseScanText('I2C device found at address 0xFF');
+    expect(r.found).toEqual([]);
+    expect(r.invalid).toEqual(['0xFF']);
+  });
+});
+
+describe('suggestions, ID matching and address lists', () => {
+  it('does not say several parts share an address that has one', () => {
+    const single = Array.from({ length: 128 }, (_, a) => ({ address: a }))
+      .map((f) => analyzeScan([f])[0])
+      .find((r) => r.candidates.length === 1 && r.idChecks.length === 0);
+    expect(single.suggestion).toMatch(/only part listed/);
+  });
+
+  it('matches values read from ID registers', () => {
+    const parts = devicesAtAddress(0x68);
+    const out = matchIdReads(parts, { 0x75: '0x68' });
+    expect(out.mpu6050).toBe(true);
+    expect(out.mpu9250).toBe(false);
+    expect(out.ds3231).toBeUndefined();
+    expect(matchIdReads(parts, { 0x75: 'zz' })).toEqual({});
+  });
+
+  it('compresses runs of addresses without inventing gaps', () => {
+    expect(formatAddressList([0x23, 0x5C])).toBe('0x23, 0x5C');
+    expect(formatAddressList([0x28, 0x29, 0x2A, 0x48])).toBe('0x28-0x2A, 0x48');
   });
 });
 

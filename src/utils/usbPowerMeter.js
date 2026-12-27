@@ -234,11 +234,16 @@ export function ruiDengSample(dump, tMs) {
 /**
  * Turn the four samples of an FNIRSI packet into sample records. The last
  * sample is stamped `nowMs`, earlier ones 10 ms apart, as in the source logger.
+ * Reports often reach the page in bunches, so a packet is never stamped earlier
+ * than 10 ms after `prevMs` (the last sample already issued). Without that,
+ * timestamps run backwards and the same interval is integrated twice.
  */
-export function fnirsiSamples(packetSamples, nowMs) {
+export function fnirsiSamples(packetSamples, nowMs, prevMs = null) {
   const dt = FNIRSI_SAMPLE_PERIOD_MS;
+  let first = nowMs - (packetSamples.length - 1) * dt;
+  if (prevMs !== null) first = Math.max(first, prevMs + dt);
   return packetSamples.map((s, i) => ({
-    tMs: nowMs - (packetSamples.length - 1 - i) * dt,
+    tMs: first + i * dt,
     source: 'fnirsi',
     volts: s.volts,
     amps: s.amps,
@@ -262,7 +267,22 @@ export function createSessionStats() {
     mWh: 0,
     min: {},
     max: {},
+    sum: {},
+    n: {},
   };
+}
+
+/**
+ * Stop the next sample being integrated against the previous one. Used when a
+ * meter is (re)connected, so time spent disconnected adds no charge.
+ */
+export function breakIntegration(stats) {
+  stats.lastMs = null;
+}
+
+/** Mean of the samples seen for one quantity, or undefined. */
+export function sessionAverage(stats, key) {
+  return stats.n?.[key] ? stats.sum[key] / stats.n[key] : undefined;
 }
 
 /**
@@ -291,6 +311,8 @@ export function addSessionSample(stats, sample) {
     if (typeof v !== 'number' || !Number.isFinite(v)) continue;
     if (stats.min[k] === undefined || v < stats.min[k]) stats.min[k] = v;
     if (stats.max[k] === undefined || v > stats.max[k]) stats.max[k] = v;
+    stats.sum[k] = (stats.sum[k] || 0) + v;
+    stats.n[k] = (stats.n[k] || 0) + 1;
   }
   return { computedMah: stats.mAh, computedMwh: stats.mWh };
 }
@@ -332,4 +354,181 @@ export function samplesToCsv(rows, startMs = rows.length ? rows[0].tMs : 0) {
     ].join(','));
   }
   return `${lines.join('\n')}\n`;
+}
+
+// ---------------------------------------------------------------------------
+// Time windows and statistics over recorded rows
+// ---------------------------------------------------------------------------
+
+export const QUANTITIES = Object.freeze([
+  Object.freeze({ key: 'volts', label: 'Voltage', unit: 'V', digits: 3 }),
+  Object.freeze({ key: 'amps', label: 'Current', unit: 'A', digits: 4 }),
+  Object.freeze({ key: 'watts', label: 'Power', unit: 'W', digits: 3 }),
+  Object.freeze({ key: 'tempC', label: 'Temperature', unit: '°C', digits: 1 }),
+]);
+
+/** Index of the first row with tMs >= t (rows are in time order). */
+export function lowerBound(rows, t) {
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid].tMs < t) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+/** Row closest in time to t, or null. */
+export function rowNearest(rows, t) {
+  if (!rows.length) return null;
+  const i = lowerBound(rows, t);
+  if (i === 0) return rows[0];
+  if (i >= rows.length) return rows[rows.length - 1];
+  return t - rows[i - 1].tMs <= rows[i].tMs - t ? rows[i - 1] : rows[i];
+}
+
+/** min / max / avg of every quantity over rows[from, to). */
+export function windowStats(rows, from = 0, to = rows.length) {
+  const out = {};
+  for (const { key } of QUANTITIES) {
+    let min = Infinity;
+    let max = -Infinity;
+    let sum = 0;
+    let n = 0;
+    for (let i = from; i < to; i++) {
+      const v = rows[i][key];
+      if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+      if (v < min) min = v;
+      if (v > max) max = v;
+      sum += v;
+      n++;
+    }
+    out[key] = n ? { min, max, avg: sum / n } : {};
+  }
+  return out;
+}
+
+/**
+ * Reduce rows[from, to) to at most `buckets` time slots between t0 and t1,
+ * keeping each slot's minimum and maximum so short spikes stay visible.
+ * Returns [{ x (0..1), min, max }].
+ */
+export function bucketSeries(rows, key, from, to, t0, t1, buckets = 600) {
+  const span = t1 - t0 || 1;
+  const out = [];
+  let cur = null;
+  let slot = -1;
+  for (let i = from; i < to; i++) {
+    const v = rows[i][key];
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    const x = (rows[i].tMs - t0) / span;
+    const k = Math.min(buckets - 1, Math.max(0, Math.floor(x * buckets)));
+    if (k !== slot) {
+      slot = k;
+      cur = { x: Math.min(1, Math.max(0, x)), min: v, max: v };
+      out.push(cur);
+    } else {
+      if (v < cur.min) cur.min = v;
+      if (v > cur.max) cur.max = v;
+    }
+  }
+  return out;
+}
+
+/** "1:02:03" or "04:09" from milliseconds. */
+export function formatElapsed(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '00:00';
+  const s = Math.floor(ms / 1000);
+  const two = (v) => String(v).padStart(2, '0');
+  const h = Math.floor(s / 3600);
+  const tail = `${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+  return h ? `${h}:${tail}` : tail;
+}
+
+// ---------------------------------------------------------------------------
+// Charging protocol guess from the data-line voltages
+// ---------------------------------------------------------------------------
+
+const near = (v, target, tol = 0.25) => Math.abs(v - target) <= tol;
+
+/**
+ * A reading of the D+ / D- levels against the well-known charger signatures.
+ * It is a guess: USB PD negotiates on the CC pins, which these meters' data
+ * lines do not show. Returns null without D+ and D- readings.
+ */
+export function guessChargingProtocol({ volts, dPlus, dMinus } = {}) {
+  if (![volts, dPlus, dMinus].every((v) => typeof v === 'number' && Number.isFinite(v))) return null;
+  if (volts < 3) return null;
+  const at = (p, m) => near(dPlus, p) && near(dMinus, m);
+  if (volts > 6.5) {
+    if (at(3.3, 0.6)) return 'QC 2.0 9 V levels';
+    if (at(0.6, 0.6)) return 'QC 2.0 12 V levels';
+    if (at(3.3, 3.3)) return 'QC 2.0 20 V levels';
+    if (at(0.6, 3.3)) return 'QC 3.0 continuous levels';
+    if (dPlus < 0.3 && dMinus < 0.3) return 'Above 5 V, D+/D- idle (often USB PD)';
+    return 'Unrecognised levels';
+  }
+  if (at(2.7, 2.7)) return 'Apple 2.4 A divider';
+  if (at(2.7, 2.0)) return 'Apple 2.1 A divider';
+  if (at(2.0, 2.7)) return 'Apple 1 A divider';
+  if (at(2.0, 2.0)) return 'Apple 0.5 A divider';
+  if (at(1.2, 1.2)) return 'Samsung 1.2 V divider';
+  if (near(dPlus, 0.6, 0.15) && dMinus < 0.2) return 'QC handshake at 5 V';
+  if (dPlus < 0.2 && dMinus < 0.2) return 'No D+/D- signalling';
+  return 'Unrecognised levels';
+}
+
+// ---------------------------------------------------------------------------
+// Threshold alarms
+// ---------------------------------------------------------------------------
+
+export const ALARM_RULES = Object.freeze([
+  Object.freeze({ id: 'overV', label: 'Over-voltage', key: 'volts', unit: 'V', above: true }),
+  Object.freeze({ id: 'underV', label: 'Under-voltage', key: 'volts', unit: 'V', above: false }),
+  Object.freeze({ id: 'overA', label: 'Over-current', key: 'amps', unit: 'A', above: true }),
+  Object.freeze({ id: 'overW', label: 'Over-power', key: 'watts', unit: 'W', above: true }),
+  Object.freeze({ id: 'overT', label: 'Over-temperature', key: 'tempC', unit: '°C', above: true }),
+]);
+
+export const MAX_ALARM_EVENTS = 200;
+
+export function createAlarmState() {
+  return { active: {}, events: [], seq: 0 };
+}
+
+/**
+ * Check one sample against the limits (strings or numbers; blank is off). An
+ * event is recorded when a quantity crosses its limit, and closed (with the
+ * worst value) when it comes back. Returns the events that started here.
+ */
+export function checkAlarms(state, sample, limits) {
+  const started = [];
+  for (const rule of ALARM_RULES) {
+    const raw = limits?.[rule.id];
+    const limit = raw === '' || raw === undefined || raw === null ? NaN : Number(raw);
+    const v = sample[rule.key];
+    const open = state.active[rule.id];
+    const over = Number.isFinite(limit) && typeof v === 'number' && Number.isFinite(v) && (rule.above ? v > limit : v < limit);
+    if (!over) {
+      if (open) { open.endMs = sample.tMs; delete state.active[rule.id]; }
+      continue;
+    }
+    if (open) {
+      if (rule.above ? v > open.worst : v < open.worst) open.worst = v;
+      continue;
+    }
+    const event = { id: ++state.seq, rule: rule.id, label: rule.label, unit: rule.unit, limit, startMs: sample.tMs, endMs: null, worst: v };
+    state.active[rule.id] = event;
+    state.events.push(event);
+    if (state.events.length > MAX_ALARM_EVENTS) state.events.shift();
+    started.push(event);
+  }
+  return started;
+}
+
+/** Re-run the alarms over recorded rows, for when the limits change. */
+export function scanAlarms(rows, limits) {
+  const state = createAlarmState();
+  for (const row of rows) checkAlarms(state, row, limits);
+  return state;
 }

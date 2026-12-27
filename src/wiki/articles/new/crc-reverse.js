@@ -2,63 +2,114 @@ export default {
   id: 'crc-reverse',
   toolId: 'crc-reverse',
   category: 'analysis',
-  title: 'CRC Reverse & Checksum Catalogue — model calculator, reverse-engineering and frame locator',
-  summary: 'Offline checksum toolkit: calculate every RevEng catalogue CRC and common sum of a value, recover the CRC model (poly, init, refin, refout, xorout) from sample frames, and find which byte range a trailing checksum covers.',
-  tags: ['CRC', 'CRC-16', 'CRC-32', 'CRC-8', 'checksum', 'reverse engineering', 'RevEng', 'Modbus', 'Fletcher', 'Adler-32', 'LRC', 'frame', 'protocol analysis'],
-  readTime: '7 min read',
+  title: 'CRC Reverse: CRC calculator, model finder and frame locator',
+  summary: 'Step by step: calculate every RevEng catalogue CRC and common sum, find which one made a checksum, recover the model from sample frames, find the bytes a CRC covers and export C code.',
+  tags: ['CRC', 'CRC-16', 'CRC-32', 'CRC-8', 'checksum', 'reverse engineering', 'RevEng', 'Modbus', 'Fletcher', 'Adler-32', 'LRC', 'frame', 'C code', 'protocol analysis'],
+  readTime: '8 min read',
   content: `
-# CRC Reverse & Checksum Catalogue
+# CRC Reverse
 
-The **CRC Reverse & Checksum Catalogue** helps when a protocol frame ends with a checksum and you do not know which algorithm produced it. It runs entirely in the browser, with no hardware and no network. It has three tabs.
+**CRC Reverse** helps when a message ends in a checksum and you do not know how it was made. It does the job of an online CRC calculator and of a model finder such as CRC RevEng, in one window. It has three tabs: **Calculator**, **Reverse** and **Locate**.
 
-## Calculator
+![CRC Reverse as it first opens](/wiki/shots/crc-reverse-start.png)
 
-Paste bytes as hex (spaces and common separators are ignored) or switch to **ASCII text**. The tool computes every entry of the RevEng CRC catalogue (widths 3 to 64, including CRC-8/SMBUS, CRC-8/MAXIM-DOW, CRC-16/MODBUS, CRC-16/XMODEM, CRC-16/KERMIT, CRC-16/IBM-3740 (CCITT-FALSE), CRC-16/ARC, CRC-16/USB, CRC-32/ISO-HDLC, CRC-32/ISCSI, CRC-32/MPEG-2 and CRC-64/XZ) and the simple sums: Sum-8, Sum-16, XOR-8, LRC, Fletcher-16, Fletcher-32 (both word orders), Adler-32 and the Internet checksum.
+## What you need
 
-Type an **expected value** in hex and the rows that produce it are highlighted. Use the filter box to narrow the list by name.
+- A modern browser. No hardware, driver or network is used: everything is computed in the page.
+- The message bytes, in hex (or as text for the Calculator).
+- For Reverse: two or more messages whose checksums you know. Three or more is much better.
 
-## Reverse
+Every tab has a **Load example** button. The example bytes were made up for this tool; while they are loaded a notice says so and the status lamp reads **SAMPLE**.
 
-Give one or more sample frames whose checksum you know.
+## Calculate a checksum
 
-- **Layout:** *frame (checksum at tail)* takes the last 1, 2, 3, 4 or 8 bytes of each line as the stored checksum. *payload:checksum* takes each line as two hex strings separated by a colon.
-- **Byte order:** tick big-endian, little-endian, or both. The checksum integer is read in the chosen order.
+1. Open **Calculator** and type or paste the message bytes. Every catalogue CRC and simple sum is calculated as you type. The **Result** column shows each value and the model card on the right shows the selected one (CRC-16/MODBUS until you pick another).
 
-The solver runs these stages and checks every candidate against **all** samples before reporting it:
+![Bytes typed into the calculator](/wiki/shots/crc-reverse-calc-input.png)
 
-1. **Catalogue:** every RevEng model whose check value fits all samples.
-2. **Simple sums:** the sums listed above.
-3. **Brute force, width 8 and 16:** the search covers odd polynomials with all four refin/refout combinations. It uses the *differential method*: the XOR of two equal-length payloads cancels init and xorout, so the checksum XOR equals the CRC of the payload XOR. That filters the poly space quickly. init and xorout are then solved by Gaussian elimination over GF(2).
-4. **Width 32:** a list of known 32-bit polynomials (CRC-32, CRC-32C, CRC-32D, AUTOSAR, MEF and others), with init and xorout solved the same way.
+2. If you saw a checksum on the wire, type it into **Expected value**. Matching rows move to the top. **match** means the value is equal as written. **match LE** means it matches with the bytes swapped, which is normal for protocols that send the low byte first, such as Modbus RTU.
 
-Results show the RevEng-style string (\`width=16 poly=0x8005 init=0xffff refin=true refout=true xorout=0x0000 check=0x4b37 residue=...\`). A model marked **init/xorout not fully determined** matches all samples, but the samples cannot separate some bits. Add samples with different payload lengths to pin them down.
+![The expected value C4 0B matches CRC-16/MODBUS sent low byte first](/wiki/shots/crc-reverse-calc-match.png)
 
-The search runs in chunks, shows progress and can be cancelled. Cancelled runs show partial results.
+3. Click a row to see its parameters, the bytes it puts on the wire in both orders, its RevEng parameter line and C code. Choose **Bitwise** for small code or **Table** for speed, then **Copy C** or **.c** to download the file.
 
-## Locate
+![Table-driven C code for the selected model](/wiki/shots/crc-reverse-calc-code.png)
 
-Enter one frame. Its last *k* bytes are treated as a stored checksum. Every payload range that ends just before them is tested against each catalogue CRC of width up to 8k bits and each simple sum, in both byte orders. Matches print the start and end of the covered bytes. Frames can be up to 1024 bytes.
+Narrow the list with **Filter by name** or the width menu. **Copy result** in the title strip copies the selected value.
 
-## Limits and what it does not do
+## Try your own parameters
 
-- The brute force covers widths 8 and 16 only. Width 32 uses only the known polynomial list. Other widths and unknown 32-bit polynomials are not searched.
-- Only odd polynomials are searched for widths 8 and 16. Practical CRCs use odd polynomials, so this is a deliberate narrowing.
-- Brute force needs at least two samples. Width 16 also needs two samples with equal payload length (the differential method). With two samples, several models can fit by chance. Three or more samples remove most false matches.
-- Sample checksums must all have the same byte length.
-- The residue value is computed by this tool from the model, not copied from the RevEng page.
-- Locate tests only the tail-checksum layout. It does not search for a checksum at the head of a frame.
-- Sums and CRCs are checked only against the parameters given. A real device may use a variant that is not in the catalogue, in which case the reverse search reports no match.
+1. Select a model, then change **Width**, **Poly**, **Init**, **XorOut**, **RefIn** or **RefOut** on the card (or press **New custom model**). A **Custom model** row appears at the top, and the value and C code follow your parameters. Width is a decimal number; the other three are hex.
+
+![A custom model with a different init value](/wiki/shots/crc-reverse-custom.png)
+
+## Find the model from sample frames
+
+1. Open **Reverse** and put one message per line in **Message samples**. Set **Layout** to *frame (checksum at tail)* and choose how many bytes the checksum has, or use *payload:checksum* with a colon between the two parts. Lines that start with # are ignored. The table below shows how each line was split: check that the **Stored** column holds the checksums.
+
+![Five sample frames split into payload and stored checksum](/wiki/shots/crc-reverse-reverse-samples.png)
+
+2. Tick the byte orders to try (both are on by default) and press **Find model**. A progress bar is shown and **Cancel** stops the search. **Candidate models** lists what fits every sample. The samples table gains a **Computed** column that checks each line against the selected candidate.
+
+![CRC-16/MODBUS found and verified against all samples](/wiki/shots/crc-reverse-reverse-model.png)
+
+3. Press **Open in calculator** to take the model to the Calculator with the first payload, or **Copy all** for the parameter lines of every candidate. A model that is not in the catalogue arrives as a **Custom model**.
+
+![The found model opened in the calculator](/wiki/shots/crc-reverse-reverse-open.png)
+
+The search runs these stages and checks every candidate against **all** samples:
+
+| Stage | What is tried |
+| --- | --- |
+| catalogue | Every RevEng model no wider than the checksum field |
+| sum | Sum-8, Sum-16, XOR-8, LRC, Fletcher-16, Fletcher-32 (both word orders), Adler-32, Internet checksum |
+| brute force | Every odd polynomial of width 8 and 16, with all refin/refout choices. XOR of two equal-length payloads cancels init and xorout, which narrows the polynomials quickly; init and xorout are then solved |
+| known poly | Eight common 32-bit polynomials, with init and xorout solved |
+
+If a card says **init/xorout not fully determined**, the model fits the samples but some bits could be otherwise. Add samples of other lengths.
+
+## Find which bytes a CRC covers
+
+1. Open **Locate**, paste one whole frame that ends in its checksum and set **Checksum bytes**. The byte map marks the stored checksum.
+
+![A frame with its stored checksum marked](/wiki/shots/crc-reverse-locate-input.png)
+
+2. Press **Locate CRC**. Every range that ends just before the checksum is tested, in both byte orders. Select a match to colour the bytes it covers and to see the model. In the example, the AA 55 start marker is not covered.
+
+![CRC-16/XMODEM covers bytes 2 to 7](/wiki/shots/crc-reverse-locate-result.png)
+
+Wide models and long ranges are listed first, because short ones match by chance more often.
+
+## Controls
+
+| Control | What it does |
+| --- | --- |
+| Input | Hex bytes, or ASCII text (encoded as UTF-8) |
+| Expected value | Highlights the algorithms that produce it, as written or byte-swapped |
+| Load example / Clear | Fills or empties the current tab |
+| Status lamp | No input, SAMPLE, Searching, a result count, No match or Bad input |
+
+Hex input accepts spaces, commas, colons, dashes, underscores and 0x or \\x prefixes. A single digit counts as one byte. A longer group with an odd number of digits is rejected with its position, so that digits are never re-paired silently.
+
+## Limits
+
+- Brute force covers widths 8 and 16 only, and odd polynomials only. Width 32 uses the known polynomial list; other widths come from the catalogue alone.
+- Brute force needs two or more samples. Width 16 also needs two with equal payload length.
+- All sample checksums must be the same length.
+- Locate only handles a checksum at the end of the frame, in frames up to 1024 bytes.
+- C code is generated for CRC models. Simple sums have no parameters and no generated code.
+- A device may use an algorithm that is neither a CRC nor one of these sums; then nothing matches.
 
 ## Troubleshooting
 
-- **No model found:** check the byte order (try both), the checksum width (1, 2 or 4 bytes), and whether the frame includes a start marker or length byte that the checksum does not cover.
-- **Many matches with two samples:** that is expected for 8-bit results. Add a third sample.
-- **Locate shows nothing:** the checksum may cover bytes after it, or be a CRC over a different field entirely.
+- **No model found:** try both byte orders and another checksum length. Cut off start markers or length bytes (Locate tells you where the covered range starts).
+- **Many candidates:** expected with two samples or an 8-bit checksum. Add more samples.
+- **Locate shows nothing:** the checksum may not be at the very end, or may cover bytes that are not in the frame.
+- **Bad input:** the message under the field gives the line or character position.
 
 ## Related tools
 
-- **Hash & HMAC Calculator** computes CRC-32 and Adler-32 for files and text, and verifies digests.
-- **Modbus** and **Packet Analyzer** are where frames that carry CRCs usually come from.
-- **Protocol Packet Lab** lets you build and check custom frames.
+- **Hash & HMAC Calculator** computes digests of files and text.
+- **Modbus** and **Packet Analyzer** are where frames that carry CRCs often come from.
 `,
 };

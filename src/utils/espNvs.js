@@ -119,7 +119,8 @@ export function isValidNvsKey(name) {
   return typeof name === 'string' && name.length >= 1 && name.length <= 15 && /^[\x21-\x7e]+$/.test(name);
 }
 
-const SENSITIVE_KEY = /ssid|pswd|pass|psk|secret|token|credential|authkey|api.?key|private/i;
+// Errs on the side of masking: a false positive costs one click on "reveal".
+const SENSITIVE_KEY = /ssid|pswd|pass|pwd|psk|pmk|secret|token|credential|auth.?key|api.?key|priv|_key$|_sec(_|$)|(^|[_.])(pin|key|ltk|irk)($|[_.])/i;
 const WIFI_NS = /net80211|wifi|wpa|wlan/i;
 
 /**

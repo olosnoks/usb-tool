@@ -117,19 +117,22 @@ export function parseAtr(input) {
     result.errors.push('An ATR is at least 2 bytes (TS and T0).');
     return result;
   }
-  const TS = raw[0];
+  // Readers report an inverse-convention ATR already decoded (TS=3F, the other
+  // bytes as they are). A raw line capture read as direct logic shows TS as 03:
+  // every byte then needs its bits reversed and inverted.
+  const undecoded = raw[0] === 0x03;
+  const d = undecoded ? Uint8Array.from(raw, (b) => reverseBits(b) ^ 0xff) : raw;
+  const TS = d[0];
   if (TS === 0x3b) result.convention = 'direct';
   else if (TS === 0x3f) result.convention = 'inverse';
   else {
-    result.errors.push(`TS must be 3B (direct) or 3F (inverse), got ${hexByte(TS)}.`);
+    result.errors.push(`TS must be 3B (direct) or 3F (inverse), got ${hexByte(raw[0])}.`);
     return result;
   }
   result.TS = TS;
-
-  // For the inverse convention each following byte is transmitted bit-reversed.
-  const d = result.convention === 'inverse' ? Uint8Array.from(raw, (b, i) => (i === 0 ? b : reverseBits(b))) : raw;
-  if (result.convention === 'inverse') {
-    result.warnings.push('Inverse convention (TS=3F): bytes after TS were bit-reversed for parsing. The raw hex is shown unchanged.');
+  result.decodedHex = toHex(d);
+  if (undecoded) {
+    result.warnings.push('TS=03 is an undecoded inverse-convention capture: each byte was bit-reversed and inverted before parsing. The raw hex is shown unchanged.');
   }
 
   const T0 = d[1];
@@ -169,7 +172,8 @@ export function parseAtr(input) {
     }
     if (entry.TD !== null) {
       const proto = entry.TD & 0x0f;
-      result.protocols.push(proto);
+      // T=15 is not a protocol: it announces global interface bytes (but still needs TCK).
+      if (proto !== 15) result.protocols.push(proto);
       if (proto !== 0) anyNonZeroProtocol = true;
       y = entry.TD >> 4;
       group++;
@@ -207,7 +211,11 @@ function finishAtr(result, raw, d, pos, K, anyNonZeroProtocol, parsedInterface) 
           result.historical.categoryName = 'Compact-TLV data objects (ISO 7816-4 category 0x80)';
           result.historical.compactTlv = parseCompactTlv(histDec.slice(1));
         } else if (cat === 0x00) {
-          result.historical.categoryName = 'Status indicator / no data objects (category 0x00)';
+          result.historical.categoryName = 'Compact-TLV data objects, then a 3-byte status indicator (category 0x00)';
+          if (histDec.length >= 4) {
+            result.historical.compactTlv = parseCompactTlv(histDec.slice(1, -3));
+            result.historical.status = toHex(histDec.slice(-3));
+          }
         } else if (cat === 0x10) {
           result.historical.categoryName = 'DIR data reference (category 0x10)';
         } else {
@@ -493,6 +501,19 @@ export function decodeCommandApdu(input) {
 }
 
 function describeCla(cla) {
+  if (cla === 0xff) {
+    return { kind: 'Reader pseudo-APDU (PC/SC)', chain: '', secureMessaging: '', logicalChannel: null, note: 'CLA FF is handled by the reader itself (for example FF CA asks for a contactless UID); it does not reach the card.' };
+  }
+  if ((cla & 0xc0) === 0x40) {
+    // Further interindustry class: channels 4 to 19
+    return {
+      kind: 'ISO interindustry',
+      chain: (cla & 0x10) ? 'chaining: more blocks follow' : 'chaining: last or only block',
+      secureMessaging: (cla & 0x20) ? 'secure messaging' : 'no secure messaging',
+      logicalChannel: 4 + (cla & 0x0f),
+      note: '',
+    };
+  }
   if ((cla & 0x80) === 0) {
     // ISO interindustry class (b8 = 0)
     const chain = (cla & 0x10) ? 'chaining: more blocks follow' : 'chaining: last or only block';
@@ -544,7 +565,8 @@ export function parseTrace(text) {
     const marker = m[1];
     const dir = /^(>|->|>>|TX)/i.test(marker) ? 'cmd' : 'rsp';
     // Only the leading run of hex bytes after the marker counts; trailing comments are ignored.
-    const lead = /^\s*((?:0x)?[0-9A-Fa-f]{2}(?:[\s:,\-]+(?:0x)?[0-9A-Fa-f]{2})*)/i.exec(m[2]);
+    // Each token must be an even run of hex digits ("00A40400" or "00 A4"), so words in a trailing comment are not read as bytes.
+    const lead = /^\s*((?:(?:0x)?(?:[0-9A-Fa-f]{2})+(?![0-9A-Za-z])[\s:,\-]*)+)/.exec(m[2]);
     if (!lead) { ignored++; return; }
     let bytes;
     try {
@@ -721,9 +743,8 @@ function parseTlvRange(b, start, end, depth, maxDepth, errors) {
   const nodes = [];
   let p = start;
   while (p < end) {
-    if (b[p] === 0x00 || b[p] === 0xff) {
-      if (depth === 0) { p++; continue; } // padding at top level
-    }
+    // Padding: 00 is allowed before, between and after objects at any depth (EMV); FF only between top-level ones.
+    if (b[p] === 0x00 || (b[p] === 0xff && depth === 0)) { p++; continue; }
     const tagStart = p;
     const first = b[p++];
     let tagHex = hexByte(first);

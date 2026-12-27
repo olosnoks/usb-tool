@@ -1,0 +1,11 @@
+# Betaflight / SAMPLEF405 (SMPL) 4.5.1 - made-up example file
+feature GPS
+serial 0 64 115200 57600 0 115200
+serial 5 128 115200 57600 0 115200
+set motor_pwm_protocol = DSHOT600
+set vbat_warning_cell_voltage = 350
+profile 0
+set p_roll = 48
+set d_roll = 40
+rateprofile 0
+set roll_srate = 67

@@ -1,255 +1,114 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Radio, Upload, Download, ZoomIn, ZoomOut, Info, AlertTriangle, Activity } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
-  analyzeIqBuffer, exportableAnalysis, formatFromFilename, parseRtl433Filename,
-  ISM_FORMATS, ISM_MAX_BYTES, ISM_DEVICES,
+  Activity, Download, FileSpreadsheet, FlaskConical, Maximize, RadioTower, Upload, ZoomIn, ZoomOut
+} from 'lucide-react';
+import { ProductShell, Panel, Readout, DataTable, EmptyState, Toolbar, ToolbarButton, ToolbarSeparator, SplitPane } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
+import {
+  analyzeIqBuffer, analyzeBurst, exportableAnalysis, formatFromFilename, parseRtl433Filename, splitBursts,
+  readingOf, readingsCsv, SENSOR_DECODERS, ISM_FORMATS, ISM_MAX_BYTES, ISM_DEVICES,
 } from '../../utils/ismDecoder.js';
+import { buildIsmSample, ISM_SAMPLE_NAME } from '../../data/samples/ism-decoderSample.js';
+import { Overview, Waveform, WidthHistogram, clampView, zoomView, fmtMs, fmtUs, fmtDb } from './IsmDecoderViews';
 
 /**
- * 433 / 868 / 915 MHz ISM decoder for offline IQ recordings.
- * Loads a file, shows the envelope (or FM discriminator) with the detected pulses,
- * runs the pulse analyzer and the device decoders, and exports the result as JSON.
- * Nothing here talks to hardware and nothing is simulated.
+ * 433 / 868 / 915 MHz ISM analysis bench for offline IQ recordings.
+ * Loads a file, shows the amplitude (and FM discriminator) with bursts and pulses,
+ * runs the pulse analyzer and the device decoders, and exports the results.
+ * It only reads files: nothing here talks to a radio.
  */
 
 const RATE_PRESETS = [250000, 2048000];
-const WAVE_W = 960;
-const WAVE_H = 150;
-const inputCls = 'bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs font-mono';
-const btn = 'px-2.5 py-1 text-xs rounded border border-slate-700 bg-slate-800 text-gray-200 hover:bg-slate-700 disabled:opacity-40 inline-flex items-center gap-1';
+const BURST_CAP = 500;
+const FIELD = 'min-h-[28px] rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100';
+const LABEL = 'text-xs font-bold uppercase tracking-wide text-slate-300';
+const DEFAULTS = { format: 'cu8', rate: '250000', mode: 'ook', sens: 0.5, minPulse: '30' };
+const MOD_SHORT = { pwm: 'PWM', ppm: 'PPM', manchester: 'Manchester', 'fsk-pcm': 'FSK PCM', unknown: 'unknown' };
 
-const fmtHz = (hz) => (hz ? `${(hz / 1e6).toFixed(3)} MHz` : 'unknown');
 const fmtRate = (r) => (r >= 1e6 ? `${(r / 1e6).toFixed(3)} MS/s` : `${(r / 1e3).toFixed(1)} kS/s`);
+const settingsKey = (s) => [s.format, Number(s.rate), s.mode, s.sens, Math.max(1, Number(s.minPulse) || 1)].join('|');
+const bytesOfBits = (bin) => bin.match(/.{1,8}/g)?.join(' ') || '';
 
-function drawWave(canvas, r, start, spp) {
-  const ctx = canvas.getContext('2d');
-  const W = canvas.width;
-  const H = canvas.height;
-  ctx.fillStyle = '#0f1015';
-  ctx.fillRect(0, 0, W, H);
-  const env = r.envelope;
-  const N = env.length;
-  if (!N) return;
-  const fsk = r.mode === 'fsk';
-  const scale = r.scale || 1;
-  const yOf = (v) => (fsk
-    ? H / 2 - (Math.max(-scale, Math.min(scale, v)) / scale) * (H / 2 - 6)
-    : H - 6 - (Math.min(scale, Math.max(0, v)) / scale) * (H - 12));
-
-  // grid: 1 ms ticks
-  ctx.strokeStyle = '#1f2430';
-  ctx.lineWidth = 1;
-  const msPerPx = (spp * 1000) / r.sampleRate;
-  const tick = msPerPx > 0 ? Math.pow(10, Math.ceil(Math.log10(msPerPx * 80))) : 1;
-  ctx.beginPath();
-  const firstMs = (start * 1000) / r.sampleRate;
-  for (let t = Math.ceil(firstMs / tick) * tick; t < firstMs + (W * msPerPx); t += tick) {
-    const x = Math.round((t - firstMs) / msPerPx) + 0.5;
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, H);
-  }
-  ctx.stroke();
-
-  // envelope min/max per pixel
-  ctx.strokeStyle = '#22d3ee';
-  ctx.beginPath();
-  for (let px = 0; px < W; px++) {
-    const s0 = start + px * spp;
-    if (s0 >= N) break;
-    const s1 = Math.min(N, s0 + spp);
-    let mn = Infinity;
-    let mx = -Infinity;
-    for (let s = s0; s < s1; s++) {
-      const v = env[s];
-      if (v < mn) mn = v;
-      if (v > mx) mx = v;
-    }
-    ctx.moveTo(px + 0.5, yOf(mx));
-    ctx.lineTo(px + 0.5, yOf(mn));
-  }
-  ctx.stroke();
-
-  // adaptive threshold per chunk (OOK only)
-  if (!fsk && r.thresholds) {
-    ctx.strokeStyle = '#f59e0b';
-    ctx.beginPath();
-    const th = r.thresholds.thr;
-    for (let px = 0; px < W; px++) {
-      const s0 = start + px * spp;
-      if (s0 >= N) break;
-      const c = Math.min(th.length - 1, Math.floor(s0 / r.chunkSamples));
-      const y = yOf(th[c]);
-      if (px === 0) ctx.moveTo(px, y); else ctx.lineTo(px, y);
-    }
-    ctx.stroke();
-  }
-
-  // detected mark pulses along the top
-  ctx.fillStyle = 'rgba(16,185,129,0.75)';
-  const winEnd = start + W * spp;
-  for (const seg of r.segments) {
-    const s = seg.startSample;
-    if (s + (seg.markUs * r.sampleRate) / 1e6 < start) continue;
-    if (s > winEnd) break;
-    const x = (s - start) / spp;
-    const w = Math.max(1, (seg.markUs * r.sampleRate) / 1e6 / spp);
-    ctx.fillRect(x, 3, w, 5);
-  }
+function runAnalysis(buffer, s) {
+  return {
+    ...analyzeIqBuffer(buffer, {
+      format: s.format, sampleRate: Number(s.rate), mode: s.mode, sens: s.sens,
+      minPulseUs: Math.max(1, Number(s.minPulse) || 1),
+    }),
+    key: settingsKey(s),
+  };
 }
 
-function Waveform({ result }) {
-  const canvasRef = useRef(null);
-  const [spp, setSpp] = useState(1);
-  const [start, setStart] = useState(0);
+const exampleState = () => {
+  const buffer = buildIsmSample();
+  const meta = parseRtl433Filename(ISM_SAMPLE_NAME);
+  return {
+    file: { name: ISM_SAMPLE_NAME, size: buffer.byteLength, buffer, freqHz: meta.centerFreqHz, sample: true },
+    result: runAnalysis(buffer, DEFAULTS),
+  };
+};
 
-  useEffect(() => {
-    if (!result) return;
-    setSpp(Math.max(1, Math.floor(result.samples / (WAVE_W * 0.9))));
-    setStart(0);
-  }, [result]);
+function download(text, name, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
 
-  const N = result ? result.samples : 0;
-  const maxStart = Math.max(0, N - WAVE_W * spp);
-
-  useEffect(() => {
-    const c = canvasRef.current;
-    if (!c || !result) return;
-    drawWave(c, result, Math.min(start, maxStart), spp);
-  }, [result, start, spp, maxStart]);
-
-  if (!result) return null;
-  const zoomBy = (f) => setSpp((v) => Math.max(1, Math.min(Math.max(1, Math.floor(N / WAVE_W)), Math.round(v * f))));
+function Info({ label, value, warn }) {
   return (
-    <div className="bg-slate-950 border border-slate-800 rounded p-2">
-      <div className="flex items-center gap-2 flex-wrap mb-1">
-        <span className="text-[11px] text-slate-400">{result.mode === 'fsk' ? 'FM discriminator' : 'Envelope'} (cyan), adaptive threshold (amber), pulses (green)</span>
-        <span className="ml-auto flex items-center gap-1">
-          <button className={btn} onClick={() => zoomBy(0.5)} aria-label="Zoom in"><ZoomIn size={11} /></button>
-          <button className={btn} onClick={() => zoomBy(2)} aria-label="Zoom out"><ZoomOut size={11} /></button>
-        </span>
-      </div>
-      <canvas ref={canvasRef} width={WAVE_W} height={WAVE_H} className="w-full h-auto rounded" aria-label="Signal waveform" />
-      <input
-        type="range"
-        min={0}
-        max={maxStart}
-        step={Math.max(1, spp)}
-        value={Math.min(start, maxStart)}
-        onChange={(e) => setStart(Number(e.target.value))}
-        className="w-full mt-1"
-        aria-label="Waveform position"
-      />
-      <div className="text-[10px] text-slate-500 font-mono">
-        window {(Math.min(start, maxStart) / result.sampleRate * 1000).toFixed(1)} ms to {((Math.min(start, maxStart) + WAVE_W * spp) / result.sampleRate * 1000).toFixed(1)} ms of {(result.durationS * 1000).toFixed(1)} ms; {spp} sample(s) per pixel
-      </div>
+    <div className="min-w-0">
+      <dt className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{label}</dt>
+      <dd className={`truncate text-xs ${warn ? 'text-amber-300' : 'text-slate-100'}`} title={String(value)}>{value}</dd>
     </div>
   );
 }
 
-function ClusterBars({ title, clusters }) {
-  const max = Math.max(1, ...clusters.map((c) => c.count));
-  return (
-    <div>
-      <div className="text-[11px] text-slate-400 mb-1">{title}</div>
-      {clusters.length === 0 && <div className="text-[11px] text-slate-600">none</div>}
-      <div className="space-y-0.5 max-h-40 overflow-auto">
-        {clusters.slice(0, 16).map((c) => (
-          <div key={c.mean} className="flex items-center gap-2 text-[11px] font-mono">
-            <span className="w-20 text-right text-slate-300">{Math.round(c.mean)} us</span>
-            <span className="h-2 bg-cyan-600/70 rounded" style={{ width: `${Math.max(2, (c.count / max) * 180)}px` }} />
-            <span className="text-slate-500">x{c.count} ({Math.round(c.min)}-{Math.round(c.max)})</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function DecodeCard({ d }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="border border-slate-800 rounded p-2 bg-slate-950">
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className={`px-1.5 py-0.5 rounded text-[10px] border ${d.ok ? 'bg-emerald-900/40 text-emerald-300 border-emerald-800' : 'bg-amber-900/30 text-amber-300 border-amber-800'}`}>
-          {d.ok ? 'checks pass' : 'check failed'}
-        </span>
-        <span className="text-xs text-gray-200">{d.deviceName}</span>
-        <span className="text-[10px] text-slate-500 font-mono">at {(d.startUs / 1000).toFixed(2)} ms, x{d.repeats} repeat(s)</span>
-        <button className="ml-auto text-[10px] text-cyan-400 hover:text-cyan-300" onClick={() => setOpen((v) => !v)}>{open ? 'hide' : 'details'}</button>
-      </div>
-      <table className="w-full text-xs mt-1">
-        <tbody>
-          {d.fields.map((f) => (
-            <tr key={f.k} className="border-b border-slate-900 last:border-0">
-              <td className="py-0.5 text-slate-500 w-40">{f.k}</td>
-              <td className="py-0.5 font-mono text-gray-200">{String(f.v)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <div className="text-[10px] text-slate-500 mt-1">Checksum: {d.checksum}</div>
-      {open && (
-        <div className="mt-1 text-[11px] font-mono">
-          {d.checks.map((c) => (
-            <div key={c.name} className={c.pass ? 'text-emerald-400' : 'text-amber-400'}>
-              {c.pass ? 'PASS' : 'FAIL'} {c.name}: {c.detail}
-            </div>
-          ))}
-          <div className="text-slate-500 break-all mt-1">row {d.rowBits} bits, alignment {d.alignment}: {d.rowHex}</div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export default function IsmDecoderWorkbench({ onLogMessage }) {
-  const [file, setFile] = useState(null);
-  const [format, setFormat] = useState('cu8');
-  const [rate, setRate] = useState('250000');
-  const [freqHz, setFreqHz] = useState(null);
-  const [mode, setMode] = useState('ook');
-  const [sens, setSens] = useState(0.5);
-  const [minPulseUs, setMinPulseUs] = useState(30);
-  const [result, setResult] = useState(null);
+/** initialSample exists for tests and deep links. */
+export default function IsmDecoderWorkbench({ onLogMessage, initialSample = false }) {
+  const [initial] = useState(() => (initialSample ? exampleState() : null));
+  const [file, setFile] = useState(initial?.file || null);
+  const [settings, setSettings] = useState(DEFAULTS);
+  const [result, setResult] = useState(initial?.result || null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [burstNo, setBurstNo] = useState(1);
+  const [decodeKey, setDecodeKey] = useState(null);
+  const [view, setView] = useState(() => (initial ? { start: 0, span: initial.result.samples } : { start: 0, span: 1 }));
+  const [cursors, setCursors] = useState(null);
+  const [tab, setTab] = useState('timing');
+  const [scope, setScope] = useState('burst');
+  const picker = useRef(null);
+  const job = useRef(0); // a newer load or run makes older pending ones void
 
-  const onPickFile = async (e) => {
-    const f = e.target.files && e.target.files[0];
-    if (!f) return;
-    setError('');
-    setResult(null);
-    const parsed = parseRtl433Filename(f.name);
-    const fmt = parsed.format || formatFromFilename(f.name) || 'cu8';
-    setFormat(fmt);
-    setFreqHz(parsed.centerFreqHz);
-    if (parsed.sampleRate) setRate(String(parsed.sampleRate));
-    if (f.size > ISM_MAX_BYTES) {
-      setFile({ name: f.name, size: f.size, buffer: null });
-      setError(`File is ${(f.size / 1048576).toFixed(1)} MiB; the limit is ${ISM_MAX_BYTES / 1048576} MiB. Trim the capture or use a shorter recording.`);
-      return;
-    }
-    try {
-      const buffer = await f.arrayBuffer();
-      setFile({ name: f.name, size: f.size, buffer });
-      onLogMessage?.(`ISM decoder: loaded ${f.name}`, 'info');
-    } catch (err) {
-      setError(`Could not read the file: ${err.message}`);
-    }
+  const set = (patch) => setSettings((s) => ({ ...s, ...patch }));
+  const stale = Boolean(result && result.key !== settingsKey(settings));
+  const sample = Boolean(file?.sample);
+
+  const show = (r) => {
+    setResult(r);
+    setView({ start: 0, span: r.samples });
+    setCursors(null);
+    setBurstNo(1);
+    setDecodeKey(null);
   };
 
-  const run = () => {
-    if (!file || !file.buffer) return;
-    const sr = Number(rate);
-    if (!(sr > 0)) { setError('Enter a sample rate in samples per second.'); return; }
+  const analyze = (target, cfg) => {
+    if (!target?.buffer) return;
+    if (!(Number(cfg.rate) > 0)) { setError('Enter a sample rate in samples per second, for example 250000.'); return; }
+    const id = ++job.current;
     setBusy(true);
     setError('');
     // Let the "decoding" state paint before the synchronous analysis runs.
     setTimeout(() => {
+      if (id !== job.current) return;
       try {
-        const r = analyzeIqBuffer(file.buffer, { format, sampleRate: sr, mode, sens, minPulseUs });
-        setResult(r);
-        onLogMessage?.(`ISM decoder: ${r.pulseCount} pulses, ${r.decodes.length} device decode(s)`, 'info');
+        const r = runAnalysis(target.buffer, cfg);
+        show(r);
+        onLogMessage?.(`ISM decoder: ${r.pulseCount} pulses, ${r.decodes.length} decoded message(s)${target.sample ? ' (example recording)' : ''}`, 'info');
       } catch (err) {
         setResult(null);
         setError(err.message);
@@ -259,165 +118,404 @@ export default function IsmDecoderWorkbench({ onLogMessage }) {
     }, 30);
   };
 
-  const exportJson = () => {
-    if (!result) return;
-    const blob = new Blob([JSON.stringify(exportableAnalysis(result), null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${(file && file.name ? file.name.replace(/\.[^.]+$/, '') : 'ism')}-analysis.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+  const clear = () => {
+    job.current += 1;
+    setBusy(false);
+    setResult(null);
+    setError('');
+    setNotice('');
   };
 
-  const guess = result ? result.analysis.guess : null;
-  const scale = useMemo(() => {
-    if (!result) return 1;
-    let m = 0;
-    const env = result.envelope;
-    for (let i = 0; i < env.length; i++) {
-      const v = Math.abs(env[i]);
-      if (v > m) m = v;
+  const loadExample = () => {
+    clear();
+    const ex = exampleState();
+    setSettings(DEFAULTS);
+    setFile(ex.file);
+    show(ex.result);
+  };
+
+  const onPickFile = async (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = ''; // so choosing the same file again loads it again
+    if (!f) return;
+    clear();
+    const id = job.current;
+    const parsed = parseRtl433Filename(f.name);
+    const format = parsed.format || formatFromFilename(f.name);
+    set({ format: format || 'cu8', ...(parsed.sampleRate ? { rate: String(parsed.sampleRate) } : {}) });
+    const missing = [
+      !parsed.sampleRate && 'The file name gives no sample rate: check the rate before you analyze.',
+      !format && 'Unknown extension: the format was set to .cu8, change it if that is wrong.',
+    ].filter(Boolean);
+    setNotice(missing.join(' '));
+    const meta = { name: f.name, size: f.size, freqHz: parsed.centerFreqHz, sample: false };
+    if (f.size > ISM_MAX_BYTES) {
+      setFile({ ...meta, buffer: null });
+      setError(`File is ${(f.size / 1048576).toFixed(1)} MiB; the limit is ${ISM_MAX_BYTES / 1048576} MiB. Trim the capture or use a shorter recording.`);
+      return;
     }
-    return m || 1;
+    try {
+      const buffer = await f.arrayBuffer();
+      if (id !== job.current) return;
+      setFile({ ...meta, buffer });
+      onLogMessage?.(`ISM decoder: loaded ${f.name}`, 'info');
+    } catch (err) {
+      setError(`Could not read the file: ${err.message}`);
+    }
+  };
+
+  const bursts = useMemo(() => {
+    if (!result) return [];
+    return splitBursts(result.segments).slice(0, BURST_CAP).map((b) => {
+      const names = result.decodes.filter((d) => d.times.some((t) => t >= b.startUs && t <= b.endUs)).map((d) => d.deviceName);
+      return { ...b, ...analyzeBurst(b, result.mode), decoded: [...new Set(names)] };
+    });
   }, [result]);
-  const waveResult = useMemo(() => (result ? { ...result, scale } : null), [result, scale]);
+  const burst = bursts.find((b) => b.n === burstNo) || null;
+  const decodes = result ? result.decodes.map((d, i) => ({ ...d, key: `${d.deviceId}-${i}`, ...readingOf(d) })) : [];
+  const decode = decodes.find((d) => d.key === decodeKey) || decodes[0] || null;
+  const readings = decodes.filter((d) => SENSOR_DECODERS.includes(d.deviceId));
+
+  const total = result?.samples || 1;
+  const samplesOf = (us) => (us * result.sampleRate) / 1e6;
+  const selectBurst = (n) => {
+    const b = bursts.find((x) => x.n === n);
+    if (!b) return;
+    setBurstNo(n);
+    setScope('burst');
+    setCursors(null);
+    const len = samplesOf(b.endUs - b.startUs);
+    setView(clampView({ start: samplesOf(b.startUs) - len * 0.05, span: len * 1.1 }, total));
+  };
+  const selectDecode = (row) => {
+    setDecodeKey(row.key);
+    const b = bursts.find((x) => row.startUs >= x.startUs && row.startUs <= x.endUs);
+    if (b) selectBurst(b.n);
+  };
+
+  const timing = scope === 'file' || !burst ? result?.analysis : burst.analysis;
+  const rows = scope === 'file' || !burst ? result?.analyzerRows || [] : burst.rows;
+  const segs = result ? (scope === 'file' || !burst ? result.segments : burst.segs.slice(0, -1)) : [];
+  const marks = scope === 'burst' && burst ? burst.segs.map((s) => s.markUs) : segs.map((s) => s.markUs);
+  const gaps = segs.map((s) => s.gapUs).filter((g) => g > 0 && g < 20000);
+  const axis = (values) => {
+    const top = values.reduce((m, v) => Math.max(m, v), 0);
+    return Math.max(100, Math.ceil((top * 1.15) / 100) * 100);
+  };
+
+  const status = sample && !busy && !error
+    ? { state: 'idle', label: 'SAMPLE' }
+    : busy ? { state: 'busy', label: 'Decoding' }
+      : error ? { state: 'error', label: 'Error' }
+        : stale ? { state: 'idle', label: 'Settings changed' }
+          : result ? { state: 'ready', label: 'Analyzed' }
+            : file ? { state: 'idle', label: 'Loaded' }
+              : { state: 'offline', label: 'No recording' };
+
+  const needsRun = Boolean(file?.buffer) && (!result || stale);
+  const base = (file?.name || 'ism').replace(/\.[^.]+$/, '');
+  const cur = cursors && result ? {
+    dtUs: (Math.abs(cursors.b - cursors.a) / result.sampleRate) * 1e6,
+    levels: [cursors.a, cursors.b].map((s) => {
+      const v = result.amp[Math.min(result.samples - 1, Math.max(0, s))];
+      return v > 0 ? 20 * Math.log10(v) : null;
+    }),
+  } : null;
+
+  const toolbar = (
+    <Toolbar>
+      <ToolbarButton icon={Upload} label="Load IQ recording" onClick={() => picker.current?.click()} />
+      <ToolbarButton icon={FlaskConical} label="Load example" onClick={loadExample} />
+      <ToolbarButton icon={Activity} label={busy ? 'Decoding...' : 'Analyze'} variant={needsRun ? 'primary' : 'ghost'} disabled={!file?.buffer || busy} onClick={() => analyze(file, settings)} />
+      <ToolbarSeparator />
+      <label className="flex items-center gap-1.5">
+        <span className={LABEL}>Format</span>
+        <select className={FIELD} value={settings.format} onChange={(e) => set({ format: e.target.value })} aria-label="Sample format">
+          {Object.entries(ISM_FORMATS).map(([k, v]) => <option key={k} value={k} title={v.label}>.{k}</option>)}
+        </select>
+      </label>
+      <label className="flex items-center gap-1.5">
+        <span className={LABEL}>Rate</span>
+        <input className={`${FIELD} w-24`} value={settings.rate} onChange={(e) => set({ rate: e.target.value })} inputMode="numeric" aria-label="Sample rate in samples per second" />
+      </label>
+      {RATE_PRESETS.map((r) => (
+        <ToolbarButton key={r} label={fmtRate(r)} active={Number(settings.rate) === r} onClick={() => set({ rate: String(r) })} />
+      ))}
+      <ToolbarSeparator />
+      <label className="flex items-center gap-1.5">
+        <span className={LABEL}>Demod</span>
+        <select className={FIELD} value={settings.mode} onChange={(e) => set({ mode: e.target.value })} aria-label="Demodulation">
+          <option value="ook">AM / OOK</option>
+          <option value="fsk">FSK</option>
+        </select>
+      </label>
+      <label className="flex items-center gap-1.5">
+        <span className={LABEL}>Threshold</span>
+        <input type="range" min={0.1} max={0.9} step={0.05} value={settings.sens} onChange={(e) => set({ sens: Number(e.target.value) })} className="w-24" aria-label="Threshold position" />
+        <span className="w-8 text-xs text-slate-100">{settings.sens.toFixed(2)}</span>
+      </label>
+      <label className="flex items-center gap-1.5">
+        <span className={LABEL}>Min pulse</span>
+        <input className={`${FIELD} w-16`} type="number" min={1} value={settings.minPulse} onChange={(e) => set({ minPulse: e.target.value })} aria-label="Minimum pulse in microseconds" />
+        <span className="text-xs text-slate-300">us</span>
+      </label>
+    </Toolbar>
+  );
 
   return (
-    <div className="flex flex-col gap-3 p-3 text-gray-200 text-sm font-sans">
-      <div className="flex items-center gap-2 flex-wrap">
-        <Radio size={16} className="text-cyan-400" />
-        <span className="font-semibold">ISM 433 / 868 / 915 MHz decoder</span>
-        <span className="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 border border-slate-700">RF / offline IQ</span>
-      </div>
+    <ProductShell
+      title="ISM Signal Decoder"
+      subtitle="Offline 433 / 868 / 915 MHz recording analysis bench"
+      icon={RadioTower}
+      accent="amber"
+      surface="scanline"
+      brand="ISM-DEC"
+      status={status}
+      toolbar={toolbar}
+      actions={result && (
+        <>
+          <ToolbarButton icon={FileSpreadsheet} label="Readings CSV" disabled={!readings.length || stale} onClick={() => download(readingsCsv(result.decodes), `${base}-readings.csv`, 'text/csv')} />
+          <ToolbarButton
+            icon={Download}
+            label="Export JSON"
+            variant={needsRun ? 'ghost' : 'primary'}
+            onClick={() => download(JSON.stringify(exportableAnalysis(result), null, 2), `${base}-analysis.json`, 'application/json')}
+          />
+        </>
+      )}
+      footer={result && (
+        <>
+          <span>Window {fmtMs((view.start / result.sampleRate) * 1e6)} to {fmtMs(((view.start + view.span) / result.sampleRate) * 1e6)} of {fmtMs(result.durationS * 1e6)}</span>
+          <span>{result.pulseCount} pulses</span>
+          <span>{result.decodes.length} decoded message(s)</span>
+          {result.truncated && <span className="text-amber-300">Pulse list capped: only the first {result.pulseCount} are analyzed</span>}
+        </>
+      )}
+    >
+      <input ref={picker} type="file" accept=".cu8,.cs8,.cs16,.complex16u,.cf32" onChange={onPickFile} className="hidden" aria-label="IQ recording file" />
 
-      <div className="bg-slate-950 border border-slate-800 rounded p-3 space-y-2">
-        <div className="flex items-center gap-2 flex-wrap">
-          <label className={`${btn} cursor-pointer`}>
-            <Upload size={12} /> Load IQ recording
-            <input type="file" accept=".cu8,.cs8,.cs16,.complex16u,.cf32" onChange={onPickFile} className="hidden" />
-          </label>
-          {file && <span className="text-xs font-mono text-slate-300">{file.name} ({(file.size / 1024).toFixed(0)} KiB)</span>}
-          {freqHz && <span className="text-[11px] text-slate-400">centre {fmtHz(freqHz)} (from file name)</span>}
-        </div>
-        <div className="flex items-center gap-2 flex-wrap text-xs">
-          <span className="text-slate-500">Format</span>
-          <select className={inputCls} value={format} onChange={(e) => setFormat(e.target.value)} aria-label="Sample format">
-            {Object.entries(ISM_FORMATS).map(([k, v]) => <option key={k} value={k}>.{k} - {v.label}</option>)}
-          </select>
-          <span className="text-slate-500">Sample rate</span>
-          <input className={`${inputCls} w-28`} value={rate} onChange={(e) => setRate(e.target.value)} inputMode="numeric" aria-label="Sample rate in samples per second" />
-          {RATE_PRESETS.map((r) => (
-            <button key={r} className={btn} onClick={() => setRate(String(r))}>{fmtRate(r)}</button>
-          ))}
-          <span className="text-slate-500 text-[11px]">{Number(rate) > 0 ? fmtRate(Number(rate)) : 'enter a rate'}</span>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap text-xs">
-          <span className="text-slate-500">Demodulation</span>
-          <select className={inputCls} value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Demodulation">
-            <option value="ook">AM / OOK envelope</option>
-            <option value="fsk">FSK (FM discriminator)</option>
-          </select>
-          <span className="text-slate-500">Threshold position</span>
-          <input type="range" min={0.1} max={0.9} step={0.05} value={sens} onChange={(e) => setSens(Number(e.target.value))} aria-label="Threshold position" />
-          <span className="font-mono text-slate-400">{sens.toFixed(2)}</span>
-          <span className="text-slate-500">Min pulse</span>
-          <input className={`${inputCls} w-16`} type="number" min={1} value={minPulseUs} onChange={(e) => setMinPulseUs(Math.max(1, Number(e.target.value) || 1))} aria-label="Minimum pulse in microseconds" />
-          <span className="text-slate-500">us</span>
-          <button className={`${btn} ml-auto`} onClick={run} disabled={!file || !file.buffer || busy}>
-            <Activity size={12} /> {busy ? 'Decoding...' : 'Analyze'}
-          </button>
-        </div>
-        <div className="text-[11px] text-slate-500 flex items-start gap-1">
-          <Info size={12} className="mt-0.5 shrink-0" />
-          <span>
-            Recordings from rtl_433 are named like <span className="font-mono">g001_433.92M_250k.cu8</span>; the frequency and rate are read from the name.
-            Formats: .cu8 (RTL-SDR), .cs8 (HackRF), .cs16, .complex16u, .cf32. Files up to {ISM_MAX_BYTES / 1048576} MiB. Analysis runs on this tab.
-          </span>
-        </div>
-      </div>
+      {sample && (
+        <DemoBanner className="shrink-0">
+          Example recording: a synthesized IQ file with made-up weather sensors. It was not received by a radio.
+        </DemoBanner>
+      )}
+      {error && <div role="alert" className="shrink-0 rounded-md border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{error}</div>}
+      {notice && !error && <div className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">{notice}</div>}
+      {stale && <div className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">The settings changed after this analysis. Click Analyze to update the results.</div>}
 
-      {error && (
-        <div className="flex items-start gap-2 p-2 border border-red-900 rounded bg-red-950/30 text-xs text-red-300">
-          <AlertTriangle size={14} className="shrink-0 mt-0.5" /> {error}
-        </div>
+      {file && (
+        <dl data-testid="ism-info" className="grid shrink-0 grid-cols-2 gap-x-4 gap-y-1.5 rounded-md border border-slate-800 bg-slate-950 px-3 py-2 @md:grid-cols-6">
+          <div className="col-span-2"><Info label="File" value={file.name} /></div>
+          <Info label="Size" value={`${(file.size / 1024).toFixed(0)} KiB`} />
+          <Info label="Centre (from name)" value={file.freqHz ? `${(file.freqHz / 1e6).toFixed(3)} MHz` : 'unknown'} />
+          <Info label="Sample rate" value={result ? fmtRate(result.sampleRate) : Number(settings.rate) > 0 ? fmtRate(Number(settings.rate)) : 'enter a rate'} />
+          <Info label="Format" value={`.${result?.format || settings.format}`} />
+          {result && (
+            <>
+              <Info label="Duration" value={fmtMs(result.durationS * 1e6)} />
+              <Info label="Samples" value={result.samples.toLocaleString('en-US')} />
+              <Info label="Peak" value={fmtDb(result.levels.peakDb)} />
+              <Info label="Noise floor" value={fmtDb(result.levels.noiseDb)} />
+              <Info label="SNR" value={result.levels.snrDb === null ? '--' : `${result.levels.snrDb.toFixed(1)} dB`} />
+              <Info label="Clipped" value={`${(result.clipped * 100).toFixed(result.clipped >= 0.001 ? 1 : 0)} %`} warn={result.clipped >= 0.01} />
+            </>
+          )}
+        </dl>
       )}
 
-      {!result && !error && (
-        <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded">
-          Load an IQ recording to analyze. Nothing is shown until a file is loaded and analyzed.
-        </div>
+      {!result && (
+        <EmptyState
+          icon={RadioTower}
+          title={file ? 'Recording loaded' : 'No recording'}
+          body={file
+            ? 'Check the format and sample rate above, then analyze.'
+            : 'Load an IQ recording to analyze (.cu8, .cs8, .cs16, .complex16u or .cf32, up to 64 MiB). A name like g001_433.92M_250k.cu8 fills in the frequency and rate. The file is read on this page and is not uploaded.'}
+          action={file
+            ? <ToolbarButton icon={Activity} label="Analyze now" disabled={!file.buffer || busy} onClick={() => analyze(file, settings)} />
+            : (
+              <>
+                <ToolbarButton icon={Upload} label="Open a recording" variant="primary" onClick={() => picker.current?.click()} />
+                <ToolbarButton icon={FlaskConical} label="Try the example" onClick={loadExample} />
+              </>
+            )}
+        />
       )}
 
       {result && (
         <>
-          <div className="flex items-center gap-2 flex-wrap text-xs">
-            <span className="px-2 py-0.5 rounded bg-cyan-900/40 border border-cyan-800 text-cyan-200">{result.pulseCount} pulses</span>
-            <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700">{(result.durationS * 1000).toFixed(1)} ms</span>
-            <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700">{result.decodes.length} device decode(s)</span>
-            {result.truncated && <span className="px-2 py-0.5 rounded bg-amber-900/30 border border-amber-800 text-amber-300">pulse list capped; analysis uses the first pulses</span>}
-            <button className={`${btn} ml-auto`} onClick={exportJson}><Download size={12} /> Export JSON</button>
-          </div>
-
-          <Waveform result={waveResult} />
-
-          <div className="grid md:grid-cols-2 gap-3">
-            <section className="bg-slate-950 border border-slate-800 rounded p-3">
-              <h3 className="text-xs font-semibold text-slate-300 mb-2">Pulse analyzer (rtl_433 -A style)</h3>
-              <div className="text-xs mb-2">
-                <span className="text-slate-500">Guess: </span>
-                <span className="text-cyan-300">{guess.label}</span>
-              </div>
-              <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11px] font-mono mb-2">
-                <span className="text-slate-500">short / long</span><span>{guess.shortUs ? `${Math.round(guess.shortUs)} / ${Math.round(guess.longUs)} us` : '-'}</span>
-                <span className="text-slate-500">threshold</span><span>{guess.thresholdUs ? `${guess.thresholdUs} us` : '-'}</span>
-                <span className="text-slate-500">half-bit clock</span><span>{guess.halfBitUs ? `${Math.round(guess.halfBitUs)} us` : '-'}</span>
-                <span className="text-slate-500">reset (estimate)</span><span>{guess.resetUs ? `${guess.resetUs} us` : '-'}</span>
-              </div>
-              <div className="grid grid-cols-1 gap-3">
-                <ClusterBars title="Mark (pulse) widths" clusters={result.analysis.clusters.marks} />
-                <ClusterBars title="Gap widths" clusters={result.analysis.clusters.gaps} />
-                <ClusterBars title="Period (mark + gap)" clusters={result.analysis.clusters.periods} />
-              </div>
-            </section>
-
-            <section className="bg-slate-950 border border-slate-800 rounded p-3">
-              <h3 className="text-xs font-semibold text-slate-300 mb-2">Bit rows (hex, {result.analyzerRowCount} row(s), first {result.analyzerRows.length} shown)</h3>
-              {result.analyzerRows.length === 0 && <div className="text-[11px] text-slate-600">No rows: the modulation could not be guessed for this recording.</div>}
-              <div className="max-h-72 overflow-auto font-mono text-[11px] space-y-0.5">
-                {result.analyzerRows.map((r, i) => (
-                  <div key={i} className="flex gap-2 border-b border-slate-900 last:border-0">
-                    <span className="text-slate-500 w-20 text-right">{(r.startUs / 1000).toFixed(2)} ms</span>
-                    <span className="text-slate-500 w-12">{r.bits}b</span>
-                    <span className="text-gray-200 break-all">{r.hex}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-
-          <section className="bg-slate-950 border border-slate-800 rounded p-3">
-            <h3 className="text-xs font-semibold text-slate-300 mb-2">Decoded devices</h3>
-            {result.decodes.length === 0 && (
-              <div className="text-[11px] text-slate-500">
-                No device frame passed its checks. The decoders cover: {ISM_DEVICES.map((d) => d.name).join(', ')}.
-                Try the threshold slider or check the sample rate and format.
-              </div>
+          <Panel
+            title="Waveform"
+            icon={Activity}
+            className="shrink-0"
+            actions={(
+              <>
+                <ToolbarButton icon={ZoomIn} title="Zoom in" onClick={() => setView((v) => zoomView(v, 0.5, total))} />
+                <ToolbarButton icon={ZoomOut} title="Zoom out" onClick={() => setView((v) => zoomView(v, 2, total))} />
+                <ToolbarButton icon={Maximize} label="Fit" onClick={() => setView({ start: 0, span: total })} />
+              </>
             )}
-            <div className="grid md:grid-cols-2 gap-2">
-              {result.decodes.map((d, i) => <DecodeCard key={`${d.deviceId}-${i}`} d={d} />)}
+          >
+            <div className="flex flex-col gap-1.5">
+              <Overview result={result} bursts={bursts} selected={burst?.n} view={view} onPan={(s) => setView(clampView({ ...view, start: s - view.span / 2 }, total))} />
+              <Waveform result={result} bursts={bursts} selected={burst?.n} view={view} onView={setView} cursors={cursors} onCursors={setCursors} onSelectBurst={selectBurst} />
+              <div data-testid="ism-cursors" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300">
+                {cur ? (
+                  <>
+                    <span>A to B <b className="text-sm text-amber-300">{fmtUs(cur.dtUs)}</b></span>
+                    <span>as a rate <b className="text-slate-100">{cur.dtUs > 0 ? `${Math.round(1e6 / cur.dtUs).toLocaleString('en-US')} Hz` : '--'}</b></span>
+                    <span>level at A <b className="text-slate-100">{fmtDb(cur.levels[0])}</b></span>
+                    <span>level at B <b className="text-slate-100">{fmtDb(cur.levels[1])}</b></span>
+                    <button type="button" className="text-amber-300 underline" onClick={() => setCursors(null)}>clear cursors</button>
+                  </>
+                ) : <span>Drag across the waveform to measure between two cursors. The wheel zooms. Numbered flags are bursts; green ticks are detected pulses.</span>}
+              </div>
             </div>
-          </section>
+          </Panel>
 
-          <section className="bg-slate-950 border border-slate-800 rounded p-3 text-[11px] text-slate-400 space-y-1">
-            <div className="flex items-center gap-1 text-slate-300 text-xs font-semibold"><AlertTriangle size={12} /> Scope and limits</div>
-            <div>Decoders: {ISM_DEVICES.length} rtl_433-derived layouts. Acurite 592TXR/Tower, Ambient F007TH, Fine Offset WH2, Nexus/Rubicson temperature, Prologue, and a generic EV1527/PT2262 24-bit remote.</div>
-            <div>Not implemented: LaCrosse TX141x, Oregon Scientific v2.1, Rubicson/EMOS CRC variants, and FSK PCM frame decoders. FSK mode shows the discriminator and bit runs only.</div>
-            <div>Nexus, Prologue and EV1527 have no checksum in the protocol; their results are marked as structural or unverified.</div>
-            <div>Decoders were tested on synthesized frames built from the same layouts, not on captures from real sensors. Polarity or timing may need adjustment for a specific recording.</div>
-            <div>The pulse analyzer is an estimate. Check the histogram and the rows before trusting a guessed modulation.</div>
-          </section>
+          {/* The body scrolls, so the split pane keeps its content height instead of being squeezed. */}
+          <div className="shrink-0">
+            <SplitPane
+              initial={0.48}
+              min={300}
+              left={(
+                <Panel title={`Bursts (${bursts.length})`} padded={false} className="shrink-0">
+                  <DataTable
+                    dense
+                    maxHeight={300}
+                    rows={bursts}
+                    rowKey="n"
+                    selectedKey={burst?.n}
+                    onRowClick={(b) => selectBurst(b.n)}
+                    empty="No pulses above the noise. Lower the threshold or check the format and rate."
+                    columns={[
+                      { key: 'n', label: '#', width: '2.5rem' },
+                      { key: 'startUs', label: 'Start', align: 'right', render: (b) => <span className="whitespace-nowrap">{fmtMs(b.startUs)}</span> },
+                      { key: 'len', label: 'Length', align: 'right', render: (b) => <span className="whitespace-nowrap">{fmtMs(b.endUs - b.startUs)}</span> },
+                      { key: 'pulses', label: 'Pulses', align: 'right' },
+                      { key: 'mod', label: 'Coding', render: (b) => MOD_SHORT[b.analysis.guess.modulation] },
+                      { key: 'decoded', label: 'Decoded as', render: (b) => (b.decoded.length ? <span className="text-emerald-300">{b.decoded.join(', ')}</span> : <span className="text-slate-400">no match</span>) },
+                    ]}
+                  />
+                </Panel>
+              )}
+              right={(
+                <Panel
+                  title={scope === 'file' || !burst ? 'Whole recording' : `Burst ${burst.n}`}
+                  className="shrink-0"
+                  actions={(
+                    <>
+                      <ToolbarButton label="Timing" active={tab === 'timing'} onClick={() => setTab('timing')} />
+                      <ToolbarButton label="Bits" active={tab === 'bits'} onClick={() => setTab('bits')} />
+                      <ToolbarSeparator />
+                      <ToolbarButton label="Burst" active={scope === 'burst'} onClick={() => setScope('burst')} />
+                      <ToolbarButton label="All" active={scope === 'file'} onClick={() => setScope('file')} />
+                    </>
+                  )}
+                >
+                  {tab === 'timing' && timing && (
+                    <div className="flex flex-col gap-2">
+                      <div className="text-xs text-slate-300">Detected coding: <b className="text-sm text-amber-300">{timing.guess.label}</b></div>
+                      <div className="grid grid-cols-2 gap-2 @md:grid-cols-3">
+                        <Readout size="sm" label="Short" value={timing.guess.shortUs ? Math.round(timing.guess.shortUs) : null} unit="us" />
+                        <Readout size="sm" label="Long" value={timing.guess.longUs ? Math.round(timing.guess.longUs) : null} unit="us" />
+                        <Readout size="sm" label="Threshold" value={timing.guess.thresholdUs} unit="us" />
+                        <Readout size="sm" label="Half-bit" value={timing.guess.halfBitUs ? Math.round(timing.guess.halfBitUs) : null} unit="us" />
+                        <Readout size="sm" label="Reset gap" value={timing.guess.resetUs} unit="us" />
+                        <Readout size="sm" label="Pulses" value={marks.length} />
+                      </div>
+                      <WidthHistogram title="Pulse widths" values={marks} max={axis(marks)} threshold={timing.guess.modulation === 'pwm' ? timing.guess.thresholdUs : null} />
+                      <WidthHistogram title="Gap widths" values={gaps} max={axis(gaps)} tone="text-sky-300" threshold={timing.guess.modulation === 'ppm' ? timing.guess.thresholdUs : null} />
+                      <div className="overflow-x-auto text-xs text-slate-100">
+                        {[['Pulse', timing.clusters.marks], ['Gap', timing.clusters.gaps], ['Period', timing.clusters.periods]].map(([name, list]) => (
+                          <div key={name} className="flex gap-2 border-t border-slate-800 py-0.5">
+                            <span className="w-14 shrink-0 text-slate-300">{name}</span>
+                            <span>{list.length ? list.slice(0, 8).map((c) => `${Math.round(c.mean)} us x${c.count}`).join(' · ') : 'none'}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {tab === 'bits' && (
+                    <DataTable
+                      dense
+                      maxHeight={330}
+                      rows={rows}
+                      rowKey={(r, i) => i}
+                      empty="No bit rows: the coding could not be guessed. Read the pulse and gap widths on the Timing tab."
+                      columns={[
+                        { key: 'startUs', label: 'At', align: 'right', render: (r) => <span className="whitespace-nowrap">{fmtMs(r.startUs)}</span> },
+                        { key: 'bits', label: 'Bits', align: 'right' },
+                        { key: 'hex', label: 'Hex', render: (r) => <span className="break-all text-amber-300">{r.hex}</span> },
+                        { key: 'bin', label: 'Demodulated bits', render: (r) => <span className="break-words">{bytesOfBits(r.bin)}</span> },
+                      ]}
+                    />
+                  )}
+                </Panel>
+              )}
+            />
+          </div>
+
+          <Panel title="Decoded messages" padded={false} className="shrink-0">
+            {decodes.length === 0 ? (
+              <div className="px-3 py-4 text-xs text-slate-300">
+                No frame passed a decoder&apos;s checks. The decoders cover: {ISM_DEVICES.map((d) => d.name).join(', ')}. Try the threshold slider or check the sample rate and format.
+              </div>
+            ) : (
+              <>
+                <DataTable
+                  dense
+                  rows={decodes}
+                  rowKey="key"
+                  selectedKey={decode.key}
+                  onRowClick={selectDecode}
+                  columns={[
+                    { key: 'startUs', label: 'Time', align: 'right', render: (d) => fmtMs(d.startUs) },
+                    { key: 'deviceName', label: 'Protocol' },
+                    { key: 'id', label: 'ID', align: 'right', render: (d) => d.id ?? (d.deviceId === 'ev1527' ? d.fields[0].v : '--') },
+                    { key: 'channel', label: 'Ch', align: 'right', render: (d) => d.channel ?? '--' },
+                    { key: 'battery', label: 'Battery', render: (d) => d.battery ?? '--' },
+                    { key: 'tempC', label: 'Temp C', align: 'right', render: (d) => (d.tempC === null ? '--' : d.tempC.toFixed(1)) },
+                    { key: 'humidity', label: 'Hum %', align: 'right', render: (d) => d.humidity ?? '--' },
+                    { key: 'repeats', label: 'Repeats', align: 'right' },
+                    { key: 'ok', label: 'Checks', render: (d) => <span className={d.ok ? 'text-emerald-300' : 'text-amber-300'}>{d.ok ? 'pass' : 'failed'}</span> },
+                  ]}
+                />
+                <div data-testid="ism-detail" className="grid gap-x-6 gap-y-2 border-t border-slate-700 bg-slate-950 px-3 py-2 text-xs @md:grid-cols-2">
+                  <dl>
+                    <div className="mb-1 font-bold text-slate-100">{decode.deviceName}</div>
+                    {decode.fields.map((f) => (
+                      <div key={f.k} className="flex justify-between gap-3 border-b border-slate-800 py-0.5">
+                        <dt className="text-slate-300">{f.k}</dt>
+                        <dd className="break-all text-right text-slate-100">{String(f.v)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <div className="min-w-0">
+                    <div className="mb-1 font-bold text-slate-100">Checksum: {decode.checksum}</div>
+                    {decode.checks.map((c) => (
+                      <div key={c.name} className={c.pass ? 'text-emerald-300' : 'text-amber-300'}>{c.pass ? 'PASS' : 'FAIL'} {c.name}: {c.detail}</div>
+                    ))}
+                    <div className="mt-1 break-all text-slate-300">Row {decode.rowBits} bits, alignment {decode.alignment}: <span className="text-slate-100">{decode.rowHex}</span></div>
+                    <div className="text-slate-300">Seen at {(decode.times || []).map((t) => fmtMs(t)).join(', ')}</div>
+                  </div>
+                </div>
+              </>
+            )}
+          </Panel>
         </>
       )}
-    </div>
+
+      <details className="shrink-0 rounded-md border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-300">
+        <summary className="cursor-pointer font-bold uppercase tracking-wide text-slate-200">Scope and limits</summary>
+        <ul className="mt-1 list-disc space-y-0.5 pl-4">
+          <li>Reads recording files only. It does not control a radio.</li>
+          <li>Decoders: {ISM_DEVICES.length} layouts. Acurite 592TXR/Tower, Ambient F007TH, Fine Offset WH2, Nexus/Rubicson temperature, Prologue, and a generic EV1527/PT2262 24-bit remote.</li>
+          <li>Not implemented: LaCrosse TX141x, Oregon Scientific v2.1, Rubicson/EMOS CRC variants, tyre-pressure sensors and FSK frame decoders. FSK mode shows the discriminator and bit runs only.</li>
+          <li>Nexus, Prologue and EV1527 have no checksum in the protocol; their results are structural or unverified.</li>
+          <li>Decoders were tested on synthesized frames built from the same layouts, not on captures from real sensors.</li>
+          <li>The pulse analyzer is an estimate. Check the histogram and the rows before trusting a guessed coding.</li>
+        </ul>
+      </details>
+    </ProductShell>
   );
 }

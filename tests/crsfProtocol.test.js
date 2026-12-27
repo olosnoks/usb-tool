@@ -163,7 +163,7 @@ describe('telemetry decoders', () => {
     const ls = decodeLinkStatistics(Uint8Array.of(70, 72, 100, 0xf6, 1, 2, 4, 80, 99, 7));
     expect(ls).toEqual({
       upRssi1: -70, upRssi2: -72, upLq: 100, upSnr: -10, antenna: 1, rfMode: 2,
-      upPowerIndex: 4, upPowerMw: 1000, downRssi: -80, downLq: 99, downSnr: 7,
+      upPowerIndex: 4, upPowerMw: 500, downRssi: -80, downLq: 99, downSnr: 7,
     });
   });
 

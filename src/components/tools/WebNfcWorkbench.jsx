@@ -1,83 +1,45 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Nfc, Download, Copy, Check, Trash2, Lock, TriangleAlert, Play, Square, History, Plus, ArrowUp, ArrowDown, X, FileDown, Eye, EyeOff } from 'lucide-react';
 import {
-  COMPOSER_KINDS, WSC_AUTH, WSC_ENC, buildNdefFromSpecs, buildWebNfcMessage, bytesToHex, decodeNdefRecords,
-  describeRecord, fromWebNfcEvent, hexToBytes, readNdefInput, wrapType2Tlv,
+  Download, Eye, EyeOff, FlaskConical, FolderOpen, Lock, Nfc, PencilLine, Play, ScanLine, Square, TriangleAlert, Wrench,
+} from 'lucide-react';
+import { ProductShell } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
+import { confirmAction } from '../../utils/sessionLog.js';
+import {
+  buildNdefFromSpecs, buildWebNfcMessage, bytesToHex, capacityOf, decodeNdefRecords, describeRecord, dumpFileToHex,
+  fromWebNfcEvent, hasSecret, maskHex, readNdefInput, redactRecords, secretHexes, wrapType2Tlv,
 } from '../../utils/webNfc.js';
+import {
+  SAMPLE_AT, SAMPLE_DECODE_HEX, SAMPLE_SERIAL, SAMPLE_SPECS, SAMPLE_TAG_TYPE,
+} from '../../data/samples/web-nfcSample.js';
+import {
+  AddRecordBar, BTN, BTN_DANGER, CapacityMeter, ComposerRow, CopyButton, FIELD, HexDump, HistoryList, PrimaryButton,
+  RecordList, ScanPad, TagCard, downloadBlob, newEntry, toSpec,
+} from './WebNfcViews';
 
 /**
  * Web NFC reader/writer (NDEFReader, Chrome for Android only) plus an offline NDEF
- * parser/builder. Every reading shown here came from a tag the user scanned on their
- * phone, or from hex the user pasted. Nothing is simulated.
+ * decoder/encoder. Every reading shown here came from a tag the user scanned, from
+ * hex or a file the user supplied, or from the clearly labelled example.
  */
 
-const TABS = [['read', 'Read tag'], ['write', 'Write tag'], ['offline', 'Offline NDEF']];
-const inputCls = 'bg-slate-900 border border-slate-800 rounded px-2 py-1.5 text-xs font-mono text-gray-200 w-full';
-const btnBase = 'px-3 py-1.5 rounded text-xs border inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed';
-const btnEmerald = `${btnBase} border-emerald-800 bg-emerald-900/30 text-emerald-200 hover:bg-emerald-900/50`;
-const btnSlate = `${btnBase} border-slate-700 bg-slate-800 text-gray-200 hover:bg-slate-700`;
-const btnRose = `${btnBase} border-rose-800 bg-rose-900/30 text-rose-200 hover:bg-rose-900/50`;
-
-// One entry per input field: key (spec field), label, input type, default value, optional placeholder/options.
-const FIELD_DEFS = {
-  text: [
-    { key: 'text', label: 'Text', type: 'textarea', def: 'Hello from Web NFC' },
-    { key: 'lang', label: 'Language (BCP-47)', type: 'text', def: 'en', ph: 'en' },
-  ],
-  url: [{ key: 'uri', label: 'URL (absolute)', type: 'text', def: 'https://example.com', ph: 'https://example.com' }],
-  wifi: [
-    { key: 'ssid', label: 'SSID', type: 'text', def: '' },
-    { key: 'key', label: 'Passphrase (8-63 printable ASCII; blank for open)', type: 'password', def: '' },
-    { key: 'auth', label: 'Auth type', type: 'select', options: Object.keys(WSC_AUTH), def: 'wpa2' },
-    { key: 'encryption', label: 'Encryption', type: 'select', options: Object.keys(WSC_ENC), def: 'aes' },
-  ],
-  vcard: [
-    { key: 'name', label: 'Name', type: 'text', def: '' },
-    { key: 'org', label: 'Organization', type: 'text', def: '' },
-    { key: 'title', label: 'Title', type: 'text', def: '' },
-    { key: 'phone', label: 'Phone', type: 'text', def: '' },
-    { key: 'email', label: 'Email', type: 'text', def: '' },
-    { key: 'vurl', label: 'Website', type: 'text', def: '' },
-  ],
-  json: [{ key: 'text', label: 'JSON text', type: 'textarea', def: '{"hello":"world"}' }],
-  android: [{ key: 'pkg', label: 'Package name', type: 'text', def: 'com.example.app', ph: 'com.example.app' }],
-  'raw-mime': [
-    { key: 'mediaType', label: 'MIME type', type: 'text', def: 'application/x-test', ph: 'application/x-test' },
-    { key: 'hex', label: 'Payload (hex)', type: 'textarea', def: '01 02 03' },
-  ],
-  'raw-external': [
-    { key: 'type', label: 'External type (domain:name)', type: 'text', def: 'example.com:thing', ph: 'example.com:thing' },
-    { key: 'hex', label: 'Payload (hex)', type: 'textarea', def: '01 02 03' },
-  ],
-};
-
-function defaultFields(kind) {
-  const f = {};
-  for (const d of FIELD_DEFS[kind] || []) f[d.key] = d.def;
-  return f;
-}
-
-/** Converts a composer entry into the spec shape used by webNfc.js. */
-function toSpec(entry) {
-  const f = entry.f;
-  if (entry.kind === 'vcard') {
-    return { kind: 'vcard', fields: { name: f.name, org: f.org, title: f.title, phone: f.phone, email: f.email, url: f.vurl } };
-  }
-  return { kind: entry.kind, ...f };
-}
+const TABS = [['read', 'Read tag', ScanLine], ['write', 'Write tag', PencilLine], ['offline', 'Offline NDEF', Wrench]];
+const HEAD = 'text-[11px] font-bold uppercase tracking-wider text-slate-300';
+const PANE = 'min-w-0 overflow-hidden rounded-xl border border-slate-800 bg-cyber-card';
+const PANE_HEAD = 'flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/70 px-3 py-2';
+const NO_LOCK = { open: false, typed: '', ack: false };
 
 function getNfcSupport() {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return { ok: false, android: false, reason: 'No browser window is available.' };
-  const secure = !!window.isSecureContext;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return { ok: false, canLock: false, reason: 'No browser window is available.' };
   const android = /Android/i.test(navigator.userAgent || '');
-  if (!secure) return { ok: false, android, reason: 'Web NFC needs a secure (HTTPS) page. Open this tool over HTTPS.' };
-  if ('NDEFReader' in window) return { ok: true, android, reason: '' };
+  if (!window.isSecureContext) return { ok: false, canLock: false, reason: 'Web NFC needs a secure (HTTPS) page. Open this tool over HTTPS.' };
+  if ('NDEFReader' in window) return { ok: true, canLock: typeof window.NDEFReader.prototype?.makeReadOnly === 'function', reason: '' };
   return {
     ok: false,
-    android,
+    canLock: false,
     reason: android
       ? 'This Android browser does not expose Web NFC. Use Chrome for Android (version 89 or newer) and turn NFC on in the Android settings.'
-      : 'Web NFC is only available in Chrome for Android. This desktop browser has no NDEFReader, so phone-style NFC tags cannot be read or written here. For 13.56 MHz tags on a PC use the Proxmark3 / PM5 Suite or Flipper Zero Suite tabs.',
+      : 'Web NFC is only available in Chrome for Android. This desktop browser cannot read or write tags; the Offline NDEF tab still works. For 13.56 MHz tags on a PC use the Proxmark3 / PM5 Suite or Flipper Zero Suite.',
   };
 }
 
@@ -87,475 +49,89 @@ function describeNfcError(e) {
   if (name === 'NotAllowedError') return 'Permission denied. NFC needs a user tap on this page and the NFC permission; allow it and try again.';
   if (name === 'NotSupportedError') return 'Not supported: this tag or operation is not supported by Web NFC (for example a read-only or incompatible tag).';
   if (name === 'NotReadableError') return 'The tag could not be read or written. Hold it still on the back of the phone, or turn NFC on in Android settings.';
-  if (name === 'NetworkError') return 'The write did not complete. Keep the tag on the phone until the write finishes, then try again.';
+  if (name === 'NetworkError') return 'The operation did not complete. Keep the tag on the phone until it finishes, then try again.';
   if (name === 'NotFoundError') return 'No compatible tag was found in range.';
   return e?.message || String(e);
 }
 
-function downloadBlob(filename, blob) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+/** The status lamp for the current state. SAMPLE wins over everything. */
+export function nfcLamp({ sample, supported, op, starting, scanning, error }) {
+  if (sample) return { state: 'idle', label: 'SAMPLE' };
+  if (!supported) return { state: 'offline', label: 'Web NFC unavailable here' };
+  if (op) return { state: 'busy', label: op === 'lock' ? 'Locking' : 'Writing' };
+  if (error) return { state: 'error', label: 'NFC error' };
+  if (starting) return { state: 'busy', label: 'Starting' };
+  if (scanning) return { state: 'busy', label: 'Scanning' };
+  return { state: 'ready', label: 'Web NFC ready' };
 }
 
-function CopyButton({ text, label = 'Copy' }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    navigator.clipboard?.writeText(String(text));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1000);
-  };
-  return (
-    <button type="button" onClick={copy} className="text-[10px] text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1">
-      {copied ? <Check size={10} /> : <Copy size={10} />} {label}
-    </button>
-  );
+const sampleEntries = () => SAMPLE_SPECS.map(({ kind, ...f }) => newEntry(kind, f));
+
+function sampleTag() {
+  const ndef = buildNdefFromSpecs(sampleEntries().map(toSpec));
+  return { id: 'sample', at: SAMPLE_AT, serialNumber: SAMPLE_SERIAL, size: ndef.length, records: decodeNdefRecords(ndef).records.map(describeRecord) };
 }
 
-function WscView({ wsc }) {
-  const [reveal, setReveal] = useState(false);
-  const rows = [
-    ['SSID', wsc.ssid],
-    ['Auth', wsc.authName],
-    ['Encryption', wsc.encryptionName],
-    ['Network index', wsc.networkIndex ?? ''],
-  ];
-  return (
-    <div className="text-xs">
-      {rows.map(([k, v]) => (
-        <div key={k} className="flex gap-2 py-0.5 border-b border-slate-900 last:border-0">
-          <span className="w-28 shrink-0 text-slate-500">{k}</span>
-          <span className="font-mono text-gray-200 break-all">{String(v)}</span>
-        </div>
-      ))}
-      <div className="flex gap-2 py-0.5">
-        <span className="w-28 shrink-0 text-slate-500">Network key</span>
-        <span className="font-mono text-gray-200 break-all">{reveal ? wsc.networkKey || '(none)' : wsc.networkKey ? '********' : '(none)'}</span>
-        {wsc.networkKey && (
-          <button type="button" onClick={() => setReveal((r) => !r)} className="text-[10px] text-slate-400 hover:text-slate-200 inline-flex items-center gap-1">
-            {reveal ? <EyeOff size={10} /> : <Eye size={10} />} {reveal ? 'hide' : 'reveal'}
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function RecordView({ rec, index = 0, depth = 0 }) {
-  const badge = (t) => <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">{t}</span>;
-  const download = () => {
-    const bytes = hexToBytes(rec.hex || '');
-    downloadBlob(`nfc-record-${index + 1}.bin`, new Blob([bytes], { type: rec.mediaType || 'application/octet-stream' }));
-  };
-  let body = null;
-  switch (rec.kind) {
-    case 'text':
-      body = <pre className="whitespace-pre-wrap break-words text-xs text-gray-200 font-sans">{rec.text || '(empty text)'}</pre>;
-      break;
-    case 'uri':
-      body = (
-        <div className="flex items-start gap-2">
-          <span className="font-mono text-xs text-cyan-200 break-all flex-1">{rec.uri}</span>
-          <CopyButton text={rec.uri} />
-        </div>
-      );
-      break;
-    case 'json':
-      body = <pre className="whitespace-pre-wrap break-all text-xs text-gray-200 font-mono max-h-64 overflow-auto">{rec.text}</pre>;
-      break;
-    case 'wsc':
-      body = <WscView wsc={rec.wsc} />;
-      break;
-    case 'android-app':
-      body = <div className="font-mono text-xs text-gray-200">Android app package: <span className="text-emerald-200">{rec.pkg}</span></div>;
-      break;
-    case 'external':
-      body = <div className="font-mono text-xs text-gray-300">External type <span className="text-amber-200">{rec.externalType}</span></div>;
-      break;
-    case 'smart-poster':
-      body = (
-        <div className="space-y-2">
-          <div className="text-[11px] text-slate-400">Smart poster with {rec.records.length} nested record(s)</div>
-          {rec.records.map((r, i) => <RecordView key={i} rec={r} index={i} depth={depth + 1} />)}
-        </div>
-      );
-      break;
-    case 'empty':
-      body = <div className="text-xs text-slate-500">Empty record (TNF 0)</div>;
-      break;
-    default:
-      body = (
-        <div className="flex items-center gap-2 flex-wrap text-xs text-slate-400">
-          <span>{rec.note || (rec.kind === 'text' ? '' : 'Raw payload shown as hex.')}</span>
-          {rec.size > 0 && (
-            <button type="button" onClick={download} className="text-[10px] text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1">
-              <Download size={10} /> Download payload
-            </button>
-          )}
-        </div>
-      );
-  }
-  if (rec.kind === 'text' && rec.note) body = <>{body}<div className="text-[10px] text-amber-300 mt-1">{rec.note}</div></>;
-  return (
-    <div className={`border border-slate-800 rounded p-2 bg-slate-950/60 ${depth ? 'ml-4' : ''}`}>
-      <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
-        <span className="text-emerald-300 font-mono text-[11px] break-all">{rec.recordType}</span>
-        {rec.mediaType && badge(rec.mediaType)}
-        {rec.lang && badge(`lang ${rec.lang}`)}
-        {rec.encoding && rec.kind === 'text' && badge(rec.encoding)}
-        {rec.id && badge(`id ${rec.id}`)}
-        {badge(`${rec.size} B`)}
-        <span className="ml-auto text-[10px] text-slate-500">{rec.kind}</span>
-      </div>
-      {body}
-      {rec.kind !== 'smart-poster' && rec.size > 0 && (
-        <details className="mt-1.5">
-          <summary className="text-[10px] text-slate-500 cursor-pointer">payload hex ({rec.size} bytes)</summary>
-          <div className="font-mono text-[10px] break-all text-slate-400 max-h-40 overflow-auto mt-1">{rec.hex}</div>
-        </details>
-      )}
-    </div>
-  );
-}
-
-function ReadTab({ support, scanning, scanError, onStart, onStop, last, history, selectedId, setSelectedId, onExport, onClear }) {
-  const shown = history.find((h) => h.id === selectedId) || last;
-  return (
-    <div className="grid gap-3 md:grid-cols-[1fr_280px]">
-      <div className="space-y-3 min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          {!scanning ? (
-            <button type="button" onClick={onStart} disabled={!support.ok} className={btnEmerald}><Play size={12} /> Start scanning</button>
-          ) : (
-            <button type="button" onClick={onStop} className={btnRose}><Square size={12} /> Stop scanning</button>
-          )}
-          <span className={`text-xs ${scanning ? 'text-emerald-300' : 'text-slate-500'}`}>
-            {scanning ? 'Listening. Hold an NFC tag against the back of the phone.' : 'Idle. Scanning starts only from this button (Web NFC needs a user gesture).'}
-          </span>
-        </div>
-        {scanError && <div className="p-2 border border-red-900 rounded bg-red-950/30 text-xs text-red-300">{scanError}</div>}
-        {!shown && <div className="p-4 border border-dashed border-slate-800 rounded text-xs text-slate-500">No tag read yet in this session.</div>}
-        {shown && (
-          <div className="bg-slate-900/60 border border-slate-800 rounded p-3 space-y-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-500">Serial (UID)</span>
-              <span className="font-mono text-cyan-300">{shown.serialNumber || '(not provided by the browser)'}</span>
-              <span className="text-slate-600 ml-auto font-mono">{new Date(shown.at).toLocaleString()}</span>
-            </div>
-            {shown.records.length === 0 && <div className="text-xs text-slate-500">The tag holds no NDEF records.</div>}
-            {shown.records.map((r, i) => <RecordView key={i} rec={r} index={i} />)}
-          </div>
-        )}
-      </div>
-      <aside className="bg-slate-900/60 border border-slate-800 rounded p-3 min-w-0">
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-xs text-slate-300 inline-flex items-center gap-1.5"><History size={12} /> Scan history ({history.length})</span>
-          <div className="flex gap-2">
-            <button type="button" onClick={onExport} disabled={!history.length} className="text-[10px] text-emerald-400 hover:text-emerald-300 disabled:opacity-40 inline-flex items-center gap-1"><FileDown size={10} /> JSON</button>
-            <button type="button" onClick={onClear} disabled={!history.length} className="text-[10px] text-slate-400 hover:text-rose-300 disabled:opacity-40 inline-flex items-center gap-1"><Trash2 size={10} /> Clear</button>
-          </div>
-        </div>
-        {!history.length && <div className="text-[11px] text-slate-600">Each successful read is added here with its time.</div>}
-        <ul className="space-y-1 max-h-[420px] overflow-auto">
-          {history.map((h) => (
-            <li key={h.id}>
-              <button
-                type="button"
-                onClick={() => setSelectedId(h.id)}
-                className={`w-full text-left px-2 py-1.5 rounded text-[11px] border ${shown && shown.id === h.id ? 'border-emerald-700 bg-emerald-900/20' : 'border-slate-800 hover:bg-slate-800'}`}
-              >
-                <div className="flex justify-between gap-2 font-mono text-slate-300">
-                  <span className="truncate">{h.serialNumber || 'no uid'}</span>
-                  <span className="text-slate-500 shrink-0">{new Date(h.at).toLocaleTimeString()}</span>
-                </div>
-                <div className="text-slate-500 truncate">{h.records.map((r) => r.recordType).join(', ') || 'no records'}</div>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </aside>
-    </div>
-  );
-}
-
-function ComposerRow({ entry, index, count, onChange, onRemove, onMove }) {
-  const defs = FIELD_DEFS[entry.kind] || [];
-  const setField = (key, value) => onChange({ ...entry, f: { ...entry.f, [key]: value } });
-  return (
-    <div className="border border-slate-800 rounded p-2 bg-slate-950/60 space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[10px] text-slate-500 font-mono w-5">{index + 1}.</span>
-        <select
-          value={entry.kind}
-          aria-label={`Record ${index + 1} type`}
-          onChange={(e) => onChange({ id: entry.id, kind: e.target.value, f: defaultFields(e.target.value) })}
-          className={`${inputCls} w-auto`}
-        >
-          {COMPOSER_KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
-        </select>
-        <span className="ml-auto flex gap-1">
-          <button type="button" onClick={() => onMove(-1)} disabled={index === 0} aria-label="Move record up" className="p-1 text-slate-400 hover:text-slate-200 disabled:opacity-30"><ArrowUp size={12} /></button>
-          <button type="button" onClick={() => onMove(1)} disabled={index === count - 1} aria-label="Move record down" className="p-1 text-slate-400 hover:text-slate-200 disabled:opacity-30"><ArrowDown size={12} /></button>
-          <button type="button" onClick={onRemove} aria-label="Remove record" className="p-1 text-slate-400 hover:text-rose-300"><X size={12} /></button>
-        </span>
-      </div>
-      <div className="grid gap-2 md:grid-cols-2">
-        {defs.map((d) => (
-          <label key={d.key} className={`text-[10px] text-slate-500 ${d.type === 'textarea' ? 'md:col-span-2' : ''}`}>
-            {d.label}
-            {d.type === 'textarea' && (
-              <textarea rows={2} value={entry.f[d.key] ?? ''} onChange={(e) => setField(d.key, e.target.value)} className={`${inputCls} mt-0.5`} spellCheck={false} />
-            )}
-            {d.type === 'select' && (
-              <select value={entry.f[d.key] ?? ''} onChange={(e) => setField(d.key, e.target.value)} className={`${inputCls} mt-0.5`}>
-                {d.options.map((o) => <option key={o} value={o}>{o}</option>)}
-              </select>
-            )}
-            {(d.type === 'text' || d.type === 'password') && (
-              <input type={d.type} value={entry.f[d.key] ?? ''} placeholder={d.ph || ''} onChange={(e) => setField(d.key, e.target.value)} className={`${inputCls} mt-0.5`} spellCheck={false} autoComplete="off" />
-            )}
-          </label>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function WriteTab({ support, entries, setEntries, overwrite, setOverwrite, preview, writing, writeStatus, writeError, onWrite, onAbort, lockState, setLockState, onLock }) {
-  const addEntry = () => setEntries((list) => [...list, { id: `r${Date.now()}${list.length}`, kind: 'text', f: defaultFields('text') }]);
-  const updateEntry = (i, next) => setEntries((list) => list.map((e, j) => (j === i ? next : e)));
-  const removeEntry = (i) => setEntries((list) => list.filter((_, j) => j !== i));
-  const moveEntry = (i, d) => setEntries((list) => {
-    const j = i + d;
-    if (j < 0 || j >= list.length) return list;
-    const copy = [...list];
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-    return copy;
+/** Composer bytes, per-record sizes and errors. Pure; never throws. */
+export function previewMessage(entries) {
+  const rows = entries.map((e) => {
+    try { return { size: buildNdefFromSpecs([toSpec(e)]).length, error: '' }; } catch (err) { return { size: null, error: err.message }; }
   });
-  const sizeNote = preview.size > 888 ? 'Larger than NTAG216 (888 bytes); no common NTAG fits this.'
-    : preview.size > 504 ? 'Needs an NTAG216 (888 bytes); NTAG213/215 are too small.'
-      : preview.size > 144 ? 'Needs an NTAG215 (504 bytes) or NTAG216; NTAG213 holds 144 bytes.'
-        : preview.size > 0 ? 'Fits NTAG213 (144 bytes) and larger tags.' : '';
-
-  return (
-    <div className="space-y-3">
-      <div className="space-y-2">
-        <div className="text-xs text-slate-400">Compose the NDEF message. Records are written in this order.</div>
-        {entries.length === 0 && <div className="text-xs text-slate-600">No records. Add one below.</div>}
-        {entries.map((e, i) => (
-          <ComposerRow
-            key={e.id}
-            entry={e}
-            index={i}
-            count={entries.length}
-            onChange={(next) => updateEntry(i, next)}
-            onRemove={() => removeEntry(i)}
-            onMove={(d) => moveEntry(i, d)}
-          />
-        ))}
-        <button type="button" onClick={addEntry} className={btnSlate}><Plus size={12} /> Add record</button>
-      </div>
-
-      <div className="bg-slate-900/60 border border-slate-800 rounded p-3 space-y-2">
-        <div className="text-xs text-slate-300">Message preview (built offline)</div>
-        {preview.error && <div className="text-xs text-amber-300">{preview.error}</div>}
-        {!preview.error && preview.size === 0 && <div className="text-xs text-slate-600">Add a record to see the bytes.</div>}
-        {!preview.error && preview.size > 0 && (
-          <>
-            <div className="text-[11px] text-slate-400">{preview.size} bytes. {sizeNote}</div>
-            <div className="font-mono text-[10px] break-all text-slate-400 max-h-24 overflow-auto">{preview.hex}</div>
-          </>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-2 text-xs text-slate-300">
-          <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
-          Overwrite existing NDEF data (off: the write is refused if the tag already holds NDEF)
-        </label>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {!writing ? (
-          <button type="button" onClick={onWrite} disabled={!support.ok || !!preview.error || preview.size === 0} className={btnEmerald}><Nfc size={12} /> Write to tag</button>
-        ) : (
-          <button type="button" onClick={onAbort} className={btnRose}><Square size={12} /> Abort write</button>
-        )}
-        <span className="text-xs text-slate-500">{writing ? 'Keep the tag held against the phone...' : writeStatus}</span>
-      </div>
-      {writeError && <div className="p-2 border border-red-900 rounded bg-red-950/30 text-xs text-red-300">{writeError}</div>}
-
-      <div className="border border-rose-900 rounded p-3 bg-rose-950/20 space-y-2">
-        <div className="text-xs text-rose-200 inline-flex items-center gap-1.5"><TriangleAlert size={12} /> Make tag read-only (permanent)</div>
-        {lockState.step === 0 && (
-          <>
-            <div className="text-[11px] text-rose-300/80">Locking a tag is irreversible. Its contents can never be changed or erased again, and most NTAG tags cannot be unlocked.</div>
-            <button type="button" onClick={() => setLockState({ step: 1, typed: '', ack: false })} disabled={!support.ok || writing} className={btnRose}><Lock size={12} /> Make read-only...</button>
-          </>
-        )}
-        {lockState.step >= 1 && (
-          <div className="space-y-2">
-            <div className="text-[11px] text-rose-200">
-              Warning: this permanently locks the tag the phone is next to. The tag will keep whatever data it holds now, and it can never be written again.
-              Do this only on a tag you intend to keep as it is.
-            </div>
-            <label className="flex items-center gap-2 text-[11px] text-rose-200">
-              <input type="checkbox" checked={lockState.ack} onChange={(e) => setLockState((s) => ({ ...s, ack: e.target.checked }))} />
-              I understand the lock cannot be undone.
-            </label>
-            <label className="block text-[11px] text-rose-200">
-              Type LOCK to continue
-              <input value={lockState.typed} onChange={(e) => setLockState((s) => ({ ...s, typed: e.target.value }))} className={`${inputCls} mt-0.5 max-w-xs`} spellCheck={false} autoComplete="off" aria-label="Type LOCK to confirm" />
-            </label>
-            <div className="flex gap-2">
-              <button type="button" onClick={onLock} disabled={!lockState.ack || lockState.typed !== 'LOCK' || writing || !support.ok} className={btnRose}><Lock size={12} /> Lock tag permanently</button>
-              <button type="button" onClick={() => setLockState({ step: 0, typed: '', ack: false })} className={btnSlate}>Cancel</button>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  const none = { rows, size: 0, hex: '', tlvHex: '', records: [] };
+  if (!entries.length) return { ...none, error: '' };
+  const bad = rows.findIndex((r) => r.error);
+  if (bad >= 0) return { ...none, error: `Record ${bad + 1}: ${rows[bad].error}` };
+  const ndef = buildNdefFromSpecs(entries.map(toSpec));
+  return {
+    rows, error: '', size: ndef.length, hex: bytesToHex(ndef), tlvHex: bytesToHex(wrapType2Tlv(ndef)),
+    records: decodeNdefRecords(ndef).records.map(describeRecord),
+  };
 }
 
-function OfflineTab({ entries, buildSpecs, parseInput, setParseInput }) {
-  const [parsed, setParsed] = useState(null);
-  const [parseError, setParseError] = useState('');
-  const [built, setBuilt] = useState(null);
-  const [buildError, setBuildError] = useState('');
-
-  const runParse = () => {
-    try {
-      const { source, ndef } = readNdefInput(parseInput);
-      const res = decodeNdefRecords(ndef);
-      setParsed({ source, ndefBytes: ndef.length, records: res.records.map(describeRecord), trailing: res.trailing, warnings: res.warnings });
-      setParseError('');
-    } catch (e) {
-      setParsed(null);
-      setParseError(e.message);
-    }
-  };
-
-  const runBuild = () => {
-    try {
-      const specs = buildSpecs();
-      const ndef = buildNdefFromSpecs(specs);
-      const tlv = wrapType2Tlv(ndef);
-      const reparsed = decodeNdefRecords(ndef).records;
-      setBuilt({
-        ndefHex: bytesToHex(ndef),
-        tlvHex: bytesToHex(tlv),
-        ndefBytes: ndef.length,
-        tlvBytes: tlv.length,
-        reparsed: reparsed.map((r) => r.recordType),
-      });
-      setBuildError('');
-    } catch (e) {
-      setBuilt(null);
-      setBuildError(e.message);
-    }
-  };
-
-  return (
-    <div className="grid gap-4 md:grid-cols-2">
-      <section className="space-y-2 min-w-0">
-        <div className="text-xs text-slate-300">Parse raw NDEF</div>
-        <div className="text-[11px] text-slate-500">
-          Paste an NDEF message (starts with a record header such as d1, 0xD1 flags with MB set), or a Type 2 tag memory dump
-          that contains a 03 TLV (for example from a Proxmark3 or Flipper dump). Spaces, colons and 0x prefixes are ignored.
-        </div>
-        <textarea
-          rows={6}
-          value={parseInput}
-          onChange={(e) => setParseInput(e.target.value)}
-          aria-label="Raw NDEF or Type 2 TLV hex"
-          placeholder="d1 01 08 54 02 65 6e 48 65 6c 6c 6f"
-          className={inputCls}
-          spellCheck={false}
-        />
-        <div className="flex gap-2">
-          <button type="button" onClick={runParse} className={btnEmerald}>Parse</button>
-          <button type="button" onClick={() => { setParseInput(''); setParsed(null); setParseError(''); }} className={btnSlate}>Clear</button>
-        </div>
-        {parseError && <div className="p-2 border border-red-900 rounded bg-red-950/30 text-xs text-red-300">{parseError}</div>}
-        {parsed && (
-          <div className="space-y-2">
-            <div className="text-[11px] text-slate-400">
-              Input: {parsed.source === 'raw' ? 'raw NDEF message' : 'Type 2 TLV (03 NDEF TLV unwrapped)'}, NDEF {parsed.ndefBytes} bytes, {parsed.records.length} record(s)
-              {parsed.trailing > 0 && `, ${parsed.trailing} trailing byte(s) ignored`}
-            </div>
-            {parsed.warnings.map((w, i) => <div key={i} className="text-[11px] text-amber-300">{w}</div>)}
-            {parsed.records.map((r, i) => <RecordView key={i} rec={r} index={i} />)}
-          </div>
-        )}
-      </section>
-
-      <section className="space-y-2 min-w-0">
-        <div className="text-xs text-slate-300">Build raw bytes from the Write composer</div>
-        <div className="text-[11px] text-slate-500">
-          Uses the {entries.length} record(s) currently in the Write tab. The output is the NDEF message, plus the same message wrapped as a
-          Type 2 03 TLV (with 0xFE terminator) ready to place at page 4 of a NTAG.
-        </div>
-        <button type="button" onClick={runBuild} className={btnEmerald} disabled={!entries.length}>Build bytes</button>
-        {buildError && <div className="p-2 border border-red-900 rounded bg-red-950/30 text-xs text-red-300">{buildError}</div>}
-        {built && (
-          <div className="space-y-2 text-xs">
-            <div className="text-slate-400">NDEF message: {built.ndefBytes} bytes. Parsed back as: {built.reparsed.join(', ')}</div>
-            <div>
-              <div className="flex justify-between text-slate-500 text-[10px]">
-                <span>NDEF message (hex)</span>
-                <CopyButton text={built.ndefHex} />
-              </div>
-              <div className="font-mono text-[10px] break-all text-gray-300 bg-slate-950 border border-slate-800 rounded p-2 max-h-32 overflow-auto">{built.ndefHex}</div>
-            </div>
-            <div>
-              <div className="flex justify-between text-slate-500 text-[10px]">
-                <span>Type 2 TLV wrapped ({built.tlvBytes} bytes)</span>
-                <span className="flex gap-2">
-                  <CopyButton text={built.tlvHex} />
-                  <button type="button" onClick={() => setParseInput(built.tlvHex)} className="text-[10px] text-slate-400 hover:text-slate-200">Load into parser</button>
-                </span>
-              </div>
-              <div className="font-mono text-[10px] break-all text-gray-300 bg-slate-950 border border-slate-800 rounded p-2 max-h-32 overflow-auto">{built.tlvHex}</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => downloadBlob('ndef-message.bin', new Blob([hexToBytes(built.ndefHex)], { type: 'application/octet-stream' }))}
-              className="text-[10px] text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
-            >
-              <Download size={10} /> Download NDEF message (.bin)
-            </button>
-          </div>
-        )}
-      </section>
-    </div>
-  );
+/** Decodes pasted hex for the offline pane. Never throws. */
+export function decodeInput(text) {
+  try {
+    const { source, ndef, dataArea } = readNdefInput(text);
+    const res = decodeNdefRecords(ndef);
+    return { error: '', source, dataArea, size: ndef.length, records: res.records.map(describeRecord), trailing: res.trailing, warnings: res.warnings };
+  } catch (e) {
+    return { error: e.message };
+  }
 }
 
-export default function WebNfcWorkbench({ onLogMessage }) {
-  const [support, setSupport] = useState({ ok: false, android: false, reason: '' });
-  const [tab, setTab] = useState('read');
+const SOURCE_NAMES = { raw: 'raw NDEF message', 'type2-tlv': 'Type 2 TLV (03 NDEF TLV unwrapped)', 'type2-dump': 'full Type 2 memory dump (user memory from page 4)' };
 
-  // Read state
+/** initialSample / initialTab exist for tests and deep links. */
+export default function WebNfcWorkbench({ onLogMessage, initialSample = false, initialTab = 'read' }) {
+  const [support, setSupport] = useState({ ok: false, canLock: false, reason: '' });
+  const [tab, setTab] = useState(initialTab);
+  const [sample, setSample] = useState(() => (initialSample ? sampleTag() : null));
+
+  // Read
+  const [starting, setStarting] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState('');
   const [history, setHistory] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const scanAbortRef = useRef(null);
 
-  // Write state
-  const [entries, setEntries] = useState(() => [{ id: 'r0', kind: 'text', f: defaultFields('text') }]);
+  // Write
+  const [entries, setEntries] = useState(() => (initialSample ? sampleEntries() : [newEntry('text')]));
+  const [tagType, setTagType] = useState(initialSample ? SAMPLE_TAG_TYPE : 'ntag213');
   const [overwrite, setOverwrite] = useState(true);
-  const [writing, setWriting] = useState(false);
+  const [op, setOp] = useState(''); // '' | 'write' | 'lock'
   const [writeStatus, setWriteStatus] = useState('');
   const [writeError, setWriteError] = useState('');
-  const [lockState, setLockState] = useState({ step: 0, typed: '', ack: false });
+  const [lock, setLock] = useState(NO_LOCK);
+  const [showBytes, setShowBytes] = useState(false);
   const opAbortRef = useRef(null);
 
-  // Offline state
-  const [parseInput, setParseInput] = useState('');
+  // Offline
+  const [parseInput, setParseInput] = useState(initialSample ? SAMPLE_DECODE_HEX : '');
+  const [parsed, setParsed] = useState(() => (initialSample ? decodeInput(SAMPLE_DECODE_HEX) : null));
+  const [showInput, setShowInput] = useState(false);
+  const [built, setBuilt] = useState(false);
+  const stash = useRef(null);
 
   useEffect(() => {
     setSupport(getNfcSupport());
@@ -566,38 +142,37 @@ export default function WebNfcWorkbench({ onLogMessage }) {
   }, []);
 
   const log = (text, level = 'info') => { if (typeof onLogMessage === 'function') onLogMessage(text, level); };
-
-  // Spec list with ids stripped; re-derived on each render (cheap).
-  const buildSpecs = () => {
-    const specs = entries.map(toSpec);
-    if (!specs.length) throw new Error('Add at least one record');
-    return specs;
-  };
-
-  const preview = useMemo(() => {
-    if (!entries.length) return { size: 0, hex: '', error: '' };
-    try {
-      const bytes = buildNdefFromSpecs(entries.map(toSpec));
-      return { size: bytes.length, hex: bytesToHex(bytes), error: '' };
-    } catch (e) {
-      return { size: 0, hex: '', error: e.message };
-    }
-  }, [entries]);
+  const preview = useMemo(() => previewMessage(entries), [entries]);
+  const cap = capacityOf(preview.size, tagType);
 
   // ----- Read -----
-  const startScan = async () => {
-    if (!support.ok || scanning) return;
+  const stopScan = () => {
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setStarting(false);
+    setScanning(false);
     setScanError('');
+  };
+
+  const startScan = async () => {
+    // The ref, not state: a second tap before the permission prompt resolves must not open a second reader.
+    if (!support.ok || sample || scanAbortRef.current) return;
+    setScanError('');
+    setStarting(true);
     const ac = new AbortController();
     scanAbortRef.current = ac;
     try {
       const reader = new window.NDEFReader();
       reader.onreading = (ev) => {
+        if (ac.signal.aborted) return;
         const ndef = fromWebNfcEvent(ev);
         const entry = {
           id: `s${Date.now()}${Math.random().toString(36).slice(2, 7)}`,
           at: new Date().toISOString(),
           serialNumber: ndef.serialNumber,
+          // Web NFC gives decoded records, not the raw message, so the size is the payload total.
+          sizeLabel: 'Data size',
+          size: ndef.records.reduce((n, r) => n + (r.payload?.length || 0), 0),
           records: ndef.records.map(describeRecord),
         };
         setHistory((h) => [entry, ...h].slice(0, 200));
@@ -606,14 +181,12 @@ export default function WebNfcWorkbench({ onLogMessage }) {
         log(`NFC: read ${entry.records.length} record(s) from ${entry.serialNumber || 'tag'}`, 'success');
       };
       reader.onreadingerror = () => setScanError('Could not read this tag. Hold it still against the back of the phone and try again.');
-      ac.signal.addEventListener('abort', () => {
-        if (scanAbortRef.current === ac) scanAbortRef.current = null;
-        setScanning(false);
-      });
       await reader.scan({ signal: ac.signal });
-      if (!ac.signal.aborted) setScanning(true);
+      if (!ac.signal.aborted) { setStarting(false); setScanning(true); }
     } catch (e) {
-      if (scanAbortRef.current === ac) scanAbortRef.current = null;
+      if (scanAbortRef.current !== ac) return;
+      scanAbortRef.current = null;
+      setStarting(false);
       setScanning(false);
       if (e?.name !== 'AbortError') {
         const msg = describeNfcError(e);
@@ -623,148 +196,402 @@ export default function WebNfcWorkbench({ onLogMessage }) {
     }
   };
 
-  const stopScan = () => {
-    scanAbortRef.current?.abort();
-    scanAbortRef.current = null;
-    setScanning(false);
-  };
-
   const exportHistory = () => {
-    const doc = { format: 'skons-usb-tool/web-nfc-scans', exportedAt: new Date().toISOString(), scans: history };
+    const scans = history.map((h) => ({ ...h, records: redactRecords(h.records) }));
+    const doc = { format: 'skons-usb-tool/web-nfc-scans', exportedAt: new Date().toISOString(), scans };
     downloadBlob(`web-nfc-scans-${Date.now()}.json`, new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }));
   };
 
   // ----- Write -----
-  const writeTag = async () => {
-    setWriteError('');
+  const editEntries = (next) => {
+    setEntries(next);
     setWriteStatus('');
-    let message;
-    try {
-      buildNdefFromSpecs(entries.map(toSpec)); // validate the whole composition first
-      message = buildWebNfcMessage(entries.map(toSpec));
-    } catch (e) {
-      setWriteError(e.message);
-      return;
-    }
-    const ac = new AbortController();
-    opAbortRef.current = ac;
-    setWriting(true);
-    try {
-      const reader = new window.NDEFReader();
-      await reader.write(message, { overwrite, signal: ac.signal });
-      setWriteStatus('Written. Scan the tag on the Read tab to verify.');
-      log(`NFC: wrote ${message.records.length} record(s)`, 'success');
-    } catch (e) {
-      const msg = describeNfcError(e);
-      if (e?.name !== 'AbortError') setWriteError(msg);
-      else setWriteStatus(msg);
-      log(`NFC write: ${msg}`, 'error');
-    } finally {
-      if (opAbortRef.current === ac) opAbortRef.current = null;
-      setWriting(false);
-    }
+    setWriteError('');
+    setShowBytes(false);
   };
 
-  const abortOp = () => opAbortRef.current?.abort();
-
-  const lockTag = async () => {
-    if (lockState.typed !== 'LOCK' || !lockState.ack) return;
-    const first = window.confirm('Final confirmation: lock the NFC tag against the phone permanently? This cannot be undone.');
-    if (!first) return;
+  const runOp = async (kind, action, done, logText) => {
     setWriteError('');
     setWriteStatus('');
     const ac = new AbortController();
     opAbortRef.current = ac;
-    setWriting(true);
+    setOp(kind);
     try {
-      const reader = new window.NDEFReader();
-      await reader.makeReadOnly({ signal: ac.signal });
-      setWriteStatus('Tag is now permanently read-only.');
-      log('NFC: tag made read-only (permanent)', 'warn');
-      setLockState({ step: 0, typed: '', ack: false });
+      await action(new window.NDEFReader(), ac.signal);
+      setWriteStatus(done);
+      log(logText, kind === 'lock' ? 'warn' : 'success');
+      if (kind === 'lock') setLock(NO_LOCK);
     } catch (e) {
       const msg = describeNfcError(e);
       if (e?.name !== 'AbortError') setWriteError(msg);
       else setWriteStatus(msg);
-      log(`NFC lock: ${msg}`, 'error');
+      log(`NFC ${kind}: ${msg}`, 'error');
     } finally {
       if (opAbortRef.current === ac) opAbortRef.current = null;
-      setWriting(false);
+      setOp('');
     }
   };
+
+  const writeTag = () => {
+    if (!support.ok || sample || op || preview.error || !preview.size) return;
+    const replaced = overwrite ? 'Any NDEF data already on the tag is replaced.' : 'The write is refused if the tag already holds NDEF data.';
+    if (!confirmAction(`Write ${entries.length} record(s), ${preview.size} bytes, to the tag you hold to the phone?\n${replaced}`, 'web-nfc')) return;
+    const message = buildWebNfcMessage(entries.map(toSpec));
+    runOp('write', (reader, signal) => reader.write(message, { overwrite, signal }), 'Written. Scan the tag on the Read tab to verify.', `NFC: wrote ${message.records.length} record(s)`);
+  };
+
+  const lockTag = () => {
+    if (!support.canLock || sample || op || lock.typed !== 'LOCK' || !lock.ack) return;
+    if (!confirmAction('Make the tag against the phone read-only? This cannot be undone.\nThe tag keeps the data it holds now and can never be written or erased again.', 'web-nfc')) return;
+    runOp('lock', (reader, signal) => reader.makeReadOnly({ signal }), 'Tag is now permanently read-only.', 'NFC: tag made read-only (permanent)');
+  };
+
+  // ----- Offline -----
+  const setInput = (text) => { setParseInput(text); setParsed(null); setShowInput(false); };
+  const decode = (text = parseInput) => { setParseInput(text); setParsed(decodeInput(text)); setShowInput(false); };
+  const openFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 64 * 1024) { setInput(''); setParsed({ error: `${file.name} is ${file.size} bytes; NFC tag dumps are a few kilobytes at most (limit 64 KB).` }); return; }
+    decode(dumpFileToHex(new Uint8Array(await file.arrayBuffer())));
+  };
+
+  // ----- Example -----
+  const loadExample = () => {
+    stopScan();
+    opAbortRef.current?.abort();
+    if (!sample) stash.current = { entries, tagType, parseInput, parsed };
+    setSample(sampleTag());
+    setEntries(sampleEntries());
+    setTagType(SAMPLE_TAG_TYPE);
+    decode(SAMPLE_DECODE_HEX);
+    setLock(NO_LOCK);
+    setWriteStatus('');
+    setWriteError('');
+    setBuilt(false);
+    setShowBytes(false);
+  };
+  const exitExample = () => {
+    const prev = stash.current || { entries: [newEntry('text')], tagType: 'ntag213', parseInput: '', parsed: null };
+    stash.current = null;
+    setSample(null);
+    setEntries(prev.entries);
+    setTagType(prev.tagType);
+    setParseInput(prev.parseInput);
+    setParsed(prev.parsed);
+    setShowInput(false);
+    setBuilt(false);
+    setShowBytes(false);
+  };
+
+  const goTab = (id) => { setTab(id); setLock(NO_LOCK); setShowBytes(false); };
+
+  const shown = sample || history.find((h) => h.id === selectedId) || history[0] || null;
+  const live = starting || scanning;
+  const offReason = sample ? 'Example loaded: exit it to use a real tag.' : support.ok ? '' : 'Needs Chrome for Android.';
+
+  // ----- Read tab -----
+  const scanActions = () => {
+    if (sample) {
+      return (
+        <>
+          <PrimaryButton big icon={PencilLine} onClick={() => goTab('write')}>Open in composer</PrimaryButton>
+          <button type="button" className={BTN} disabled title={offReason}><Play size={12} /> Start scanning</button>
+        </>
+      );
+    }
+    if (live) return <button type="button" className={`${BTN_DANGER} min-h-[44px]`} onClick={stopScan}><Square size={14} /> Stop scanning</button>;
+    if (!support.ok) {
+      return (
+        <>
+          <PrimaryButton big icon={FlaskConical} onClick={loadExample}>Load example</PrimaryButton>
+          <button type="button" className={BTN} disabled title={offReason}><Play size={12} /> Start scanning</button>
+        </>
+      );
+    }
+    return <PrimaryButton big icon={Play} onClick={startScan}>Start scanning</PrimaryButton>;
+  };
+
+  const readTab = (
+    <div className="grid min-w-0 grid-cols-1 items-start gap-3 @md:grid-cols-[300px_minmax(0,1fr)] @md:grid-rows-[auto_1fr]">
+      <div className="min-w-0 space-y-2 @md:col-start-1 @md:row-start-1">
+        <ScanPad
+          active={live}
+          compact={!!shown}
+          title={scanning ? 'Hold a tag to the phone' : starting ? 'Allow NFC to continue' : sample ? 'Example tag' : 'Ready to scan'}
+          hint={scanning ? 'Keep it flat against the back until it reads.' : sample ? 'A made-up tag to explore. No radio is used.' : support.ok ? 'Tap Start scanning, then hold the tag to the back of the phone.' : 'Scanning needs Chrome for Android with NFC on.'}
+        >
+          {scanActions()}
+        </ScanPad>
+        {scanError && <div role="alert" className="rounded-md border border-rose-500/50 bg-rose-500/10 p-2 text-xs text-rose-200">{scanError}</div>}
+      </div>
+      <div className="min-w-0 @md:col-start-2 @md:row-span-2 @md:row-start-1">
+        {shown ? <TagCard tag={shown} sample={!!sample} /> : (
+          <div data-empty-state className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 px-4 py-8 text-center">
+            <div className="font-display text-lg font-bold tracking-wide text-slate-100">No tag read yet in this session.</div>
+            <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-slate-300">
+              A tag&apos;s serial number, records, decoded content and raw bytes appear here.
+              {!support.ok && ' Without an Android phone, load the example or decode a dump on the Offline NDEF tab.'}
+            </p>
+          </div>
+        )}
+      </div>
+      <div className="min-w-0 @md:col-start-1 @md:row-start-2">
+        <HistoryList history={sample ? [] : history} shownId={shown?.id} onSelect={setSelectedId} onExport={exportHistory} onClear={() => { setHistory([]); setSelectedId(null); }} />
+      </div>
+    </div>
+  );
+
+  // ----- Write tab -----
+  const secrets = secretHexes(preview.records);
+  const secretInMessage = preview.records.some(hasSecret);
+  const shownHex = (hex) => {
+    if (showBytes || !secretInMessage) return hex;
+    // A password that cannot be located (undecodable credential): hide everything.
+    return secrets.length ? maskHex(hex, secrets) : '\u2022'.repeat(hex.length);
+  };
+  const revealButton = secretInMessage && (
+    <button type="button" onClick={() => setShowBytes((v) => !v)} className={BTN}>
+      {showBytes ? <EyeOff size={12} /> : <Eye size={12} />} {showBytes ? 'Hide password' : 'Show password'}
+    </button>
+  );
+  const canWrite = support.ok && !sample && !preview.error && preview.size > 0;
+
+  const writeTab = (
+    <div className="grid min-w-0 grid-cols-1 items-start gap-3 @md:grid-cols-[minmax(0,1fr)_340px]">
+      <section aria-label="Records to write" className={PANE}>
+        <header className={PANE_HEAD}>
+          <h3 className={HEAD}>Records to write ({entries.length})</h3>
+          <span className="text-xs text-slate-400">Written top to bottom</span>
+        </header>
+        {entries.length === 0 && <div className="px-3 py-4 text-xs text-slate-300">No records. Add one below.</div>}
+        <ul>
+          {entries.map((e, i) => (
+            <ComposerRow
+              key={e.id}
+              entry={e}
+              index={i}
+              count={entries.length}
+              size={preview.rows[i]?.size}
+              error={preview.rows[i]?.error}
+              onChange={(next) => editEntries(entries.map((x, j) => (j === i ? next : x)))}
+              onRemove={() => editEntries(entries.filter((_, j) => j !== i))}
+              onMove={(d) => {
+                const copy = [...entries];
+                [copy[i], copy[i + d]] = [copy[i + d], copy[i]];
+                editEntries(copy);
+              }}
+            />
+          ))}
+        </ul>
+        <AddRecordBar onAdd={(kind) => editEntries([...entries, newEntry(kind)])} />
+      </section>
+
+      <div className="min-w-0 space-y-3">
+        <section aria-label="Write to tag" className={`${PANE} space-y-3 p-3`}>
+          <CapacityMeter cap={cap} onTag={setTagType} />
+          {preview.error && <div className="text-xs text-amber-300">{preview.error}</div>}
+          <label className="flex items-start gap-2 text-xs text-slate-200">
+            <input type="checkbox" className="mt-0.5" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
+            <span>Overwrite existing NDEF data<span className="block text-slate-400">Off: refuse tags that already hold data.</span></span>
+          </label>
+          {op ? (
+            <button type="button" onClick={() => opAbortRef.current?.abort()} className={`${BTN_DANGER} min-h-[44px] w-full`}><Square size={14} /> Abort {op === 'lock' ? 'lock' : 'write'}</button>
+          ) : support.ok && !sample ? (
+            <PrimaryButton big icon={Nfc} onClick={writeTag} disabled={!canWrite}>Write to tag</PrimaryButton>
+          ) : (
+            <>
+              <PrimaryButton big icon={Wrench} onClick={() => { setBuilt(true); goTab('offline'); }} disabled={!!preview.error || !preview.size}>Get the bytes</PrimaryButton>
+              <button type="button" className={`${BTN} w-full`} disabled title={offReason}><Nfc size={12} /> Write to tag</button>
+              <div className="text-xs text-slate-300">{offReason}</div>
+            </>
+          )}
+          {op && <div className="text-xs text-amber-300">Keep the tag held against the phone...</div>}
+          {writeStatus && <div role="status" className="text-xs font-bold text-emerald-300">{writeStatus}</div>}
+          {writeError && <div role="alert" className="rounded-md border border-rose-500/50 bg-rose-500/10 p-2 text-xs text-rose-200">{writeError}</div>}
+        </section>
+
+        {preview.size > 0 && (
+          <section aria-label="Message bytes" className={PANE}>
+            <header className={PANE_HEAD}>
+              <h3 className={HEAD}>NDEF bytes</h3>
+              {revealButton}
+            </header>
+            <div className="p-2"><HexDump hex={shownHex(preview.hex)} maxHeight={132} label="NDEF message bytes" /></div>
+          </section>
+        )}
+
+        <section aria-label="Make read-only" className="min-w-0 space-y-2 rounded-xl border border-rose-500/40 bg-rose-500/5 p-3">
+          <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-rose-200"><TriangleAlert size={14} /> Make tag read-only (permanent)</div>
+          <div className="text-xs text-rose-200">Locking cannot be undone. The tag can never be changed or erased again.</div>
+          {!lock.open ? (
+            <>
+              <button type="button" onClick={() => setLock({ ...NO_LOCK, open: true })} disabled={!support.canLock || !!sample || !!op} title={offReason || (support.canLock ? '' : 'This browser cannot lock tags.')} className={BTN_DANGER}>
+                <Lock size={12} /> Make read-only...
+              </button>
+              {support.ok && !support.canLock && <div className="text-xs text-slate-300">This browser cannot lock tags (needs Chrome for Android 100 or newer).</div>}
+            </>
+          ) : (
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-xs text-rose-100">
+                <input type="checkbox" checked={lock.ack} onChange={(e) => setLock((s) => ({ ...s, ack: e.target.checked }))} />
+                I understand the lock cannot be undone.
+              </label>
+              <label className="block text-xs text-rose-100">
+                Type LOCK to continue
+                <input value={lock.typed} onChange={(e) => setLock((s) => ({ ...s, typed: e.target.value }))} className={`${FIELD} mt-0.5`} spellCheck={false} autoComplete="off" aria-label="Type LOCK to confirm" />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={lockTag} disabled={!lock.ack || lock.typed !== 'LOCK' || !!op} className={BTN_DANGER}><Lock size={12} /> Lock tag permanently</button>
+                <button type="button" onClick={() => setLock(NO_LOCK)} className={BTN}>Cancel</button>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+
+  // ----- Offline tab -----
+  const inputHidden = !showInput && !!parsed?.records?.some(hasSecret);
+  const blockedBytes = secretInMessage && !showBytes;
+  const downloadMessage = () => {
+    if (secretInMessage && !confirmAction('Save a file that contains the Wi-Fi password in readable form?', 'web-nfc')) return;
+    downloadBlob('ndef-message.bin', new Blob([Uint8Array.from(preview.hex.match(/../g), (b) => parseInt(b, 16))], { type: 'application/octet-stream' }));
+  };
+
+  const offlineTab = (
+    <div className="grid min-w-0 grid-cols-1 items-start gap-3 @md:grid-cols-2">
+      <section aria-label="Decode NDEF" className={PANE}>
+        <header className={PANE_HEAD}>
+          <h3 className={HEAD}>Decode bytes</h3>
+          <label className={`${BTN} cursor-pointer`}>
+            <FolderOpen size={12} /> Open file
+            <input type="file" accept=".bin,.nfc,.hex,.txt,application/octet-stream,text/plain" className="sr-only" onChange={openFile} aria-label="Open a tag dump file" />
+          </label>
+        </header>
+        <div className="space-y-2 p-3">
+          {inputHidden ? (
+            <div className="rounded-md border border-slate-700 bg-slate-950 p-2 text-xs text-slate-200">
+              Input hidden: it contains a Wi-Fi password.{' '}
+              <button type="button" onClick={() => setShowInput(true)} className="font-bold text-amber-300 hover:text-amber-200">Show bytes</button>
+            </div>
+          ) : (
+            <textarea
+              rows={4}
+              value={parseInput}
+              onChange={(e) => { setInput(e.target.value); setShowInput(true); }}
+              aria-label="Raw NDEF or Type 2 TLV hex"
+              placeholder="d1 01 08 54 02 65 6e 48 65 6c 6c 6f"
+              className={FIELD}
+              spellCheck={false}
+            />
+          )}
+          <div className="flex flex-wrap gap-2">
+            <PrimaryButton icon={ScanLine} onClick={() => decode()}>Decode</PrimaryButton>
+            <button type="button" onClick={() => setInput('')} className={BTN}>Clear</button>
+          </div>
+          <div className="text-xs text-slate-400">A raw NDEF message, a Type 2 03 TLV, a full NTAG dump, or a Flipper .nfc file.</div>
+          {parsed?.error && <div role="alert" className="rounded-md border border-rose-500/50 bg-rose-500/10 p-2 text-xs text-rose-200">{parsed.error}</div>}
+        </div>
+        {parsed && !parsed.error && (
+          <div className="border-t border-slate-800">
+            <div className="space-y-0.5 bg-slate-950/60 px-3 py-2 text-xs text-slate-200">
+              <div>Input: {SOURCE_NAMES[parsed.source]}</div>
+              <div className="font-mono text-slate-300">
+                NDEF {parsed.size} bytes, {parsed.records.length} record(s)
+                {parsed.dataArea > 0 && `, tag data area ${parsed.dataArea} bytes`}
+                {parsed.trailing > 0 && `, ${parsed.trailing} trailing byte(s) ignored`}
+              </div>
+              {parsed.warnings.map((w) => <div key={w} className="text-amber-300">{w}</div>)}
+            </div>
+            <RecordList records={parsed.records} idKey={parseInput} />
+          </div>
+        )}
+      </section>
+
+      <section aria-label="Encode NDEF" className={PANE}>
+        <header className={PANE_HEAD}>
+          <h3 className={HEAD}>Encode from composer</h3>
+          <button type="button" onClick={() => goTab('write')} className={BTN}><PencilLine size={12} /> Edit records ({entries.length})</button>
+        </header>
+        <div className="space-y-2 p-3">
+          <button type="button" onClick={() => setBuilt(true)} disabled={!entries.length} className={BTN}><Wrench size={12} /> Build bytes</button>
+          {!built && <div className="text-xs text-slate-400">Builds the NDEF message and its Type 2 TLV from the records on the Write tag tab.</div>}
+          {built && preview.error && <div role="alert" className="rounded-md border border-rose-500/50 bg-rose-500/10 p-2 text-xs text-rose-200">{preview.error}</div>}
+          {built && preview.size > 0 && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 text-xs text-slate-200">NDEF message: {preview.size} bytes. Records: {preview.records.map((r) => r.recordType).join(', ')}</div>
+                {revealButton}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className={HEAD}>NDEF message</span>
+                <span className="flex flex-wrap gap-1.5">
+                  <CopyButton text={preview.hex} label="Copy hex" disabled={blockedBytes} title={blockedBytes ? 'Show the password first' : undefined} />
+                  <button type="button" onClick={downloadMessage} disabled={blockedBytes} title={blockedBytes ? 'Show the password first' : undefined} className={BTN}><Download size={12} /> .bin</button>
+                </span>
+              </div>
+              <HexDump hex={shownHex(preview.hex)} label="Built NDEF message" />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className={HEAD}>Type 2 TLV ({preview.tlvHex.length / 2} bytes, from page 4)</span>
+                <span className="flex flex-wrap gap-1.5">
+                  <CopyButton text={preview.tlvHex} label="Copy hex" disabled={blockedBytes} title={blockedBytes ? 'Show the password first' : undefined} />
+                  <button type="button" onClick={() => decode(preview.tlvHex)} className={BTN}>Load into decoder</button>
+                </span>
+              </div>
+              <HexDump hex={shownHex(preview.tlvHex)} label="Built Type 2 TLV" />
+            </>
+          )}
+        </div>
+      </section>
+    </div>
+  );
 
   return (
-    <div className="p-4 space-y-4 text-gray-200">
-      <header className="flex flex-wrap items-center gap-3">
-        <div className="p-2 rounded bg-emerald-900/30 border border-emerald-800"><Nfc size={18} className="text-emerald-300" /></div>
-        <div className="min-w-0">
-          <div className="text-sm font-semibold text-gray-100">Web NFC Reader / Writer</div>
-          <div className="text-[11px] text-slate-500">NDEF tags via the browser's NDEFReader. Also an offline NDEF parser and builder.</div>
+    <ProductShell
+      title="Web NFC Reader / Writer"
+      subtitle="NDEF tag utility: read, write, lock and decode"
+      icon={Nfc}
+      accent="emerald"
+      surface="paper"
+      brand="NFC-TAG"
+      status={nfcLamp({ sample, supported: support.ok, op, starting, scanning, error: scanError || writeError })}
+      actions={sample
+        ? <button type="button" onClick={exitExample} className={BTN}>Exit example</button>
+        : <button type="button" onClick={loadExample} disabled={!!op} className={BTN}><FlaskConical size={12} /> Load example</button>}
+      toolbar={(
+        <div role="tablist" aria-label="Tool sections" className="grid grid-cols-3 gap-1 @sm:flex">
+          {TABS.map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              onClick={() => goTab(id)}
+              className={`inline-flex min-h-[32px] items-center justify-center gap-1.5 rounded-md border px-3 py-1 text-xs font-bold uppercase tracking-wide ${tab === id ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-transparent text-slate-300 hover:bg-slate-800 hover:text-slate-50'}`}
+            >
+              <Icon className="hidden h-3.5 w-3.5 shrink-0 @sm:block" aria-hidden="true" />
+              {label}
+            </button>
+          ))}
         </div>
-        <span className={`ml-auto text-[10px] px-2 py-1 rounded border ${support.ok ? 'bg-emerald-900/30 text-emerald-300 border-emerald-800' : 'bg-amber-900/30 text-amber-300 border-amber-800'}`}>
-          {support.ok ? 'Web NFC ready' : 'Web NFC unavailable here'}
-        </span>
-      </header>
-
-      {!support.ok && (
-        <div className="p-3 border border-amber-900 rounded bg-amber-950/20 text-xs text-amber-200 space-y-1">
-          <div className="inline-flex items-center gap-1.5 font-semibold"><TriangleAlert size={12} /> Phone NFC needs Chrome for Android</div>
-          <div>{support.reason}</div>
-          <div className="text-amber-300/80">The Offline NDEF tab works on any browser.</div>
+      )}
+      footer={<span>NDEF only. Tag data stays in this browser. Wi-Fi passwords are masked and never logged.</span>}
+    >
+      {sample && (
+        <DemoBanner className="shrink-0">Made-up example tag. Nothing here was read from hardware, and writing and locking are off.</DemoBanner>
+      )}
+      {!sample && support.reason && tab !== 'offline' && (
+        <div role="note" className="flex shrink-0 items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200">
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span><b className="block text-amber-300">Phone NFC needs Chrome for Android</b>{support.reason}</span>
         </div>
       )}
-
-      <nav className="flex gap-1 border-b border-slate-800" role="tablist">
-        {TABS.map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-            className={`px-3 py-1.5 text-xs border-b-2 -mb-px ${tab === id ? 'border-emerald-400 text-emerald-300' : 'border-transparent text-slate-500 hover:text-slate-300'}`}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
-
-      {tab === 'read' && (
-        <ReadTab
-          support={support}
-          scanning={scanning}
-          scanError={scanError}
-          onStart={startScan}
-          onStop={stopScan}
-          last={history[0] || null}
-          history={history}
-          selectedId={selectedId}
-          setSelectedId={setSelectedId}
-          onExport={exportHistory}
-          onClear={() => { setHistory([]); setSelectedId(null); }}
-        />
-      )}
-      {tab === 'write' && (
-        <WriteTab
-          support={support}
-          entries={entries}
-          setEntries={setEntries}
-          overwrite={overwrite}
-          setOverwrite={setOverwrite}
-          preview={preview}
-          writing={writing}
-          writeStatus={writeStatus}
-          writeError={writeError}
-          onWrite={writeTag}
-          onAbort={abortOp}
-          lockState={lockState}
-          setLockState={setLockState}
-          onLock={lockTag}
-        />
-      )}
-      {tab === 'offline' && (
-        <OfflineTab entries={entries} buildSpecs={buildSpecs} parseInput={parseInput} setParseInput={setParseInput} />
-      )}
-    </div>
+      {tab === 'read' && readTab}
+      {tab === 'write' && writeTab}
+      {tab === 'offline' && offlineTab}
+    </ProductShell>
   );
 }

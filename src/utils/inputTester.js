@@ -58,7 +58,7 @@ export function intervalStats(intervalsMs) {
  * Repeated timestamps (no new report) are ignored; the intervals between
  * distinct timestamps give the update period. Input must be in arrival order.
  */
-export function updateRateFromTimestamps(timestamps) {
+export function updateRateFromTimestamps(timestamps, { maxGapMs = Infinity } = {}) {
   const distinct = [];
   for (const t of timestamps) {
     if (!Number.isFinite(t)) continue;
@@ -66,7 +66,8 @@ export function updateRateFromTimestamps(timestamps) {
   }
   const intervals = [];
   for (let i = 1; i < distinct.length; i++) intervals.push(distinct[i] - distinct[i - 1]);
-  return { reports: distinct.length, ...intervalStats(intervals) };
+  // A gap longer than maxGapMs is the input resting, not a slow report.
+  return { reports: distinct.length, ...intervalStats(intervals.filter((v) => v <= maxGapMs)) };
 }
 
 /**
@@ -460,4 +461,101 @@ export function decodeSonyReport(family, bytes) {
   if (family === 'DS4') return decodeDs4UsbReport(bytes);
   if (family === 'DualSense') return decodeDualSenseUsbReport(bytes);
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Continuous movement, thresholds, wheel reversals, report export
+// ---------------------------------------------------------------------------
+
+/** A gap longer than this means the mouse or stick stopped; it is not a report interval. */
+export const PAUSE_MS = 100;
+
+/** Gaps between successive event times, leaving out pauses in movement. */
+export function movementGaps(times, maxGapMs = PAUSE_MS) {
+  const gaps = [];
+  for (let i = 1; i < times.length; i++) {
+    const d = times[i] - times[i - 1];
+    if (d > 0 && d <= maxGapMs) gaps.push(d);
+  }
+  return gaps;
+}
+
+/**
+ * Events per second over the trailing window, but only if the movement covered
+ * the whole window without a pause. Otherwise null, so that starting and
+ * stopping the mouse do not drag the minimum and average down.
+ */
+export function steadyRate(times, nowMs, windowMs = 1000, maxGapMs = PAUSE_MS) {
+  if (!times.length || nowMs - times[times.length - 1] > maxGapMs) return null;
+  const from = nowMs - windowMs;
+  if (times[0] > from) return null;
+  for (let i = times.length - 1; i > 0 && times[i] >= from; i--) {
+    if (times[i] - times[i - 1] > maxGapMs) return null;
+  }
+  return eventsPerSecond(times, nowMs, windowMs);
+}
+
+/** A typed threshold: the fallback while the text is empty or below `min`. */
+export function parseThreshold(text, fallback, min = 1) {
+  const n = Number(text);
+  return String(text).trim() !== '' && Number.isFinite(n) && n >= min ? n : fallback;
+}
+
+/**
+ * Scroll direction flips that come too fast to be a finger: the usual sign of a
+ * worn wheel encoder. Takes [{ dy, t }] in time order; returns the flip indexes.
+ */
+export function wheelReversals(entries, windowMs = 80) {
+  const out = [];
+  let prev = null;
+  entries.forEach((e, i) => {
+    if (!e.dy) return;
+    if (prev && Math.sign(e.dy) !== Math.sign(prev.dy) && e.t - prev.t <= windowMs) out.push(i);
+    prev = e;
+  });
+  return out;
+}
+
+/** Why a Sony report was not decoded, in words. */
+export function sonyUndecodedReason(family, bytes) {
+  if (!family) return 'This product ID is not a DS4 or DualSense, so no fields are decoded.';
+  const id = `0x${bytes[0].toString(16).padStart(2, '0')}`;
+  if (bytes[0] !== 0x01) return `Report ${id} is not decoded here (only the USB report 0x01 is).`;
+  return `Report ${id} is only ${bytes.length} bytes, too short for the USB layout. A controller paired over Bluetooth sends this short form; connect it with a cable.`;
+}
+
+const round = (v, d = 3) => (Number.isFinite(v) ? Number(v.toFixed(d)) : null);
+const circSummary = (r) => (r ? {
+  coveragePct: round(r.coverage * 100, 1), errorPct: round(r.errorPct, 2), meanRadius: round(r.meanRadius),
+  minRadius: round(r.minRadius), maxRadius: round(r.maxRadius),
+} : null);
+const driftSummary = (d) => (d ? { avgPct: round(d.avgPct, 2), maxPct: round(d.maxPct, 2), centerX: round(d.centerX), centerY: round(d.centerY), samples: d.count } : null);
+
+/** The saved test report: only what was measured; `sample` marks invented data. */
+export function buildTestReport({ gamepad, mouse, sample = false, when = new Date() }) {
+  const pad = gamepad?.pad;
+  return {
+    tool: 'Gamepad & Mouse Tester',
+    createdAt: when.toISOString(),
+    sampleData: !!sample,
+    gamepad: pad ? {
+      id: pad.id,
+      mapping: pad.mapping || 'non-standard',
+      buttons: pad.buttons.length,
+      axes: pad.axes.length,
+      buttonsPressedAtLeastOnce: gamepad.tested,
+      driftAtRest: gamepad.drift?.status === 'done' ? { left: driftSummary(gamepad.drift.left), right: driftSummary(gamepad.drift.right) } : null,
+      circularity: gamepad.circ ? { left: circSummary(gamepad.circ.left), right: circSummary(gamepad.circ.right) } : null,
+      reportRate: gamepad.rate?.avgHz ? { avgHz: round(gamepad.rate.avgHz, 1), jitterMs: round(gamepad.rate.jitterMs, 2), reports: gamepad.rate.reports } : null,
+    } : null,
+    mouse: mouse && (mouse.clicks.total || mouse.summary || mouse.wheel?.events || mouse.dpi?.result) ? {
+      eventRateHz: mouse.summary ? { min: round(mouse.summary.min, 1), avg: round(mouse.summary.avg, 1), max: round(mouse.summary.max, 1) } : null,
+      presses: mouse.clicks.total,
+      doubleClicks: mouse.clicks.doubleClicks,
+      chatter: mouse.clicks.chatter,
+      wheelEvents: mouse.wheel?.events || 0,
+      wheelReversals: mouse.reversals,
+      countsPerInch: mouse.dpi?.result ? round(mouse.dpi.result.countsPerInch, 1) : null,
+    } : null,
+  };
 }

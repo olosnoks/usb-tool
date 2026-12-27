@@ -2,124 +2,128 @@ export default {
   id: 'mqtt-client',
   toolId: 'mqtt-client',
   category: 'webapp',
-  title: 'MQTT Client — MQTT 3.1.1 over WebSocket, subscriptions, topic tree and publish',
-  summary: 'A browser MQTT 3.1.1 client that talks to a broker over WebSocket (ws:// or wss://). Connect with profiles, subscribe with QoS, browse a live topic tree, view payloads as text, JSON or hex, and publish at QoS 0, 1 or 2 with retain. No install and no native driver.',
-  tags: ['MQTT', 'MQTT 3.1.1', 'WebSocket', 'WSS', 'Mosquitto', 'HiveMQ', 'Home Assistant', 'Tasmota', 'zigbee2mqtt', 'IoT', 'Topic tree', 'QoS'],
-  readTime: '8 min read',
+  title: 'MQTT Client — topic explorer and publisher over WebSocket',
+  summary: 'How to connect to an MQTT 3.1.1 broker over WebSocket, subscribe, browse the topic tree, read values and numeric history, publish, clear retained messages and export the log.',
+  tags: ['MQTT', 'MQTT 3.1.1', 'MQTT explorer', 'WebSocket', 'WSS', 'Mosquitto', 'HiveMQ', 'Home Assistant', 'Tasmota', 'zigbee2mqtt', 'IoT', 'Topic tree', 'QoS', 'Retained'],
+  readTime: '7 min read',
   content: `
 # MQTT Client
 
-The **MQTT Client** is a publish/subscribe client for MQTT **3.1.1**, running entirely in your browser. Browsers cannot open raw TCP sockets, so this tool connects through the **WebSocket** transport that MQTT brokers provide. It needs no install, no native driver and no server of its own.
+The **MQTT Client** is a topic explorer and publisher for MQTT **3.1.1**, standing in for a desktop MQTT explorer. You connect to a broker, subscribe, watch the topics fill a tree, inspect values and their history, and publish. It runs in the browser and connects over **WebSocket**, because a browser cannot open a raw TCP socket.
 
-## What you need from the broker
+## What you need
 
-The broker must have a WebSocket listener, and the browser can only reach it if the address is one it is allowed to open:
+- A broker with a **WebSocket listener**: \`ws://host:port\` or \`wss://host:port/path\`. A plain TCP listener on port 1883 is not enough.
+- A current browser. No driver, hardware or install.
+- \`wss://\` when this app is served over \`https://\`: the browser blocks \`ws://\` there (mixed content), and the tool warns you.
 
-- **Plain WebSocket:** \`ws://host:port\`. Use this for a broker on your own network.
-- **Secure WebSocket:** \`wss://host:port/path\`. Use this for any broker on the internet, and for this tool when the app is served over \`https://\`. A page served over https is not allowed to open a \`ws://\` connection (mixed content), and the tool shows a warning when that happens.
-
-The tool asks for the subprotocol \`mqtt\`. The broker must answer with it, or the browser refuses the socket. Only binary frames are accepted.
-
-### Example: Mosquitto with a WebSocket listener
+For Mosquitto, a WebSocket listener looks like this (anonymous access is for testing only; use a \`password_file\` otherwise):
 
 \`\`\`
-listener 1883
-protocol mqtt
-
 listener 9001
 protocol websockets
 allow_anonymous true
 \`\`\`
 
-The \`allow_anonymous true\` line is for testing only; use a \`password_file\` for real use. Then connect to \`ws://<broker-ip>:9001\`. For \`wss://\`, add a TLS listener on another port with \`certfile\` and \`keyfile\` set, using a certificate the browser trusts. For a self-signed certificate, open \`https://<broker-ip>:<port>\` in a browser tab and accept the warning first.
+For a self-signed certificate, first open \`https://<broker>:<port>\` in a tab and accept the warning.
 
-### Public test brokers
+## How to connect
 
-The presets in the **Connection** card point at public brokers:
+1. Open the tool. The lamp reads **DISCONNECTED** and **Connect** is the highlighted button.
 
-| Preset | URL |
+![The tool before any connection](/wiki/shots/mqtt-client-start.png)
+
+2. Type the **Broker** URL, and **User** and **Password** if needed. Open **Settings** for presets, client id, keep-alive, clean session and last will. To keep the connection for next time, type a profile name and press **Save**.
+
+![Connection settings and profiles](/wiki/shots/mqtt-client-settings.png)
+
+3. Under **Subscriptions**, type a topic filter, pick a QoS and press **Subscribe**. \`+\` matches one level, \`#\` all remaining levels (last position only). Filters added now are sent when you connect, and again after every later connect.
+
+![Two filters waiting for a connection](/wiki/shots/mqtt-client-subscribe.png)
+
+4. Press **Connect**. The lamp goes to **CONNECTING** then **CONNECTED**, each subscription shows its granted QoS or **refused**, and the topic tree starts filling. A refused connection shows the broker's reason.
+
+## How to explore without a broker
+
+1. Press **Load example**. The lamp reads **SAMPLE** and a banner stays on screen: these are made-up \`home/\` and \`lab/\` topics on \`broker.example.com\`. Nothing is connected and nothing can be sent. **Exit example** brings back your own session as you left it.
+
+![The labelled example session](/wiki/shots/mqtt-client-example.png)
+
+## How to browse topics and read values
+
+1. Open and close branches with the arrows, or with **Expand all** and **Collapse all**. A branch shows how many topics and messages are under it (5t 14m); a topic shows its message count and last value. **RET** marks a last value that arrived as a retained message.
+
+![Topic tree with one branch collapsed](/wiki/shots/mqtt-client-tree.png)
+
+2. Click a topic. The right pane shows its value (JSON is indented), message count, QoS, retained flag, size and arrival time. The view switch offers **auto**, **text**, **JSON** and **hex**. **Copy** copies the value.
+
+![A JSON value with its flags](/wiki/shots/mqtt-client-value.png)
+
+3. For numbers, a chart draws the history with min, max and last. With a JSON object, pick the field from the list above the chart. Click a row in the history table to show that earlier value.
+
+![Numeric history of one topic](/wiki/shots/mqtt-client-chart.png)
+
+## How to publish
+
+1. Click a topic, or press **Use in publish**, then edit the topic, payload, format (**text** or **hex**), QoS and **retain**. Topic names cannot contain \`+\` or \`#\`. Press **Publish** (enabled once connected). The result line reports success or the reason it failed.
+
+![The publish panel (disabled in the example)](/wiki/shots/mqtt-client-publish.png)
+
+2. To remove a retained message, select its topic and press **Clear retained**. After you confirm, the tool publishes an empty retained payload at QoS 1. The button needs a live connection. The broker sends this to current subscribers too, so a device listening on that topic will receive an empty message.
+
+## How to work with the message log
+
+1. Open **Message log**. It lists incoming (**IN**) and your own (**OUT**) messages, newest first. Click a row to see that message above. The arrows button makes the panel taller.
+
+![Message log in the taller panel](/wiki/shots/mqtt-client-log.png)
+
+2. Type in **filter topic or payload** to narrow both the tree and the log.
+
+![Filtering on psu](/wiki/shots/mqtt-client-filter.png)
+
+3. **Pause** holds incoming messages in a queue until **Resume**. **Export JSON** saves the messages in the log with text and base64 payloads. The trash button clears messages and topics.
+
+## How to find common device topics
+
+1. Open the **Guide** tab for the Home Assistant, Tasmota and zigbee2mqtt layouts. A **use** button puts that filter in the subscription box.
+
+![Topic layout guide](/wiki/shots/mqtt-client-guide.png)
+
+## Panels and controls
+
+| Area | Contents |
 |---|---|
-| HiveMQ public | \`wss://broker.hivemq.com:8884/mqtt\` |
-| Mosquitto test | \`wss://test.mosquitto.org:8081\` |
+| Title strip | Status lamp, Connect / Disconnect, Load example |
+| Connection bar | Saved profile, broker URL, user, password, Settings |
+| Topic tree | Filter box, expand and collapse, counts and last values |
+| Subscriptions | Filter, requested and granted QoS, state, unsubscribe |
+| Selected topic | Value, flags, chart, history, Copy, Use in publish, Clear retained |
+| Bottom panel | Publish, Message log, Session log, Guide; Pause, Export JSON, Clear |
 
-Anyone can subscribe to \`#\` on a public broker and read what you publish. Use long, unique topic names and never send passwords or private data. The tool shows a notice when a public broker is selected.
+On a narrow window the panes stack.
 
-## Connecting
+![Narrow window layout](/wiki/shots/mqtt-client-narrow.png)
 
-1. Pick a preset or type the **Broker URL**.
-2. Set a **Client id**. The default is random per form; keep a fixed id if you want the broker to remember your session.
-3. Enter a **User name** and **Password** if the broker needs them.
-4. Leave **Clean session** ticked unless you know you need persistent sessions (see the limits below).
-5. Click **Connect**. The status badge moves from DISCONNECTED to CONNECTING to CONNECTED. A refused connection shows the broker's reason, such as "bad user name or password" or "not authorized".
+## Passwords and privacy
 
-Keep-alive is sent as PINGREQ when the link is idle. If the broker stops answering within the keep-alive period, the tool closes the connection and reports it.
+The password box is masked and is **never saved**: not in profiles, not in the Session Log and not in exports. If a broker echoes it in an error, it is masked. Profiles saved by an earlier version with a remembered password have it removed when the tool opens. A URL with \`user:password@\` in it is rejected. Last-will text and payloads are not treated as secrets, so do not put passwords in them.
 
-**Last will** (optional) is a topic, message, QoS and retain flag that the broker publishes if this client drops without a clean DISCONNECT.
-
-## Profiles
-
-**Save** stores the current connection fields under a name in this browser's localStorage. The **password is saved only when "Remember password" is ticked**, and then it is stored in plain text in localStorage. Anyone with access to this browser profile can read it. Profiles are never sent anywhere.
-
-## Subscriptions
-
-Type a topic filter and pick a QoS (0, 1 or 2), then click **Subscribe**. Filters support \`+\` (one level) and \`#\` (all remaining levels, last position only). The chips add common filters such as \`#\`, \`tele/#\` and \`$SYS/#\`.
-
-- Each row shows the **requested** QoS and the **granted** QoS from the broker's SUBACK. A refused filter is marked **refused**.
-- Subscriptions are kept in the list while you are disconnected. They are sent again automatically after every connect.
-- Topics beginning with \`$\` (such as \`$SYS/broker/uptime\`) are not matched by filters that start with \`#\` or \`+\`. Subscribe to \`$SYS/#\` explicitly to see them.
-
-## Message log and topic tree
-
-Incoming messages appear in the **Log** with time, direction, topic, QoS, a **RET** marker for retained messages, and a preview. Click a row to open the full payload. The payload view applies to every row:
-
-- **text** shows the payload as UTF-8 (invalid bytes are replaced).
-- **JSON** pretty-prints valid JSON and falls back to text with a note.
-- **hex** shows a hex dump with ASCII, up to 4 KB.
-
-The **Topic tree** groups topics by \`/\` levels. Each topic shows how many messages arrived and the **last payload**. Click a topic name to copy it into the publish form. Only incoming messages build the tree.
-
-The **filter** box narrows both views by topic or payload text. **Pause** holds incoming messages in a queue and applies them on **Resume**; the count of queued and dropped messages is shown. **Export JSON** saves the messages currently in the log with text and base64 payloads. Passwords are never included.
-
-The browser keeps the most recent 1000 messages. The topic tree holds up to 5000 distinct topics; later new topics are not added.
-
-## Publishing
-
-Enter a topic (no \`+\` or \`#\`), a payload, and choose:
-
-- **text** or **hex** payload format (hex accepts spaces, colons and an optional \`0x\`);
-- **QoS 0** (fire and forget), **QoS 1** (PUBACK) or **QoS 2** (PUBREC, PUBREL, PUBCOMP, exactly once);
-- **retain**, so the broker keeps the message for future subscribers.
-
-Outgoing messages appear in the log marked **OUT**. The result line reports success, or the reason the publish failed. Publishing needs a connection.
-
-## Home Assistant, Tasmota and zigbee2mqtt
-
-The **Hints** card explains the common topic layouts and gives one-click subscribe buttons:
-
-- **Home Assistant:** \`homeassistant/#\` shows discovery configs; device states are on the topics those configs name.
-- **Tasmota:** \`tele/<topic>/SENSOR\` and \`tele/<topic>/LWT\` (Online or Offline) are telemetry; \`stat/<topic>/RESULT\` holds command results. Commands go to \`cmnd/<topic>/POWER\` with \`ON\`, \`OFF\` or \`TOGGLE\`.
-- **zigbee2mqtt:** \`zigbee2mqtt/<friendly name>\` carries state as JSON; \`zigbee2mqtt/bridge/#\` carries bridge information. Control a device by publishing \`{"state":"ON"}\` to \`zigbee2mqtt/<friendly name>/set\`.
+On a **public test broker** anyone can subscribe to \`#\` and read what you publish.
 
 ## Troubleshooting
 
-- **"Connection closed (code 1006)" right away:** the address or port is wrong, the broker has no WebSocket listener on that port, the TLS certificate was rejected, or the broker refused the \`mqtt\` subprotocol. Browsers hide the exact reason, so check the broker's log.
-- **Blocked with a mixed-content warning:** use \`wss://\` when the app is on \`https://\`.
-- **"Refused: bad user name or password" or "not authorized":** check the credentials and the broker's ACL.
-- **"Timed out waiting for CONNACK":** the URL reaches a host that does not speak MQTT, or the broker is overloaded.
-- **"No PINGRESP ... closing":** the network dropped during an idle period. Connect again.
+- **Connection closed (code 1006) at once:** wrong address or port, no WebSocket listener, rejected certificate, or the broker refused the \`mqtt\` subprotocol. Browsers hide the reason; check the broker log.
+- **Bad user name or password / not authorized:** check the credentials and the broker ACL.
+- **Timed out waiting for CONNACK:** the host answers but does not speak MQTT, or is overloaded.
+- **No PINGRESP:** the network dropped while idle. Connect again.
+- **\`$SYS\` topics missing:** filters starting with \`#\` or \`+\` do not match them. Subscribe to \`$SYS/#\`.
 
-## Limits and what it does not do
+## Limits
 
-- **MQTT 3.1.1 only.** MQTT 5.0 properties, reason codes and shared subscriptions are not implemented. Most brokers still accept 3.1.1.
-- **WebSocket only.** Plain TCP brokers on port 1883 cannot be reached from a browser. Enable a WebSocket listener on the broker.
-- **No automatic reconnect.** After a drop, press **Connect** again. Subscriptions are then re-sent.
-- **No session resumption.** Messages in flight at QoS 1 or 2 when the connection drops fail with an error and are not retried. Clean session is the safe default.
-- **No client certificates.** TLS uses the browser's trust store; the tool does not accept a client certificate.
-- **Public payload visibility.** Topics and payloads are visible to anyone with access to the broker. The tool does not encrypt payloads beyond TLS.
-- **No broker administration.** The tool does not create users or ACLs. A retained message can be cleared by publishing an empty payload with retain ticked.
-
-## Related tools
-
-For checksums of files or text used alongside MQTT payloads, see the **Hash & HMAC Calculator** (\`hash-calculator\`). For sizing resistors, pull-ups and UART baud rates, see the **Electronics Calculators** (\`electronics-calc\`).
+- MQTT 3.1.1 only; no MQTT 5.0 properties or shared subscriptions.
+- WebSocket only; no client certificates.
+- No automatic reconnect and no session resumption. In-flight QoS 1 and 2 messages fail if the connection drops.
+- Keeps the latest 1000 messages (history and chart come from these), lists up to 500 in the log, and up to 5000 topics. A queue of 5000 holds messages while paused; extra ones are dropped and counted.
+- No broker administration and no broker discovery.
 `,
 };

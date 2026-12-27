@@ -176,6 +176,17 @@ function codedError(type, rest, table, textFn) {
 // pending command asked for them (its own prefixes).
 const URC_RE = /^(RING$|\+CMTI:|\+CMT:|\+CDS:|\+CREG:|\+CGREG:|\+CEREG:|\+CLIP:|\+CRING:|\+QIND:|\+CGEV:)/;
 
+/** The reply prefix a query command expects: "AT+CREG?" -> ["+CREG:"]. */
+export function queryPrefixes(cmd) {
+  const m = /^AT(\+[A-Z0-9]+)\?$/i.exec(String(cmd ?? '').trim());
+  return m ? [`${m[1].toUpperCase()}:`] : [];
+}
+
+/** True for the reply to AT+C?REG? ("+CREG: <n>,<stat>..."), false for the unsolicited form. */
+export function isRegistrationReply(line) {
+  return /^\+C[GE]?REG:\s*\d+\s*,\s*\d+/i.test(String(line ?? '').trim());
+}
+
 // ---------------------------------------------------------------------------
 // Request/response engine
 // ---------------------------------------------------------------------------
@@ -194,8 +205,10 @@ const URC_RE = /^(RING$|\+CMTI:|\+CMT:|\+CDS:|\+CREG:|\+CGREG:|\+CEREG:|\+CLIP:|
  *   abort(reason)            fails the running and queued commands
  *
  * Commands run one at a time. A final line (OK / ERROR / +CME ERROR / +CMS ERROR / ...) ends the
- * running command. Echoed command text is dropped. Lines that match URC prefixes are not
- * collected into a command's reply.
+ * running command. Echoed command text (and an echoed SMS body) is dropped. Lines that match URC
+ * prefixes are not collected into a command's reply; a query (AT+X?) expects its own "+X:" lines.
+ * AT+CMGS / AT+CMGW sent without opts.prompt is cancelled with ESC when the "> " prompt appears,
+ * so later commands are never typed into a message.
  */
 export function createAtEngine({ write, onLine = () => {}, timeoutMs: defaultTimeout = 5000, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const decoder = new TextDecoder('utf-8', { fatal: false });
@@ -203,6 +216,7 @@ export function createAtEngine({ write, onLine = () => {}, timeoutMs: defaultTim
   const queue = [];
   let partial = '';
   let current = null;
+  let skipLf = false; // the last chunk ended in CR, so a leading LF belongs to it
 
   function emit(bytes) {
     try {
@@ -229,7 +243,7 @@ export function createAtEngine({ write, onLine = () => {}, timeoutMs: defaultTim
   function pump() {
     if (current || queue.length === 0) return;
     const job = queue.shift();
-    current = { ...job, lines: [], echoed: false, awaitingPrompt: job.prompt !== null, timer: null };
+    current = { ...job, lines: [], echoed: false, awaitingPrompt: job.prompt !== null, echoBody: [], timer: null };
     const self = current;
     current.timer = setTimer(() => {
       if (current !== self) return;
@@ -246,6 +260,13 @@ export function createAtEngine({ write, onLine = () => {}, timeoutMs: defaultTim
       return;
     }
     if (!current) { onLine(line, true); return; }
+    // With echo on, the SMS body comes back before the result. A body line reading "OK" or
+    // "ERROR" must not end the command.
+    if (current.echoBody.length) {
+      const echo = line.replace(/\x1a/g, '').replace(/^>\s?/, '').trim();
+      if (echo === current.echoBody[0]) { current.echoBody.shift(); return; }
+      if (echo !== '') current.echoBody = [];
+    }
     const fin = parseFinalLine(line);
     if (fin) {
       onLine(line, false);
@@ -257,15 +278,19 @@ export function createAtEngine({ write, onLine = () => {}, timeoutMs: defaultTim
       onLine(line, false);
       return;
     }
-    const expected = current.prefixes.some((p) => line.startsWith(p));
+    let expected = current.prefixes.some((p) => line.startsWith(p));
+    // While AT+CREG? is pending, "+CREG: 1" is still an unsolicited change, not the answer.
+    if (expected && /^\+C[GE]?REG:/.test(line) && current.cmd.endsWith('?') && !isRegistrationReply(line)) expected = false;
     if (URC_RE.test(line) && !expected) { onLine(line, true); return; }
     onLine(line, false);
     current.lines.push(line);
   }
 
   function feed(chunk) {
-    const text = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+    let text = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
     if (!text) return;
+    if (skipLf && text[0] === '\n') text = text.slice(1);
+    skipLf = text.endsWith('\r');
     partial += text;
     const parts = partial.split(/\r\n|\r|\n/);
     partial = parts.pop();
@@ -274,7 +299,12 @@ export function createAtEngine({ write, onLine = () => {}, timeoutMs: defaultTim
     if (current && current.awaitingPrompt && /^>\s?$/.test(partial)) {
       current.awaitingPrompt = false;
       partial = ''; // consume the prompt so it is not read as a reply line
+      if (current.echoed) current.echoBody = current.prompt.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
       emit(encoder.encode(`${current.prompt}\x1a`));
+    } else if (current && current.prompt === null && /\+CMG[SW]=/i.test(current.cmd) && /^>\s?$/.test(partial)) {
+      partial = '';
+      emit(Uint8Array.from([0x1b])); // ESC: leave text entry
+      finish({ ok: false, final: null, error: { type: 'PROMPT', code: null, text: 'The modem asked for message text; cancelled with ESC. Use the SMS tab to send.' }, timedOut: false });
     }
   }
 
@@ -282,7 +312,7 @@ export function createAtEngine({ write, onLine = () => {}, timeoutMs: defaultTim
     return new Promise((resolve) => {
       queue.push({
         cmd: String(cmd).trim(),
-        prefixes: opts.prefixes || [],
+        prefixes: opts.prefixes || queryPrefixes(cmd),
         prompt: typeof opts.prompt === 'string' ? opts.prompt : null,
         timeoutMs: opts.timeoutMs ?? defaultTimeout,
         resolve,
@@ -297,6 +327,7 @@ export function createAtEngine({ write, onLine = () => {}, timeoutMs: defaultTim
       job.resolve({ cmd: job.cmd, ok: false, final: null, error: { type: 'ABORT', code: null, text: reason }, timedOut: false, lines: [] });
     }
     partial = '';
+    skipLf = false;
     finish({ ok: false, final: null, error: { type: 'ABORT', code: null, text: reason }, timedOut: false });
   }
 
@@ -314,7 +345,9 @@ export function createAtEngine({ write, onLine = () => {}, timeoutMs: defaultTim
 
 /** Pull the value of a bare reply line (ATI, AT+CGMI, ...), i.e. the first non-prefixed line. */
 export function firstValue(lines) {
-  return (lines || []).find((l) => l && !l.startsWith('+')) ?? (lines || [])[0] ?? '';
+  const bare = (lines || []).find((l) => l && !l.startsWith('+'));
+  // SIM7600 answers AT+CGMR as "+CGMR: <revision>": keep the value, drop the prefix.
+  return bare ?? String((lines || [])[0] ?? '').replace(/^\+CGM[IMR]:\s*/i, '');
 }
 
 /** Guess the module family from the manufacturer / model strings. Guess only; check the label. */
@@ -326,10 +359,10 @@ export function detectFamily(manufacturer = '', model = '') {
   return 'unknown';
 }
 
-/** Turn +CCID / +QCCID / +CICCID reply into the ICCID digits. */
+/** Turn +CCID / +QCCID / +ICCID (SIMCom AT+CICCID) reply into the ICCID digits. */
 export function parseIccid(lines) {
   for (const l of lines || []) {
-    const m = /^\+(?:Q|CI)?CCID:?\s*"?([0-9A-Fa-f]{18,22})"?/.exec(l);
+    const m = /^\+(?:(?:Q|CI)?CCID|ICCID):?\s*"?([0-9A-Fa-f]{18,22})"?/.exec(l);
     if (m) return m[1];
   }
   const bare = (lines || []).find((l) => /^\d{18,22}$/.test(l));
@@ -473,8 +506,9 @@ export function parseQeng(line) {
 
 /**
  * SIMCom AT+CPSI?. Reads "<system>,<operation>,<mcc-mnc>,<tac/lac>,<cell id>, ..." and for LTE
- * the tail as PCI, band, EARFCN, DL/UL bandwidth, RSRP, RSRQ, RSSI (the SIMCom documented order).
- * Check the tail against your firmware's output before trusting it.
+ * the tail as PCI, band, EARFCN, DL/UL bandwidth, then RSRP and RSRQ, RSSI, RSSNR. Firmware
+ * differs in the order of RSRP/RSRQ and whether they are in dBm or tenths, so both are detected
+ * from the values (RSRP is always the lower one; anything below -200 means tenths).
  */
 export function parseCpsi(line) {
   const rest = afterPrefix(line, '+CPSI:');
@@ -496,10 +530,17 @@ export function parseCpsi(line) {
       pci: num(f[5]),
       band: band ? `B${band[1]}` : (f[6] || null),
       earfcn: num(f[7]), dlBw: num(f[8]), ulBw: num(f[9]),
-      rsrp: num(f[10]), rsrq: num(f[11]), rssi: num(f[12]),
+      ...cpsiSignal(num(f[10]), num(f[11]), num(f[12])),
+      sinr: num(f[13]),
     });
   }
   return out;
+}
+
+function cpsiSignal(a, b, rssi) {
+  if (a === null || b === null) return { rsrp: a, rsrq: b, rssi };
+  const scale = Math.min(a, b) < -200 ? 10 : 1;
+  return { rsrp: Math.min(a, b) / scale, rsrq: Math.max(a, b) / scale, rssi: rssi === null ? null : rssi / scale };
 }
 
 /** Parse any signal/cell reply line the workbench asks for. */
@@ -554,6 +595,8 @@ export const ACT_NAMES = {
   6: 'UTRAN w/ HSDPA+HSUPA', 7: 'E-UTRAN (LTE)', 8: 'EC-GSM-IoT', 9: 'E-UTRAN NB-S1 (NB-IoT)',
 };
 
+export const COPS_MODES = { 0: 'automatic', 1: 'manual', 2: 'deregistered', 3: 'format only', 4: 'manual, then automatic' };
+
 /** +COPS?: "+COPS: <mode>[,<format>,<oper>[,<act>]]" */
 export function parseCops(line) {
   const rest = afterPrefix(line, '+COPS:');
@@ -562,6 +605,7 @@ export function parseCops(line) {
   const act = num(f[3]);
   return {
     mode: num(f[0]),
+    modeText: COPS_MODES[num(f[0])] ?? null,
     format: num(f[1]),
     operator: f[2] || null,
     act,
@@ -586,6 +630,40 @@ export function parseCgdcont(lines) {
 }
 
 const PDP_TYPES = ['IP', 'IPV6', 'IPV4V6'];
+
+/** +CGATT: <0|1> (packet service attach). Returns true/false, or null when absent. */
+export function parseCgatt(lines) {
+  for (const l of lines || []) {
+    const rest = afterPrefix(l, '+CGATT:');
+    if (rest !== null) return num(rest) === 1;
+  }
+  return null;
+}
+
+/** +CGACT: <cid>,<state> lines -> { cid: active }. */
+export function parseCgact(lines) {
+  const out = {};
+  for (const l of lines || []) {
+    const rest = afterPrefix(l, '+CGACT:');
+    if (rest === null) continue;
+    const [cid, state] = splitAtFields(rest).map(num);
+    if (cid !== null) out[cid] = state === 1;
+  }
+  return out;
+}
+
+/** +CGPADDR: <cid>[,<address>[,<IPv6 address>]] lines -> { cid: 'address' }. Unassigned are left out. */
+export function parseCgpaddr(lines) {
+  const out = {};
+  for (const l of lines || []) {
+    const rest = afterPrefix(l, '+CGPADDR:');
+    if (rest === null) continue;
+    const [cid, ...addr] = splitAtFields(rest);
+    const real = addr.filter((a) => a && !/^0(\.0)+$/.test(a));
+    if (num(cid) !== null && real.length) out[num(cid)] = real.join(' / ');
+  }
+  return out;
+}
 
 /** Build AT+CGDCONT=<cid>,"<type>","<apn>" after validating. Returns { cmd } or { error }. */
 export function buildCgdcont(cid, type, apn) {
@@ -667,12 +745,26 @@ export function validateSmsNumber(n) {
   return null;
 }
 
+/** GSM-7 units a text takes: these ASCII characters are escaped and count twice. */
+export function smsLength(text) {
+  const s = String(text ?? '').replace(/\r\n/g, '\n');
+  return [...s].length + (s.match(/[\^{}\\[\]~|]/g) || []).length;
+}
+
 /** Text-mode SMS: 160 GSM-7 characters in one part, 153 per part when concatenated. */
 export function smsPartCount(text) {
-  const s = String(text ?? '');
-  if (!s) return 0;
-  const len = [...s].length;
+  const len = smsLength(text);
+  if (!len) return 0;
   return len <= 160 ? 1 : Math.ceil(len / 153);
+}
+
+/** Returns why a text-mode body cannot be sent, or null. Control characters would end or cancel entry. */
+export function validateSmsText(text) {
+  const s = String(text ?? '');
+  if (!s.trim()) return 'Enter a message.';
+  if (!isAsciiText(s)) return 'Text mode here sends plain ASCII only. Remove accents, emoji or symbols.';
+  if (/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(s)) return 'Remove control characters (tabs, Ctrl-Z, Esc) from the message.';
+  return null;
 }
 
 /** True when the text is plain ASCII (safe for modem GSM-7 text mode). */
@@ -743,6 +835,13 @@ export function parseQgpsloc(line) {
   };
 }
 
+/** Quectel GNSS +CME codes (GNSS application note). Null for codes that are ordinary CME errors. */
+export const QUECTEL_GNSS_ERRORS = {
+  501: 'Invalid parameter', 502: 'Operation not supported', 503: 'GNSS subsystem busy',
+  504: 'GNSS session already running', 505: 'GNSS session not active; press Start',
+  506: 'Operation timed out', 507: 'GNSS function not enabled', 516: 'No fix yet',
+};
+
 // ---------------------------------------------------------------------------
 // Safety and quick commands
 // ---------------------------------------------------------------------------
@@ -761,9 +860,25 @@ const RISKY = [
 
 /** Returns a reason string when a command changes module state irreversibly or drops the link; else null. */
 export function riskyReason(cmd) {
-  const s = String(cmd ?? '').trim();
-  for (const [re, why] of RISKY) if (re.test(s)) return why;
+  // "AT+CSQ;+CFUN=0" runs both, so every chained part is checked.
+  const [head, ...rest] = String(cmd ?? '').trim().split(';');
+  for (const s of [head, ...rest.map((p) => `AT${p.trim()}`)]) {
+    for (const [re, why] of RISKY) if (re.test(s.trim())) return why;
+  }
   return null;
+}
+
+const SECRETS = [
+  [/(\+CPIN2?\s*=\s*)[^;]+/gi, '$1****'],
+  [/(\+CPWD\s*=\s*[^,;]*,)[^;]+/gi, '$1****'],
+  [/(\+CLCK\s*=\s*[^,;]*,[^,;]*,)[^;]+/gi, '$1****'],
+  [/(\+CGAUTH\s*=\s*[^,;]*,[^,;]*,)[^;]+/gi, '$1****'],
+  [/(\+QICSGP\s*=\s*[^,;]*,[^,;]*,[^,;]*,)[^;]+/gi, '$1****'],
+];
+
+/** Hide SIM PIN/PUK and passwords before a command is shown, remembered or logged. */
+export function maskSecrets(text) {
+  return SECRETS.reduce((s, [re, to]) => s.replace(re, to), String(text ?? ''));
 }
 
 export const QUICK_COMMANDS = [

@@ -158,7 +158,7 @@ export function parseFieldSpec(text, width = 32) {
   const normalized = String(text ?? '')
     .replace(/\s*\[\s*/g, '[')
     .replace(/\s*\]/g, ']')
-    .replace(/\s*:\s*/g, ':');
+    .replace(/\s*(:|\.\.)\s*/g, '$1');
   const seen = new Set();
   for (const tok of normalized.split(/[\s,;]+/).filter(Boolean)) {
     const m = FIELD_TOKEN.exec(tok);
@@ -223,6 +223,7 @@ export function setField(value, field, fieldValue, width) {
 export function genCMacros(fields, { width = 32, prefix = '' } = {}) {
   let pre = String(prefix ?? '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
   if (pre && !pre.endsWith('_')) pre += '_';
+  if (/^[0-9]/.test(pre)) pre = `_${pre}`;
   const wide = width > 32;
   const ty = wide ? 'uint64_t' : 'uint32_t';
   const suf = wide ? 'ULL' : 'U';
@@ -367,7 +368,7 @@ export function encodeFloat(key, x) {
   return {
     ...decoded,
     input: x,
-    exact: decoded.value === x,
+    exact: Object.is(decoded.value, x) || decoded.value === x,
     error,
     relativeError: finite && x !== 0 ? error / Math.abs(x) : null,
   };
@@ -381,7 +382,8 @@ export function parseDecimal(text) {
   if (low === 'inf' || low === '+inf' || low === 'infinity' || low === '+infinity') return { ok: true, value: Infinity };
   if (low === '-inf' || low === '-infinity') return { ok: true, value: -Infinity };
   if (low === 'nan' || low === '+nan' || low === '-nan') return { ok: true, value: NaN };
-  const n = Number(s.replace(/_/g, ''));
+  const t = s.replace(/_/g, '');
+  const n = /^-0[xXbBoO]/.test(t) ? -Number(t.slice(1)) : Number(t);
   if (Number.isNaN(n)) return { ok: false, error: `"${s}" is not a number` };
   return { ok: true, value: n };
 }
@@ -465,7 +467,8 @@ export function qFromRaw(q, rawInput) {
   const p = parseNumber(rawInput);
   if (!p.ok) return p;
   const { minRaw, maxRaw } = qRawRange(q);
-  const outOfRange = p.value < minRaw || p.value > maxRaw;
+  // A signed raw value may be written as a number (-16384) or as its bit pattern (0xC000).
+  const outOfRange = p.value < minRaw || p.value >= modulus(q.width) || (!q.signed && p.value > maxRaw);
   const raw = q.signed ? toSigned(p.value, q.width) : toUnsigned(p.value, q.width);
   return {
     ok: true,
@@ -483,6 +486,7 @@ export function qFromRaw(q, rawInput) {
 export function qFromReal(q, x, { rounding = 'nearest', overflow = 'saturate' } = {}) {
   if (!Number.isFinite(x)) return { ok: false, error: 'Value must be a finite number' };
   const scaled = x * 2 ** q.fracBits;
+  if (!Number.isFinite(scaled)) return { ok: false, error: 'Value is too large to scale into this format' };
   const r = rounding === 'truncate' ? Math.trunc(scaled) : roundHalfEven(scaled);
   const { minRaw, maxRaw } = qRawRange(q);
   let raw = BigInt(r);
@@ -548,13 +552,22 @@ export function bitwiseOp(op, a, b, width) {
 
 /* ------------------------------------------------------------ data inspector */
 
-/** Bytes from a hex string: spaces, commas, colons, dashes, underscores and 0x prefixes are ignored. */
+/**
+ * Bytes from a hex string. Spaces, commas, colons, semicolons, dashes and underscores separate
+ * groups; each group needs an even number of digits. A `0x` group may have one digit (0xA = 0A).
+ */
 export function parseHexBytes(text) {
-  const s = String(text ?? '').replace(/0x/gi, '').replace(/[\s,:;_-]+/g, '');
-  if (!/^[0-9a-fA-F]*$/.test(s)) return { ok: false, error: 'Bytes must be hex digits (spaces, commas or colons between bytes are fine)' };
-  if (s.length % 2) return { ok: false, error: 'Odd number of hex digits: every byte needs two' };
   const bytes = [];
-  for (let i = 0; i < s.length; i += 2) bytes.push(parseInt(s.slice(i, i + 2), 16));
+  for (const group of String(text ?? '').split(/[\s,:;_-]+/).filter(Boolean)) {
+    const prefixed = /^0x/i.test(group);
+    let digits = group.replace(/0x/gi, '');
+    if (!/^[0-9a-fA-F]*$/.test(digits) || (prefixed && !digits)) {
+      return { ok: false, error: 'Bytes must be hex digits (spaces, commas or colons between bytes are fine)' };
+    }
+    if (prefixed && digits.length === 1) digits = `0${digits}`;
+    if (digits.length % 2) return { ok: false, error: `Odd number of hex digits in "${group}": every byte needs two` };
+    for (let i = 0; i < digits.length; i += 2) bytes.push(parseInt(digits.slice(i, i + 2), 16));
+  }
   return { ok: true, bytes };
 }
 
@@ -633,4 +646,180 @@ export function inspectBytes(bytes, offset = 0) {
   row('unix ms u64 LE', 8, () => big(true, true));
   row('unix ms u64 BE', 8, () => big(false, true));
   return rows;
+}
+
+/* -------------------------------------------------------------- expressions */
+
+// C precedence, loosest first.
+const EXPR_LEVELS = [['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']];
+const EXPR_LIMIT = 1n << 128n;
+
+/**
+ * Integer expression such as `(1<<5) | 0x0F` or `~0 & 0xFFF0`. Operators: | ^ & << >> + - * / %,
+ * unary - + ~, parentheses, C precedence. Arithmetic is exact (no wrapping until the result is
+ * shown at a width); `/` and `%` truncate toward zero. A lone literal behaves like parseNumber.
+ */
+export function evalExpression(input) {
+  const text = String(input ?? '').trim();
+  if (/^[+-]?\s*[0-9A-Za-z_]*$/.test(text)) return parseNumber(text);
+  const tokens = text.match(/<<|>>|[|^&+\-*/%~()]|[0-9A-Za-z_]+|\S/g) || [];
+  let pos = 0;
+  let depth = 0;
+  const fail = (msg) => { throw new Error(msg); };
+  const check = (v) => (v >= EXPR_LIMIT || v <= -EXPR_LIMIT ? fail('A step of the expression is too large') : v);
+  const apply = (op, a, b) => {
+    if ((op === '<<' || op === '>>') && (b < 0n || b > 64n)) fail('Shift counts must be 0 to 64');
+    if ((op === '/' || op === '%') && b === 0n) fail('Division by zero');
+    switch (op) {
+      case '|': return a | b;
+      case '^': return a ^ b;
+      case '&': return a & b;
+      case '<<': return a << b;
+      case '>>': return a >> b;
+      case '+': return a + b;
+      case '-': return a - b;
+      case '*': return a * b;
+      case '/': return a / b;
+      default: return a % b;
+    }
+  };
+  const unary = () => {
+    const t = tokens[pos++];
+    if (t === undefined) fail('The expression ends too early');
+    if (++depth > 64) fail('The expression is nested too deeply');
+    let v;
+    if (t === '-') v = -unary();
+    else if (t === '+') v = unary();
+    else if (t === '~') v = ~unary();
+    else if (t === '(') {
+      v = level(0);
+      if (tokens[pos++] !== ')') fail('Missing ")"');
+    } else {
+      const p = parseNumber(t);
+      if (!p.ok) fail(`"${t}" is not a number (use 0x for hex)`);
+      v = p.value;
+    }
+    depth--;
+    return v;
+  };
+  const level = (i) => {
+    if (i === EXPR_LEVELS.length) return unary();
+    let v = level(i + 1);
+    while (EXPR_LEVELS[i].includes(tokens[pos])) {
+      const op = tokens[pos++];
+      v = check(apply(op, v, level(i + 1)));
+    }
+    return v;
+  };
+  try {
+    const value = level(0);
+    if (pos < tokens.length) fail(`Unexpected "${tokens[pos]}"`);
+    if (value > (1n << 64n) - 1n || value < -(1n << 63n)) fail('Out of the 64-bit range (-2^63 .. 2^64-1)');
+    return { ok: true, value, negative: value < 0n };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+/* --------------------------------------------------------------------- ALU */
+
+export const ARITH_OPS = ['add', 'sub', 'mul', 'div', 'mod'];
+
+/**
+ * Arithmetic or bitwise operation at a width with CPU-style flags.
+ * flags: z (result is zero), n (top bit set), c (unsigned carry, borrow or lost bit) and
+ * v (signed overflow); c or v is null where the operation does not define it.
+ * `signed` picks signed or unsigned division and remainder.
+ */
+export function aluOp(op, a, b, width, { signed = false } = {}) {
+  const u = toUnsigned(a, width);
+  const ub = toUnsigned(b, width);
+  const fits = (x) => x >= -(1n << BigInt(width - 1)) && x < 1n << BigInt(width - 1);
+  let result;
+  let c = null;
+  let v = null;
+  if (ARITH_OPS.includes(op)) {
+    const sa = toSigned(u, width);
+    const sb = toSigned(ub, width);
+    if (op === 'add') { result = u + ub; c = result >= modulus(width); v = !fits(sa + sb); }
+    else if (op === 'sub') { result = u - ub; c = u < ub; v = !fits(sa - sb); }
+    else if (op === 'mul') { result = u * ub; c = result >= modulus(width); v = !fits(sa * sb); }
+    else {
+      if (ub === 0n) return { ok: false, error: 'Division by zero' };
+      const [x, y] = signed ? [sa, sb] : [u, ub];
+      result = op === 'div' ? x / y : x % y;
+      if (signed && op === 'div') v = !fits(result);
+    }
+    result = toUnsigned(result, width);
+  } else {
+    const r = bitwiseOp(op, a, b, width);
+    if (!r.ok) return r;
+    result = r.result;
+    const n = op === 'shl' || op === 'shr' || op === 'sar' ? BigInt(b) : 0n;
+    if (n > 0n && n <= BigInt(width)) c = getBit(u, op === 'shl' ? BigInt(width) - n : n - 1n) === 1n;
+  }
+  return { ok: true, result, flags: { z: result === 0n, n: getBit(result, width - 1) === 1n, c, v } };
+}
+
+/* ----------------------------------------------------------- exact decimals */
+
+/** Every finite float is mantissa * 2^exp. */
+function binaryParts(d) {
+  const f = floatFormat(d.format);
+  const mant = d.expField === 0 ? d.mantField : d.mantField + (1n << BigInt(f.mbits));
+  return { mant: d.sign ? -mant : mant, exp: BigInt(d.unbiasedExponent - f.mbits) };
+}
+
+/** The full, unrounded decimal expansion of a decoded float. */
+export function exactDecimal(d) {
+  if (d.kind === 'nan') return 'NaN';
+  if (d.kind === 'infinity') return d.sign ? '-Infinity' : 'Infinity';
+  const sign = d.sign ? '-' : '';
+  const { mant, exp } = binaryParts(d);
+  const m = mant < 0n ? -mant : mant;
+  if (m === 0n) return `${sign}0`;
+  if (exp >= 0n) return sign + (m << exp).toString();
+  const places = Number(-exp);
+  const digits = (m * 5n ** -exp).toString().padStart(places + 1, '0');
+  const frac = digits.slice(-places).replace(/0+$/, '');
+  return sign + digits.slice(0, -places) + (frac ? `.${frac}` : '');
+}
+
+function ratioToNumber(num, den) {
+  if (num === 0n) return 0;
+  const mag = num < 0n ? -num : num;
+  const k = BigInt(64 + den.toString(2).length - mag.toString(2).length);
+  const q = Number(k >= 0n ? (mag << k) / den : mag / (den << -k));
+  const half = Math.trunc(Number(k) / 2);
+  const out = q * 2 ** -half * 2 ** -(Number(k) - half);
+  return num < 0n ? -out : out;
+}
+
+/**
+ * encodeFloat for typed text. `exact`, `error` and `relativeError` are measured against the
+ * decimal that was typed, not against the double JavaScript first reads it as (so 0.1 is
+ * reported as inexact in float64 too).
+ */
+export function encodeFloatText(key, text) {
+  const p = parseDecimal(text);
+  if (!p.ok) return p;
+  const enc = { ok: true, ...encodeFloat(key, p.value) };
+  const m = /^\s*([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?\s*$/.exec(String(text).replace(/_/g, ''));
+  if (!m || !(m[2] || m[3])) return enc;
+  const scale = Number(m[4] || 0) - (m[3] || '').length;
+  if (Math.abs(scale) > 5000) return enc;
+  const digits = BigInt((m[2] || '') + (m[3] || '')) * (m[1] === '-' ? -1n : 1n);
+  const num = scale > 0 ? digits * 10n ** BigInt(scale) : digits;
+  const den = scale < 0 ? 10n ** BigInt(-scale) : 1n;
+  if (enc.kind === 'infinity') return { ...enc, exact: false, error: null, relativeError: null, overflow: true };
+  const { mant, exp } = binaryParts(enc);
+  const sNum = exp >= 0n ? mant << exp : mant;
+  const sDen = exp >= 0n ? 1n : 1n << -exp;
+  const diff = sNum * den - num * sDen;
+  return {
+    ...enc,
+    exact: diff === 0n,
+    error: ratioToNumber(diff, sDen * den),
+    relativeError: num === 0n ? null : ratioToNumber(diff, sDen * (num < 0n ? -num : num)),
+  };
 }

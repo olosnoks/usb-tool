@@ -9,7 +9,7 @@
  */
 import {
   DecodeError, toHex, utf8Strict, utf8Encode, formatFloat, halfToNumber, makeNode,
-  shiftOffsets, MAX_SAFE, normInt, readBigUint, parseHex,
+  shiftOffsets, MAX_SAFE, normInt, readBigUint, parseHex, setKey,
 } from './bytes.js';
 
 const MAX_DEPTH = 256;
@@ -156,7 +156,7 @@ function readItem(ctx, depth) {
       const obj = {};
       for (const p of pairs) {
         const key = typeof p.k.js === 'string' ? p.k.js : p.k.value;
-        obj[key] = p.v.js;
+        setKey(obj, key, p.v.js);
       }
       const node = finish(start, ctx, 'map', diag, obj);
       node.children = children;

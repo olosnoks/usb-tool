@@ -6,9 +6,12 @@
  * Address handling (documented because it is easy to get wrong):
  *  - Frame 0 (the PC / MEPC / epc1 / abort PC) is the exact faulting instruction: it is
  *    looked up as-is.
- *  - Return addresses (Backtrace entries after the first, A0 on Xtensa, RA on RISC-V,
- *    the ESP8266 call0 return) point just after a call, so they are mapped back to the
- *    call site before lookup:
+ *  - ESP-IDF's Xtensa "Backtrace:" line is already converted by the chip to call-site
+ *    addresses (window bits cleared, minus 3), so those entries are looked up as printed,
+ *    as idf.py monitor does. Its first entry is PC-3: the exact PC register is used.
+ *  - Raw return addresses (A0 on Xtensa, RA on RISC-V, and any Backtrace entry still
+ *    carrying window bits, 0x8.../0xC...) point just after a call, so they are mapped
+ *    back to the call site before lookup:
  *      Xtensa (windowed ABI):  site = ((ra & 0x3FFFFFFF) | 0x40000000) - 3
  *        (the top two bits of a windowed return address carry the call size; code lives
  *        at 0x40000000+, so they are replaced, and the 3-byte call instruction is backed up)
@@ -23,9 +26,10 @@
 
 import { parseElf } from './espBacktrace/elf.js';
 import { parseDebugLine, lookupLine } from './espBacktrace/dwarfLine.js';
-import { parsePanic, extractLatestPanic, explainCause, ESP32_RESET_CAUSES, ESP8266_RESET_CAUSES } from './espBacktrace/panic.js';
+import { parsePanic, extractLatestPanic, explainCause, normalizeCrashText, splitPanics, splitCores, ESP32_RESET_CAUSES, ESP8266_RESET_CAUSES } from './espBacktrace/panic.js';
+import { demangle } from './espBacktrace/demangle.js';
 
-export { parseElf, parseDebugLine, lookupLine, parsePanic, extractLatestPanic, explainCause, ESP32_RESET_CAUSES, ESP8266_RESET_CAUSES };
+export { parseElf, parseDebugLine, lookupLine, parsePanic, extractLatestPanic, explainCause, normalizeCrashText, splitPanics, splitCores, demangle, ESP32_RESET_CAUSES, ESP8266_RESET_CAUSES };
 
 const MAX_CANDIDATES = 64;
 
@@ -100,7 +104,8 @@ function symbolize(prepared, addr) {
   const sym = prepared.elf.symbolAt(addr);
   const ln = prepared.lines ? lookupLine(prepared.lines, addr) : null;
   return {
-    func: sym ? sym.name : null,
+    func: sym ? demangle(sym.name) : null,
+    mangled: sym && demangle(sym.name) !== sym.name ? sym.name : null,
     offset: sym ? sym.offset : null,
     file: ln ? ln.file : null,
     line: ln ? ln.line : null,
@@ -110,8 +115,8 @@ function symbolize(prepared, addr) {
 
 function buildFrames(panic, prepared) {
   const frames = [];
-  const add = (role, pc, isReturn) => {
-    const lookup = isReturn ? callSiteFor(panic.arch, pc) : pc;
+  const add = (role, pc, isReturn, exact) => {
+    const lookup = exact ?? (isReturn ? callSiteFor(panic.arch, pc) : pc);
     frames.push({ index: frames.length, role, pc, lookup, ...symbolize(prepared, lookup) });
   };
   const regVal = (name) => {
@@ -120,7 +125,11 @@ function buildFrames(panic, prepared) {
   };
 
   if (panic.backtrace.length) {
-    panic.backtrace.forEach((f, i) => add(i === 0 ? 'PC' : 'return', f.pc, i > 0));
+    const exactPc = regVal('PC');
+    panic.backtrace.forEach((f, i) => {
+      if (i === 0) add('PC', f.pc, false, exactPc !== null && (exactPc - f.pc === 3 || exactPc === f.pc) ? exactPc : undefined);
+      else add('return', f.pc, f.pc >= 0x80000000);
+    });
     return frames;
   }
   if (panic.abortPc !== null && panic.abortPc !== undefined) add('abort PC', panic.abortPc, false);
@@ -135,6 +144,33 @@ function buildFrames(panic, prepared) {
     if (ra) add('RA (return address)', ra, true);
   }
   return frames;
+}
+
+const MEMORY_FAULT = /load|store|fetch|access|prohibited|misalign|page fault/i;
+
+/** What the faulting address itself suggests, for memory-access crashes only. */
+export function faultHint(causeName, addr) {
+  if (addr === null || addr === undefined || !MEMORY_FAULT.test(causeName || '')) return '';
+  const h = (addr >>> 0).toString(16).padStart(8, '0');
+  if (addr < 0x1000) return addr === 0
+    ? 'The address is 0: a NULL pointer was used.'
+    : `The address is just above 0: a member or array element (offset ${addr} bytes) was reached through a NULL pointer.`;
+  if (addr >= 0xfffff000) return 'The address is just below 0: often -1 ("not found") or NULL minus an offset used as a pointer.';
+  if (/^(fefefe|cecece)/.test(h)) return 'This is a heap poisoning pattern: 0xfefefefe is freed memory, 0xcececece is memory never written after malloc.';
+  if (/^a5a5a5/.test(h)) return '0xa5a5a5a5 is the FreeRTOS stack fill pattern: an uninitialised stack value or an overflowed stack.';
+  if (/^baad/.test(h)) return 'This looks like a heap canary value: the heap may be corrupted.';
+  return '';
+}
+
+/** Symbol and line for an address typed by hand (the addr2line box). */
+export function lookupAddress(input, prepared, arch = prepared?.elf.arch) {
+  const m = /^\s*(?:0x)?([0-9a-f]{1,8})\s*$/i.exec(String(input || ''));
+  if (!m) return { error: 'Enter one hexadecimal address, up to 8 digits (for example 0x400d0104).' };
+  if (!prepared) return { error: 'Load the ELF first: the names come from it.' };
+  const typed = parseInt(m[1], 16) >>> 0;
+  const raw = arch === 'xtensa' && typed >= 0x80000000;
+  const addr = raw ? callSiteFor(arch, typed) : typed;
+  return { addr, hex: hex(addr), mapped: raw, ...symbolize(prepared, addr) };
 }
 
 /**
@@ -188,6 +224,7 @@ export function decodeBacktrace(panicInput, prepared = null) {
 
   const cause = panic.cause ? { ...panic.cause, explanation: explainCause(panic.cause.name) } : null;
   return {
+    faultHint: faultHint(cause?.name, panic.faultAddress),
     arch: panic.arch,
     kind: panic.kind,
     core: panic.core,
@@ -219,6 +256,7 @@ export function formatReport(result) {
   out.push(`ESP crash decode: ${result.arch}${result.chip ? ` (${result.chip})` : ''}, ${result.kind}`);
   if (result.cause) out.push(`Cause: ${result.cause.name}${result.cause.explanation ? ` - ${result.cause.explanation}` : ''}`);
   if (result.faultAddress !== null && result.faultAddress !== undefined) out.push(`Fault address (${result.faultRegister}): ${hex(result.faultAddress)}`);
+  if (result.faultHint) out.push(`Hint: ${result.faultHint}`);
   if (result.assert) out.push(`Assert: ${result.assert.file}:${result.assert.line} in ${result.assert.func}${result.assert.expr ? ` (${result.assert.expr})` : ''}`);
   if (result.reset) out.push(`Reset reason: ${result.reset.name}${result.reset.code !== undefined ? ` (code ${result.reset.code})` : ''}`);
   out.push('');

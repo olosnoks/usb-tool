@@ -2,111 +2,146 @@ export default {
   id: 'ism-decoder',
   toolId: 'ism-decoder',
   category: 'rf',
-  title: 'ISM Signal Decoder — 433 / 868 / 915 MHz IQ recordings, pulse analyzer and sensor decoders',
-  summary: 'Offline decoder for 433, 868 and 915 MHz ISM captures in .cu8, .cs8, .cs16, .complex16u and .cf32 IQ files. It finds pulses, guesses the modulation the way rtl_433 -A does, and decodes several weather-sensor and remote frames with checksum checks. Nothing needs a radio attached.',
-  tags: ['433 MHz', 'ISM band', 'rtl_433', 'OOK', 'IQ recording', 'pulse analyzer', 'weather sensor', 'EV1527', 'Manchester', 'PWM'],
-  readTime: '8 min read',
+  title: 'ISM Signal Decoder: analyzing 433 / 868 / 915 MHz IQ recordings',
+  summary: 'Step-by-step guide to the offline signal analysis bench: load an IQ recording, read the waveform and bursts, measure with cursors, check pulse timing and bit rows, read decoded weather sensors and export them.',
+  tags: ['433 MHz', 'ISM band', 'rtl_433', 'OOK', 'FSK', 'IQ recording', 'pulse analyzer', 'weather sensor', 'Manchester', 'PWM', 'PPM'],
+  readTime: '9 min read',
   content: `
 # ISM Signal Decoder
 
-The **ISM Signal Decoder** reads a recorded IQ capture from a software-defined radio and looks for the short, unlicensed transmissions sent by weather stations, doorbells, remote controls and tyre sensors in the 433, 868 and 915 MHz ISM bands. It works **offline**: you record the spectrum with another tool (for example rtl_sdr, or the HackRF Receiver IQ recorder), then load the file here. No radio has to be connected to this app.
+The **ISM Signal Decoder** is an offline signal analysis bench. It reads a recorded IQ capture from a software-defined radio, finds the short bursts that weather stations and other low-power devices send in the 433, 868 and 915 MHz bands, measures their timing and decodes several sensor protocols. It stands in for tools such as rtl_433 in analyzer mode and a desktop signal inspector.
 
-Everything runs in your browser. The file is read locally and is not uploaded.
+It reads files. It does not control a radio and it does not transmit. The file stays in your browser.
 
-## Supported files
+## What you need
+
+- A browser. No drivers, no USB permissions.
+- An IQ recording made with other software (for example rtl_sdr for an RTL-SDR, or the HackRF Receiver recorder in this app). Record only signals you are allowed to receive.
+- Or nothing at all: **Load example** opens a built-in recording so you can try every panel.
 
 | Extension | Sample format | Typical source |
 |---|---|---|
-| \`.cu8\` | unsigned 8-bit I/Q, centred on 127.5 | RTL-SDR raw unsigned 8-bit output (rtl_sdr, and the name rtl_433 uses) |
-| \`.cs8\` | signed 8-bit I/Q | HackRF (hackrf_transfer -r, or the HackRF Receiver IQ recorder) |
+| \`.cu8\` | unsigned 8-bit I/Q | RTL-SDR (rtl_sdr, rtl_433) |
+| \`.cs8\` | signed 8-bit I/Q | HackRF |
 | \`.cs16\` | signed 16-bit little-endian I/Q | many SDR tools |
-| \`.complex16u\` | unsigned 16-bit little-endian I/Q, centred on 32768 | some GNU Radio and SoapySDR dumps |
+| \`.complex16u\` | unsigned 16-bit little-endian I/Q | some GNU Radio and SoapySDR dumps |
 | \`.cf32\` | 32-bit float little-endian I/Q | GNU Radio, SDR++ |
 
-Files are limited to 64 MiB. Trim a longer capture or record at a lower sample rate. The analysis runs on the tab that loaded it, so a large file can take a few seconds to freeze the page.
+The size limit is 64 MiB.
 
-## Loading a recording
+## Load and analyze a recording
 
-1. Click **Load IQ recording** and choose the file.
-2. If the name follows the rtl_433 convention, the frequency and sample rate are filled in for you. For example \`g001_433.92M_250k.cu8\` gives 433.92 MHz at 250 kS/s. The format is taken from the extension.
-3. Check **Sample rate**. The presets are **250.0 kS/s** and **2.048 MS/s**; you can type any other rate. A wrong rate shifts every pulse width, so the decoders will reject frames.
-4. Pick the **Format** if the extension is not what the file really contains.
+1. Open the tool. The status lamp reads **No recording**.
 
-## Choosing a demodulation
+![The empty bench](/wiki/shots/ism-decoder-start.png)
 
-- **AM / OOK envelope** (default): the signal magnitude sqrt(I^2 + Q^2). Most ISM sensors and remotes are on-off keyed.
-- **FSK (FM discriminator)**: the phase change between samples. Use it for frequency-shift keyed signals. The app shows the discriminator and the resulting runs; it does not decode FSK frames.
+2. Click **Load IQ recording** and choose the file. A name in the rtl_433 style, such as \`g001_433.92M_250k.cu8\`, fills in the centre frequency and sample rate. The extension sets the format. If the name has no rate, a notice asks you to check the **Rate** box; the presets are 250.0 kS/s and 2.048 MS/s.
 
-The **Threshold position** slider sets where between the noise floor and the peak the level switch happens (default 0.5). The noise floor and the peak are measured in chunks of about 50 ms, so the threshold follows fading and drift. The amber line on the waveform is that threshold.
+![A recording loaded and waiting to be analyzed](/wiki/shots/ism-decoder-loaded.png)
 
-**Min pulse** drops glitches shorter than the given number of microseconds (default 30 us).
+3. Click **Analyze**. The information strip shows duration, sample count, peak level, noise floor, SNR and the share of clipped samples. Below it are the waveform, the burst list, the timing panel and the decoded messages.
 
-## The waveform
+![The analyzed recording](/wiki/shots/ism-decoder-analyzed.png)
 
-After **Analyze**, the waveform shows:
+4. If you change the format, rate, demodulation, threshold or minimum pulse, the lamp reads **Settings changed**. The results on screen still belong to the old settings until you click **Analyze** again. **Readings CSV** is disabled until then.
 
-- the envelope (cyan), drawn as the min and max per pixel,
-- the adaptive threshold (amber),
-- the detected mark pulses along the top (green).
+![Settings changed after an analysis](/wiki/shots/ism-decoder-stale.png)
 
-Use the zoom buttons and the position slider to move around. The status line shows the time window and samples per pixel.
+## Try the example recording
 
-## Pulse analyzer
+Click **Load example**. The file is synthesized by the app and holds four made-up weather sensors. The lamp reads **SAMPLE** and a banner says so for as long as it is loaded. It is not a capture from a radio.
 
-The analyzer follows the idea of rtl_433's \`-A\` option:
+![The example recording](/wiki/shots/ism-decoder-example.png)
 
-- **Histograms** of mark widths, gap widths and periods (mark + gap), grouped into clusters with a count and a min-max range.
-- **Modulation guess**:
-  - **OOK PWM**: the mark width carries the bit, and the period or the gap is fixed.
-  - **OOK PPM**: the gap width carries the bit, and the mark is fixed.
-  - **OOK Manchester**: every duration is a small multiple of one half-bit clock.
-  - **FSK PCM**: shown for FSK mode, as NRZ bits at the shortest run length.
-- **Limits**: the short and long widths, the slicing threshold, the half-bit clock and an estimate of the packet reset gap.
-- **Bit rows** in hex, one per packet, sliced with the guessed modulation.
+## Look at bursts and measure them
 
-Treat the guess as a starting point. Look at the histogram: a clean PWM or PPM signal has two or three tight clusters.
+1. A burst is a group of pulses with no gap longer than 8 ms. Each has a numbered flag above the waveform and a row in **Bursts**. Click a flag or a row to zoom to it.
+
+![Zoomed to the third burst](/wiki/shots/ism-decoder-burst.png)
+
+2. Zoom with the mouse wheel or the zoom buttons. Click the overview strip to jump, or drag the position slider. **Fit** shows the whole file again.
+3. Drag across the waveform to place cursors **A** and **B**. The line below shows the time between them, the same value as a rate in Hz, and the signal level under each cursor. **clear cursors** removes them.
+
+![Two cursors measuring part of a burst](/wiki/shots/ism-decoder-measure.png)
+
+On the waveform, the dashed line is the adaptive threshold and the green ticks under it are the detected pulses.
+
+## Work out the timing of an unknown signal
+
+1. Select a burst and open **Timing**. The panel names the detected coding and shows short and long widths, the slicing threshold, the half-bit clock and the reset gap. The histograms show pulse widths and gap widths; a clean signal has two or three narrow peaks. The dashed line marks the threshold.
+
+![Timing of the first burst](/wiki/shots/ism-decoder-timing.png)
+
+2. Open **Bits** to see each packet of the burst as hex and as bits grouped in bytes.
+
+![Demodulated bit rows of a Manchester burst](/wiki/shots/ism-decoder-bits.png)
+
+3. Press **All** to analyze the whole recording instead of one burst. A file with several different transmitters often reads as unknown there, which is why the burst view is the default.
+
+Codings the analyzer can suggest:
+
+- **OOK PWM**: the pulse width carries the bit.
+- **OOK PPM**: the gap width carries the bit.
+- **OOK Manchester**: every duration is one or two half-bit clocks.
+- **FSK PCM**: NRZ bits at the shortest run length (FSK mode).
+
+## Read the sensors and export
+
+1. **Decoded messages** lists each message with its time, protocol, ID, channel, battery, temperature, humidity, repeat count and check result. Click a row to zoom to its burst and see every field, every check, the raw row and the times it was seen.
+
+![A decoded message with its checks](/wiki/shots/ism-decoder-decoded.png)
+
+2. Click **Readings CSV** for one line per received sensor message. The columns are time_ms, protocol, id, channel, battery, temperature_c, humidity_pct and checks. Remote-control codes are not included in this file.
+3. Click **Export JSON** for the full analysis: settings, analyzer output, bit rows, decoded messages with checks and the pulse list.
+
+## FSK recordings
+
+Set **Demod** to **FSK** and click **Analyze**. A second lane shows the FM discriminator. Pulses are only taken where there is a carrier, and the slicing level is halfway between the two tones seen there, so a tuning offset does not spoil it. There are no FSK frame decoders: read the bit rows.
+
+![An FSK recording with the discriminator lane](/wiki/shots/ism-decoder-fsk.png)
+
+## Narrow windows
+
+In a narrow window the toolbar wraps and the panes stack.
+
+![The bench in a narrow window](/wiki/shots/ism-decoder-narrow.png)
+
+## Controls
+
+| Control | Meaning |
+|---|---|
+| Format | How the bytes of the file are read |
+| Rate | Samples per second used when the file was recorded |
+| Demod | AM / OOK (signal magnitude) or FSK (frequency) |
+| Threshold | Where the switching level sits between noise floor and peak (0.50 is halfway) |
+| Min pulse | Shorter glitches are dropped (default 30 us) |
 
 ## Device decoders
 
-Each decoder slices the pulses with its own timing and then searches the bit row for its frame. A frame is reported only when its checks pass, and each result lists every check. Identical repeats of one frame are counted (\`x3 repeat(s)\`).
-
-| Decoder | Modulation | Checks |
+| Decoder | Coding | Checks |
 |---|---|---|
-| Acurite 592TXR / Tower (message type 0x04) | PWM, 612 us period | byte sum of bytes 0 to 5, humidity range |
-| Ambient Weather F007TH | Manchester, 500 us half-bit | preamble 0x01 0x45, LFSR digest, humidity and temperature range |
-| Fine Offset WH2 / WH2A | PWM, 0xFF preamble | CRC-8 poly 0x31, type nibble |
-| Nexus / Rubicson temperature | PPM, 36-bit frame | constant nibble, humidity range, CRC-8 false-positive filter |
-| Prologue temperature / humidity | PPM, 36-bit frame | type nibble, humidity range |
-| EV1527 / PT2262 24-bit remote | PWM, 1280 us period, sync gap | none in the chip; reported as unverified |
+| Acurite 592TXR / Tower (type 0x04) | PWM | byte sum, humidity range |
+| Ambient Weather F007TH | Manchester | preamble, LFSR digest, ranges |
+| Fine Offset WH2 / WH2A | PWM | preamble, type, CRC-8 |
+| Nexus / Rubicson temperature | PPM | constant nibble, humidity range (no checksum in the protocol) |
+| Prologue temperature / humidity | PPM | type nibble, humidity range (no checksum in the protocol) |
+| EV1527 / PT2262 24-bit remote | PWM | none in the chip; reported as unverified |
 
-The fields table lists the decoded values: sensor ID, channel, battery state, temperature and humidity where the protocol carries them.
+## Limits
 
-Nexus, Prologue and EV1527 have no checksum in the protocol, so their results are structural or unverified, and the card says so.
-
-## Export
-
-**Export JSON** saves the analyzer output, the bit rows, every decoded device with its checks, and the pulse list (start time, mark and gap in microseconds, up to the first 50,000 pulses).
-
-## What it does not do
-
-- It does not transmit, and it does not control any radio.
-- It does not decode LaCrosse TX141x or Oregon Scientific v2.1 frames. Those rtl_433 decoders were not ported.
-- It does not decode FSK frames; FSK mode shows the discriminator and the bit runs only.
-- The decoders were tested against frames built from the same bit layouts, not against captures from real sensors. A specific sensor may need a polarity or timing adjustment. The checks are there so a wrong decode is rejected rather than shown as valid.
-- It does not read the hardware directly. Capture with another tool first.
+- Offline only: record with other software first.
+- No decoders for tyre-pressure sensors, LaCrosse TX141x or Oregon Scientific, and no FSK frame decoders.
+- The decoders were tested on frames synthesized from the same layouts, not on captures from real sensors. A real sensor may need a different polarity or timing.
+- A part of the recording with no signal at least about 12 dB above its noise floor is treated as noise.
+- The burst list shows the first 500 bursts and the pulse list is capped at 50,000 pulses.
+- Analysis runs on the page, so a large file can freeze it for a few seconds.
 
 ## Troubleshooting
 
-- **No pulses found**: lower the threshold slider, check the sample rate, and confirm the centre frequency matches the transmitter.
-- **Pulses found but no decodes**: look at the analyzer guess. If it says unknown, the timing may not match a supported protocol. Compare the widths with the decoder notes in the table above.
-- **Garbage bit rows**: the rate is probably wrong. A 2 MS/s capture loaded as 250 kS/s stretches every pulse by eight times.
-- **Very large file error**: the 64 MiB limit is there to keep the tab responsive. Capture a shorter window.
-- **Firefox or Safari**: the analysis is plain JavaScript and should work there. Recording the signal is a separate step with SDR software.
-
-## Related tools in this app
-
-- **HackRF Receiver** and the other HackRF panels can show the spectrum live and record IQ for later analysis.
-- **Packet Analyzer** and **Protocol Packet Lab** decode framed bytes from a serial or network source.
-- **Logic Analyzer** samples digital lines directly if you want to look at the raw demodulated signal.
+- **No bursts**: check the format and rate, confirm you tuned to the right frequency, and try a lower threshold. A very weak signal may be under the noise squelch: record again closer or with more gain.
+- **Clipped is high (amber)**: the gain was too high while recording. Lower it.
+- **Bursts but no match**: the protocol may not be supported. Read the widths on the Timing tab and the rows on the Bits tab.
+- **Garbage bit rows**: the sample rate is probably wrong, which scales every width.
+- **File over 64 MiB**: trim it or record at a lower rate.
 `,
 };

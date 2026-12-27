@@ -4,7 +4,7 @@ import {
 } from '../src/utils/meshtastic/protobuf.js';
 import { encodeFrame, FrameParser, START1, START2 } from '../src/utils/meshtastic/frames.js';
 import {
-  FromRadio, ToRadio, Data, Routing, Position, Config,
+  FromRadio, ToRadio, Data, Routing, Position, Config, User,
 } from '../src/utils/meshtastic/schema.js';
 import {
   buildWantConfigFrame, buildTextFrame, buildHeartbeatFrame, decodeFromRadioPayload,
@@ -12,6 +12,10 @@ import {
   summarizeNodes, summarizeChannels, configJson, nodeIdFromNum, numFromNodeId,
   coordFromI, BROADCAST_NUM, appendConsoleText,
 } from '../src/utils/meshtastic.js';
+import {
+  rangeBearing, formatDistance, compassPoint, projectNodes, filterSortNodes, loraSummary, presetChannelName,
+  keyLabel, listConversations, packetsToCsv,
+} from '../src/utils/meshtastic/view.js';
 
 // ---- helpers that build wire bytes by hand (independent of the encoder) ----------------
 
@@ -360,5 +364,105 @@ describe('node id helpers', () => {
     expect(nodeIdFromNum(0x1)).toBe('!00000001');
     expect(numFromNodeId('!a1b2c3d4')).toBe(0xa1b2c3d4);
     expect(numFromNodeId('nothex!')).toBeNull();
+  });
+});
+
+describe('session fixes', () => {
+  const text = (from, id, body, extra = {}) => ({ packet: { from, to: BROADCAST_NUM, id, ...extra, decoded: { portnum: 1, payload: new TextEncoder().encode(body) } } });
+
+  it('keeps messages across a re-sync and drops them for a different device', () => {
+    const first = createSession();
+    applyFromRadio(first, { my_info: { my_node_num: 1 } }, 0);
+    applyFromRadio(first, text(2, 9, 'kept'), 0);
+    const same = beginSync(() => 0.5, first).state;
+    applyFromRadio(same, { my_info: { my_node_num: 1 } }, 0);
+    expect(same.messages.map((m) => m.text)).toEqual(['kept']);
+    const other = beginSync(() => 0.5, same).state;
+    applyFromRadio(other, { my_info: { my_node_num: 7 } }, 0);
+    expect(other.messages).toEqual([]);
+    expect(other.packets).toEqual([]);
+  });
+
+  it('keeps one copy of a text heard twice and stamps it with rx_time', () => {
+    const state = createSession();
+    applyFromRadio(state, text(2, 9, 'hi', { rx_time: 100 }), 999000);
+    applyFromRadio(state, text(2, 9, 'hi', { rx_time: 100 }), 999500);
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0].time).toBe(100000);
+    expect(state.packets).toHaveLength(2);
+  });
+
+  it('records hops from hop_start and hop_limit', () => {
+    const state = createSession();
+    applyFromRadio(state, text(2, 1, 'x', { hop_start: 3, hop_limit: 1 }), 0);
+    expect(summarizeNodes(state, 0)[0].hopsAway).toBe(2);
+  });
+
+  it('does not create a node 0 from a position packet without a sender', () => {
+    const state = createSession();
+    const payload = encodeMessage(Position, { latitude_i: 10000000, longitude_i: 10000000 });
+    applyFromRadio(state, { packet: { decoded: { portnum: 3, payload } } }, 0);
+    expect(state.nodes.size).toBe(0);
+  });
+
+  it('redacts the Bluetooth PIN', () => {
+    expect(toJsonSafe({ bluetooth: { fixed_pin: 123456 } }).bluetooth.fixed_pin).toBe('[redacted]');
+  });
+});
+
+describe('view helpers', () => {
+  it('measures distance and bearing', () => {
+    const r = rangeBearing({ lat: 0, lon: 0 }, { lat: 0, lon: 1 });
+    expect(r.metres).toBeCloseTo(111195, -1);
+    expect(r.bearing).toBeCloseTo(90);
+    expect(formatDistance(r.metres)).toBe('111.2 km');
+    expect(compassPoint(350)).toBe('N');
+  });
+
+  it('keeps a mesh that straddles the 180 degree line together', () => {
+    const { points } = projectNodes([{ position: { lat: 0, lon: 179.999 } }, { position: { lat: 0, lon: -179.999 } }], 400, 400);
+    expect(points[1].x).toBeGreaterThan(points[0].x);
+    expect(points[1].x - points[0].x).toBeLessThan(320);
+  });
+
+  it('filters and sorts nodes with unknown values last', () => {
+    const rows = [{ longName: 'b', snr: null }, { longName: 'a', snr: -2 }, { longName: 'c', snr: 5 }]
+      .map((r) => ({ shortName: '', id: '', hwName: '', role: '', ...r }));
+    expect(filterSortNodes(rows, '', 'snr').map((r) => r.longName)).toEqual(['c', 'a', 'b']);
+    expect(filterSortNodes(rows, 'A', 'name')).toHaveLength(1);
+  });
+
+  it('names the preset and never shows key bytes', () => {
+    expect(loraSummary({ region: 1 })).toEqual({ region: 'US', preset: 'LONG_FAST' });
+    expect(presetChannelName({ modem_preset: 0 })).toBe('LongFast');
+    expect(keyLabel(32)).toBe('•••••••• AES-256');
+    expect(keyLabel(0)).toBe('no key');
+  });
+
+  it('separates channel threads from direct threads and counts unread', () => {
+    const list = listConversations([
+      { direct: false, channel: 1, direction: 'in', unread: true, time: 1 },
+      { direct: true, from: 5, to: 1, channel: 0, direction: 'in', time: 2 },
+      { direct: true, from: 1, to: 5, channel: 0, direction: 'out', time: 3 },
+    ], [{ index: 0, role: 1 }, { index: 1, role: 2 }, { index: 2, role: 0 }]);
+    expect(list.map((c) => [c.key, c.count, c.unread])).toEqual([['c0', 0, 0], ['c1', 1, 1], ['n5', 2, 0]]);
+  });
+
+  it('exports a packet CSV without message text and neutralises formulas', () => {
+    const state = createSession();
+    applyFromRadio(state, { packet: { from: 2, to: BROADCAST_NUM, id: 1, rx_snr: -3.5, decoded: { portnum: 1, payload: new TextEncoder().encode('secret words') } } }, 0);
+    applyFromRadio(state, { packet: { from: 3, to: 2, id: 2, decoded: { portnum: 4, payload: encodeMessage(User, { long_name: '=1+1' }) } } }, 0);
+    const csv = packetsToCsv(state.packets);
+    expect(csv).not.toContain('secret words');
+    expect(csv).toContain("'=1+1");
+    expect(csv).toContain(',-3.5,');
+  });
+});
+
+describe('node summaries', () => {
+  it('carries NodeInfo device metrics so the telemetry table can list them', () => {
+    const state = createSession();
+    applyFromRadio(state, { node_info: { num: 4, device_metrics: { battery_level: 50 } } }, 0);
+    expect(summarizeNodes(state, 0)[0].deviceMetrics).toEqual({ battery_level: 50 });
   });
 });

@@ -1,0 +1,162 @@
+Memory Configuration
+
+Name             Origin             Length             Attributes
+FLASH            0x0000000008000000 0x0000000000080000 xr
+RAM              0x0000000020000000 0x0000000000020000 xrw
+*default*        0x0000000000000000 0xffffffffffffffff
+
+Linker script and memory map
+
+.isr_vector     0x08000000 0x188
+ .isr_vector
+                0x08000000 0x188 build/startup.o
+                0x08000000                g_pfnVectors
+
+.text           0x08000188 0x1c76c
+ .text._ZN3net4Mqtt7publishEPKcS2_
+                0x08000188 0x1d00 build/mqtt.o
+                0x08000188                _ZN3net4Mqtt7publishEPKcS2_
+ .text._ZN3net4Mqtt4loopEv
+                0x08001e88 0x1100 build/mqtt.o
+                0x08001e88                _ZN3net4Mqtt4loopEv
+ .text._ZN3net10TlsSession9handshakeEv
+                0x08002f88 0x3800 build/tls.o
+                0x08002f88                _ZN3net10TlsSession9handshakeEv
+ .text.mbedtls_ssl_read
+                0x08006788 0x2400 lib/libmbedtls.a(ssl_tls.o)
+                0x08006788                mbedtls_ssl_read
+ .text.mbedtls_x509_crt_parse
+                0x08008b88 0x2c00 lib/libmbedtls.a(x509_crt.o)
+                0x08008b88                mbedtls_x509_crt_parse
+ .text.mbedtls_aes_crypt_cbc
+                0x0800b788 0x1400 lib/libmbedtls.a(aes.o)
+                0x0800b788                mbedtls_aes_crypt_cbc
+ .text.mbedtls_sha256_update
+                0x0800cb88 0xc00 lib/libmbedtls.a(sha256.o)
+                0x0800cb88                mbedtls_sha256_update
+ .text._ZN3app7Display6renderEv
+                0x0800d788 0x3e00 build/display.o
+                0x0800d788                _ZN3app7Display6renderEv
+ .text._ZN3app7Display9drawChartEPKf
+                0x08011588 0x1a00 build/display.o
+                0x08011588                _ZN3app7Display9drawChartEPKf
+ .text._ZN3app6Sensor4readEv
+                0x08012f88 0xb00 build/sensor.o
+                0x08012f88                _ZN3app6Sensor4readEv
+ .text._ZN3app6SensorC1Ev
+                0x08013a88 0x280 build/sensor.o
+                0x08013a88                _ZN3app6SensorC1Ev
+ .text._ZN3app9Scheduler3runEv
+                0x08013d08 0xe00 build/scheduler.o
+                0x08013d08                _ZN3app9Scheduler3runEv
+ .text.main
+                0x08014b08 0x700 build/main.o
+                0x08014b08                main
+ .text._printf_float
+                0x08015208 0x1c00 lib/libc_nano.a(nano-vfprintf_float.o)
+                0x08015208                _printf_float
+ .text._vfprintf_r
+                0x08016e08 0x1100 lib/libc_nano.a(nano-vfprintf.o)
+                0x08016e08                _vfprintf_r
+ .text._malloc_r
+                0x08017f08 0x400 lib/libc_nano.a(nano-mallocr.o)
+                0x08017f08                _malloc_r
+ .text.memcpy
+                0x08018308 0x140 lib/libc_nano.a(memcpy.o)
+                0x08018308                memcpy
+ .text.__aeabi_dmul
+                0x08018448 0x4d0 lib/libgcc.a(_muldivdf3.o)
+                0x08018448                __aeabi_dmul
+ .text.__aeabi_dadd
+                0x08018918 0x37c lib/libgcc.a(_addsubdf3.o)
+                0x08018918                __aeabi_dadd
+ .text.xTaskIncrementTick
+                0x08018c94 0x900 lib/libfreertos.a(tasks.o)
+                0x08018c94                xTaskIncrementTick
+ .text.vTaskSwitchContext
+                0x08019594 0x480 lib/libfreertos.a(tasks.o)
+                0x08019594                vTaskSwitchContext
+ .text.xQueueGenericSend
+                0x08019a14 0x7c0 lib/libfreertos.a(queue.o)
+                0x08019a14                xQueueGenericSend
+ .text.HAL_UART_IRQHandler
+                0x0801a1d4 0xb00 build/hal_uart.o
+                0x0801a1d4                HAL_UART_IRQHandler
+ .text.HAL_I2C_Master_Transmit
+                0x0801acd4 0x760 build/hal_i2c.o
+                0x0801acd4                HAL_I2C_Master_Transmit
+ .text.HAL_RCC_OscConfig
+                0x0801b434 0xc80 build/hal_rcc.o
+                0x0801b434                HAL_RCC_OscConfig
+ .text._ZN3app6Logger5writeEPKc
+                0x0801c0b4 0x840 build/logger.o
+                0x0801c0b4                _ZN3app6Logger5writeEPKc
+
+.rodata         0x0801c8f4 0x2ae90
+ .rodata.font_roboto_24
+                0x0801c8f4 0x9800 build/fonts.o
+                0x0801c8f4                font_roboto_24
+ .rodata.font_roboto_48_digits
+                0x080260f4 0x5800 build/fonts.o
+                0x080260f4                font_roboto_48_digits
+ .rodata.ca_bundle_pem
+                0x0802b8f4 0x6000 build/tls.o
+                0x0802b8f4                ca_bundle_pem
+ .rodata.icon_weather_atlas
+                0x080318f4 0x8800 build/icons.o
+                0x080318f4                icon_weather_atlas
+ .rodata._ZL12web_index_gz
+                0x0803a0f4 0x4800 build/web.o
+                0x0803a0f4                _ZL12web_index_gz
+ .rodata.boot_logo_rgb565
+                0x0803e8f4 0x5000 build/display.o
+                0x0803e8f4                boot_logo_rgb565
+ .rodata.mbedtls_cipher_tables
+                0x080438f4 0x2240 lib/libmbedtls.a(aes.o)
+                0x080438f4                mbedtls_cipher_tables
+ .rodata._ZTVN3app7DisplayE
+                0x08045b34 0x50 build/display.o
+                0x08045b34                _ZTVN3app7DisplayE
+ .rodata.str_messages
+                0x08045b84 0x1c00 build/main.o
+                0x08045b84                str_messages
+
+.data           0x20000000 0x2e8 load address 0x08047784
+ .data.SystemCoreClock
+                0x20000000 0x4 build/system.o
+                0x20000000                SystemCoreClock
+ .data._ZN3net12_GLOBAL__N_16configE
+                0x20000004 0x280 build/mqtt.o
+                0x20000004                _ZN3net12_GLOBAL__N_16configE
+ .data.impure_data
+                0x20000284 0x60 lib/libc_nano.a(impure.o)
+                0x20000284                impure_data
+ .data.uxTopReadyPriority
+                0x200002e4 0x4 lib/libfreertos.a(tasks.o)
+                0x200002e4                uxTopReadyPriority
+
+.bss            0x200002e8 0x1ae30
+ .bss.ucHeap
+                0x200002e8 0xa000 lib/libfreertos.a(heap_4.o)
+                0x200002e8                ucHeap
+ .bss._ZL11framebuffer
+                0x2000a2e8 0x9600 build/display.o
+                0x2000a2e8                _ZL11framebuffer
+ .bss._ZN3net10TlsSession9rx_bufferE
+                0x200138e8 0x4000 build/tls.o
+                0x200138e8                _ZN3net10TlsSession9rx_bufferE
+ .bss._ZL8log_ring
+                0x200178e8 0x2000 build/logger.o
+                0x200178e8                _ZL8log_ring
+ .bss.huart1
+                0x200198e8 0x90 build/hal_uart.o
+                0x200198e8                huart1
+ .bss._ZN3app9scheduler_E
+                0x20019978 0x120 build/scheduler.o
+                0x20019978                _ZN3app9scheduler_E
+ .bss.sensor_history
+                0x20019a98 0x1680 build/sensor.o
+                0x20019a98                sensor_history
+
+.debug_info     0x00000000 0x6a4c0
+ .debug_info    0x00000000 0x6a4c0 build/main.o

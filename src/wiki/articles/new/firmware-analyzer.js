@@ -2,73 +2,139 @@ export default {
   id: 'firmware-analyzer',
   toolId: 'firmware-analyzer',
   category: 'analysis',
-  title: 'Firmware Image Analyzer — signature scan, entropy, strings, hex and carving',
-  summary: 'A binwalk-style offline analyzer. It finds known headers (U-Boot, device tree and FIT, SquashFS, UBI/UBIFS, JFFS2, ext, gzip, xz, zstd, ELF, PE, ESP32 and more) in a firmware image, parses and checks them, and gives an entropy profile, strings, a hex view, carving and gzip/zlib decompression. Nothing is uploaded.',
-  tags: ['firmware', 'binwalk', 'signature scan', 'entropy', 'carving', 'U-Boot', 'uImage', 'SquashFS', 'UBI', 'JFFS2', 'ESP32', 'hex viewer', 'strings', 'decompress'],
-  readTime: '8 min read',
+  title: 'Firmware Image Analyzer — signature scan, file map, entropy, strings, hex and carving',
+  summary: 'An offline firmware scanner in the style of binwalk with a GUI. It finds known headers, draws them on a to-scale map of the file, grades each hit, and gives an entropy graph, a strings table, byte search, a linked hex pane, carving and gzip/zlib decompression. Nothing is uploaded.',
+  tags: ['firmware', 'binwalk', 'signature scan', 'entropy', 'carving', 'U-Boot', 'uImage', 'SquashFS', 'UBI', 'JFFS2', 'ESP32', 'hex viewer', 'strings', 'search', 'decompress'],
+  readTime: '10 min read',
   content: `
 # Firmware Image Analyzer
 
-The **Firmware Image Analyzer** opens a firmware image (or any binary) and tells you what is inside it. It scans every byte offset for known file-format signatures, parses the header of each match and checks it where the format allows, then offers an entropy profile, a strings list, a hex view, carving and decompression. Everything runs in your browser on the file you choose. Nothing is uploaded.
+The **Firmware Image Analyzer** opens a firmware image, or any binary, and shows what is inside it. It stands in for a signature scanner such as binwalk together with its graphical front ends: a map of the file, a table of detected structures, an entropy graph, strings, and a hex pane that follows your selection.
 
-It is an analysis aid, not an unpacker. It does not extract filesystems or unpack archives into a tree. Carve a region you care about, then run the normal tools on it (for example \`unsquashfs\`, \`ubireader\` or \`7z\`).
+It is an analysis aid, not an unpacker. It does not extract filesystems into a tree. Carve the region you care about, then run the usual tools on it (for example \`unsquashfs\`, \`ubireader\` or \`7z\`).
+
+## What you need
+
+- A firmware file you are allowed to analyze: a vendor update or your own flash dump, up to 64 MiB.
+- A current Chromium, Firefox or Safari. Decompression needs \`DecompressionStream\` (Chromium 80+, Firefox 113+, Safari 16.4+).
+- No hardware, drivers or permissions. The file is read in the browser and never uploaded.
+
+## How to scan an image
+
+1. Open the tool. Drop a file on it, or press **Choose firmware file**.
+
+![The empty analyzer](/wiki/shots/firmware-analyzer-start.png)
+
+2. To explore without a file, press **Load example**. It builds a made-up router image, and the banner and the **SAMPLE** lamp say so. The **File map** draws each region to scale, with the entropy of the file under it. The table lists offset, type and description, size and confidence.
+
+![The example image after scanning](/wiki/shots/firmware-analyzer-loaded.png)
+
+3. Click a region on the map or a row in the table. The inspector shows every header field, and the hex pane jumps there with the region shaded green.
+
+![A SquashFS filesystem selected](/wiki/shots/firmware-analyzer-select.png)
+
+## How to carve a region
+
+1. Select the hit, then press **Carve selected** at the top (or **Carve** in the inspector). The browser downloads the region and a line states the range and how its end was chosen.
+
+![Confirmation after carving](/wiki/shots/firmware-analyzer-carve.png)
+
+The end is the size the header states. Without one, it is the next hit, else the end of the file. Heuristic matches do not count as the next hit for a verified structure. **Scan region** analyzes the same bytes as an image of their own; **Back** returns.
+
+## How to find compressed or encrypted areas
+
+1. Open **Entropy**. Green is below 6 bits per byte, amber is 6 to 7.5, red is 7.5 and above. Click the plot or a row in the region table to see those bytes. You can change the block size; blocks under 1024 bytes read low and seldom reach red.
+
+![Entropy graph and high-entropy regions](/wiki/shots/firmware-analyzer-entropy.png)
+
+## How to work with strings
+
+1. Open **Strings**, set the minimum length and encodings (ASCII, UTF-16LE), and press **Extract strings**.
+
+![Extracted strings](/wiki/shots/firmware-analyzer-strings.png)
+
+2. Press **Credentials**, **URLs**, **IP addresses** or **Paths** to narrow the list, or type in the filter. Click a string to highlight its bytes in the hex pane. **Export all (TXT)** saves every string, including any secrets, so handle that file with care.
+
+![A password line highlighted in the hex pane](/wiki/shots/firmware-analyzer-credentials.png)
+
+These categories are pattern matches. They miss things and they pick up false positives. String text and search terms are never written to the Session Log.
+
+## How to search for bytes or text
+
+1. Open **Search**, choose **Text** (exact, case-sensitive) or **Hex bytes**, and press **Find**. In hex, \`??\` matches any byte, for example \`1f 8b ?? 00\`. Click a match to see it.
+
+![Search results with the first match highlighted](/wiki/shots/firmware-analyzer-search.png)
+
+## How to decompress a stream
+
+1. Select a gzip or zlib hit and press **Decompress** in the inspector. You can also open the **Decompress** tab and type any offset, including for raw deflate. If other data follows the stream, the tool says so and still keeps the output.
+
+![Decompressed kernel output](/wiki/shots/firmware-analyzer-decompress.png)
+
+2. Press **Download output**, or **Scan output** to run the whole analysis on the decompressed bytes. The path at the top shows where you are, and **Back** returns to the parent.
+
+![Scanning the decompressed output finds a device tree inside](/wiki/shots/firmware-analyzer-scan-output.png)
+
+## How to save a report
+
+1. Open **Report** and download JSON or Markdown. It holds the hits, their fields and notes, the entropy summary and the string count, but no image bytes and no string text. Header fields, such as an Android kernel command line, are included.
+
+![Markdown report preview](/wiki/shots/firmware-analyzer-report.png)
+
+On a narrow window the panes stack.
+
+![Narrow layout](/wiki/shots/firmware-analyzer-narrow.png)
+
+## Controls
+
+| Control | What it does |
+|---|---|
+| Open image / drop a file | Loads and scans a file |
+| Load example | Builds the made-up sample image |
+| Cancel | Stops a scan, entropy pass or string extraction |
+| File map | To-scale regions; low-confidence hits are left off when better ones exist, and very dense images are thinned |
+| Hide low confidence | Removes heuristic and failed-checksum rows from the table |
+| Hex pane | Type an offset (decimal or 0x) and press Enter, page back and forward, 256 to 4096 bytes |
+
+## Confidence
+
+| Level | Meaning |
+|---|---|
+| high | A CRC or checksum was verified (uImage, tar, 7z, xz header, Intel HEX, a valid partition table MD5) |
+| medium | The header parses and its fields are plausible, but nothing was verified |
+| low | A heuristic match (zlib, LZMA, ARM vectors), or a stored checksum that does not match |
 
 ## What it recognises
 
-Signatures are grouped by category. A hit is reported only when its header parses and passes the checks the format provides (CRC, reserved bits, sizes, checksums). Entries marked **heuristic** are weaker: a few bytes plus plausibility checks. Treat those as hints.
-
 | Category | Formats |
 |---|---|
-| Boot and firmware headers | U-Boot uImage (header CRC and data CRC), device tree blob and FIT image, TRX (Broadcom), Android boot image, ESP32 application image, ESP-IDF partition table |
-| Filesystems | SquashFS 4 (little and big endian), CramFS, JFFS2 nodes, UBI erase-counter and volume headers, UBIFS nodes (superblock fields), ext2/3/4 superblock |
-| Compression | gzip, xz (stream header CRC), zstd, bzip2, LZ4 frame, zlib (heuristic), LZMA "alone" header (heuristic) |
-| Containers and archives | ZIP local file header, 7z (start header CRC), tar (ustar checksum), CPIO newc |
-| Executables and images | ELF (class, machine and section table size), PE/COFF (MZ and PE signature), ARM exception vector table (heuristic), PNG |
-| Keys and certificates | PEM certificates, CRLs, public keys and private keys (flagged as sensitive), SSH public keys (RSA, Ed25519, ECDSA) |
-| Text encodings | Intel HEX (every record checksum must be valid) |
+| Boot and firmware headers | U-Boot uImage, device tree blob and FIT image, TRX, Android boot image, ESP32 application image, ESP-IDF partition table |
+| Filesystems | SquashFS 4, CramFS, JFFS2 nodes, UBI headers, UBIFS nodes, ext2/3/4 superblock |
+| Compression | gzip, xz, zstd, bzip2, LZ4 frame, zlib (heuristic), LZMA alone (heuristic) |
+| Containers | ZIP local header, 7z, tar (ustar), CPIO newc |
+| Executables and images | ELF, PE, ARM vector table (heuristic), PNG |
+| Keys and certificates | PEM certificates and keys (private keys flagged), SSH public keys |
+| Text encodings | Intel HEX |
 
-Each hit shows its offset in hex and decimal, its type, its parsed size where the header gives one, and the header fields (for example the uImage name, load and entry addresses, the SquashFS compression, or the ESP32 chip and app version).
+## Limits
 
-## Using it
-
-1. Click **Choose firmware file** or drop a file on the page. Files up to 64 MiB are accepted.
-2. The scan runs in chunks so the page stays responsive. **Cancel** stops it.
-3. Read the **Signatures** tab. Filter by any text. Click a row to select it, then:
-   - **Hex** opens the hex view at that offset.
-   - **Carve** downloads the bytes of the hit. The end is the parsed size when the header states one, otherwise the next hit, otherwise the end of the file. The status line says which rule applied.
-   - **Decompress** (gzip and zlib hits) opens the Decompress tab at that offset.
-4. **Entropy** draws the entropy of each block: green is structured data, amber is mixed, red (7.5 bits per byte and above) is likely compressed or encrypted. Click the plot, or a red region, to open that block in the hex view.
-5. **Strings** extracts ASCII runs and UTF-16LE runs of at least the minimum length (default 6). Filter the list, export all of it as text, or click an offset to jump to it.
-6. **Hex view** shows 256 to 4096 bytes at any offset. Type an offset as decimal or with a 0x prefix.
-7. **Decompress** runs gzip, zlib or raw deflate from an offset, using the browser's built-in decompressor. If the stream is damaged or has trailing bytes you still get the output produced so far, with the reason it stopped. Download it to inspect it.
-8. **Report** downloads the analysis as JSON or Markdown. The report has the hits, their fields and notes, the entropy summary and high-entropy regions, and the string count. It does not include the image bytes or the string text.
-
-## Browser requirements
-
-- Any current Chromium, Firefox or Safari. Decompression uses \`DecompressionStream\`, which needs a recent browser (Chromium 80+, Firefox 113+, Safari 16.4+). The rest of the tool works without it.
-- No hardware, drivers, or special permissions are needed. The file is read with the normal file picker or drag and drop.
-
-## Limits: what it does NOT do
-
-- It does not unpack filesystems, extract archive contents, or follow fragmented data. Carving takes a contiguous range.
-- It does not decrypt anything. Encrypted or compressed regions show high entropy; the tool cannot tell you what is in them.
-- The header checks are shallow. A hit means a header parses and passes its own checks. It does not prove the rest of the file is intact.
-- The TRX CRC and the UBI and UBIFS node CRCs are shown but not recomputed.
-- The ESP32 image size is computed from the segment headers; Android boot image size uses the v0 layout and does not count v1+ trailing sections.
-- The ARM vector table check is heuristic and only matches the common LDR PC or B forms in the first eight words.
-- Scans cap the number of hits per signature (for example 2000 for heuristic matches and 5000 for JFFS2 and UBIFS nodes). The Signatures tab says when a cap was reached.
-- It reads the whole file into memory. Very large images (over 64 MiB) are refused.
+- It does not unpack filesystems or archives, or follow fragmented data. Carving takes one contiguous range.
+- It does not decrypt anything. High entropy cannot tell compression from encryption.
+- A hit means a header parses and passes its own checks, not that the rest is intact.
+- The TRX CRC and the UBI and UBIFS node CRCs are not recomputed.
+- Android boot image size uses the v0 layout and does not count later trailing sections.
+- Scans cap the hits per signature, and the table says when a cap was reached. Strings stop at 20000 and search at 1000 matches.
+- The whole file is held in memory, so files over 64 MiB are refused.
 
 ## Troubleshooting
 
-- **No hits on a firmware you know is valid.** Many firmware files are a vendor wrapper around the real image, or are encrypted. Check the entropy tab: a flat red plot means the content is compressed or encrypted and no header can be read.
-- **Many heuristic hits.** These come from short byte patterns (zlib, LZMA, ARM vectors) and can appear by chance in compressed data. Use the filter and check the parsed fields.
-- **Decompress reports "Partial".** The stream is truncated, has a bad checksum, or has data after its end. The output shown is what was decoded before the error.
-- **Strings list is empty.** Lower the minimum length, or enable both ASCII and UTF-16LE.
-- **Page is slow with a large file.** Scans and entropy run in chunks, but a 64 MiB image still takes a few seconds. Larger block sizes make the entropy plot quicker.
+- **No hits.** Many vendor files are wrapped or encrypted. A flat red entropy graph means no header can be read.
+- **Many low-confidence hits.** Short patterns occur by chance in compressed data. Tick **Hide low confidence**.
+- **Decompression stopped early.** If the message does not mention following data, the stream is damaged or truncated and the output may be partial.
+- **Empty strings list.** Lower the minimum length and enable both encodings.
 
-## Related tools in this app
+## Related tools
 
-- **Hash & HMAC Calculator** checks a file against a known digest. Use it to confirm a firmware file matches its published hash before you analyze it.
+The **Hash & HMAC Calculator** checks a downloaded firmware file against its published digest.
 `,
 };
