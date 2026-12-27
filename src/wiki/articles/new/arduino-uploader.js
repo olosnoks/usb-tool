@@ -3,15 +3,21 @@ export default {
   toolId: 'arduino-uploader',
   category: 'core',
   title: 'Arduino Bootloader Uploader — write sketches through the board\'s own bootloader',
-  summary: 'Uploads a compiled sketch (.hex or .bin) to an Arduino Uno, Nano, Pro Mini, Leonardo, Micro or Pro Micro through the bootloader already on the board, over its own Web Serial port. It writes, reads every page back to compare, and can read the flash back out to a file.',
-  tags: ['Arduino', 'bootloader', 'Optiboot', 'Caterina', 'STK500', 'AVR109', 'Uno', 'Nano', 'Leonardo', 'Pro Micro', 'flash', 'Intel HEX', 'Web Serial'],
-  readTime: '6 min read',
+  summary: 'Uploads a compiled sketch (.hex or .bin) to an Arduino Uno, Nano, Pro Mini, Leonardo, Micro or Pro Micro through the bootloader already on the board, over its own Web Serial port. It writes and verifies page by page, can verify a board against a file without writing, and reads the flash back out to a .bin or .hex.',
+  tags: ['Arduino', 'bootloader', 'Optiboot', 'Caterina', 'STK500', 'AVR109', 'Uno', 'Nano', 'Leonardo', 'Pro Micro', 'flash', 'Intel HEX', 'Web Serial', 'avrdude', 'verify'],
+  readTime: '7 min read',
   content: `
 # Arduino Bootloader Uploader
 
-The **Arduino Bootloader Uploader** puts a sketch onto an Arduino board using the bootloader that is already there. It needs no programmer and no ISP wiring. It opens its own serial port, which is separate from the Serial Monitor or the shared serial connection in this app, so you can keep another tool connected to something else.
+The **Arduino Bootloader Uploader** puts a compiled sketch onto an Arduino board through the bootloader that is already there. It stands in for the upload button and output panel of the Arduino IDE, or an avrdude front end: pick a board, open a .hex, upload, verify, read back. It needs no programmer and no ISP wiring. It opens its own serial port, separate from the shared serial connection in this app.
 
-It does the same job as the Arduino IDE's upload button for these boards, and it reads the flash back so you can check the result or keep a backup.
+## What you need
+
+- **Chrome or Edge on desktop**, from \`https://\` or \`localhost\`. Web Serial is not available in Firefox or Safari.
+- A supported board and a USB data cable (some cables only carry power).
+- Clone boards often use a **CH340** USB-serial chip. Windows may need its driver before a COM port appears.
+- A compiled sketch: in the Arduino IDE use **Sketch > Export Compiled Binary** and take the .hex (not the one with "with_bootloader" in its name).
+- The Arduino IDE's Serial Monitor, and anything else using the port, closed.
 
 ## Supported boards
 
@@ -25,70 +31,107 @@ It does the same job as the Arduino IDE's upload button for these boards, and it
 | Arduino Micro | AVR109 (Caterina) | USB | Caterina, 4 KB | 0x0000 to 0x7000 |
 | Arduino Pro Micro | AVR109 (Caterina) | USB | Caterina, 4 KB | 0x0000 to 0x7000 |
 
-Pick the preset that matches the board's bootloader. On STK500v1 boards a wrong preset is caught early: the signature is read first, and a mismatch stops the run before anything is written. (Caterina boards have no signature command, so that check does not apply to them.) The old Nano and most Pro Minis use ATmegaBOOT at 57600 baud. If you are unsure, try the Nano old-bootloader preset.
+## Upload a sketch (Uno, Nano, Pro Mini)
 
-Each preset has a sketch area. The image must end below the bootloader, which sits at the top of flash. A .hex that starts inside the bootloader is refused, so you cannot overwrite the bootloader by accident.
+1. Open the tool. The status lamp reads **No sketch** and the middle pane says what to load.
 
-## Browser and drivers
+![The tool before a sketch is loaded](/wiki/shots/arduino-uploader-start.png)
 
-- Use **Chrome or Edge on desktop**, from \`https://\` or \`localhost\`. Web Serial is not available in Firefox or Safari.
-- Clone boards often use a **CH340** USB-serial chip. On Windows they may need the CH340 driver before the board shows up as a COM port.
-- Close the Arduino IDE's Serial Monitor and any other tool using the same port. The browser picker lists ports by name, so check the one you choose.
+2. Choose your board in the board list at the top left. The **Board** facts and the flash map change with it. The old Nano and most Pro Minis use 57600 baud.
 
-## Step by step: STK500v1 boards (Uno, Nano, Pro Mini)
+![Old-bootloader Nano selected](/wiki/shots/arduino-uploader-board.png)
 
-1. Pick the **board preset**.
-2. Click **Load .hex or .bin** and pick the sketch. The compiled .hex from the Arduino IDE is the usual choice. The panel shows its size and address range and flags anything that does not fit.
-3. Leave **Write and verify sketch** selected and click **Program board**. Confirm the dialog.
-4. Choose the board's serial port in the browser picker.
-5. The tool pulses DTR and RTS to reset the board into its bootloader, syncs, reads the signature, writes the sketch page by page, reads every page back and compares it, and then starts the sketch.
+3. Press **Load .hex or .bin**, or drag the file onto the middle pane. The flash map shows how much of the sketch area it uses, **Sketch hex** shows its bytes, and the lamp reads **Sketch ready**.
 
-The button only reports success after the read-back comparison matched every page.
+![A sketch loaded, with its size on the flash map and its bytes in the hex view](/wiki/shots/arduino-uploader-loaded.png)
 
-## Step by step: Caterina boards (Leonardo, Micro, Pro Micro)
+4. If the file is too big, the map turns red, the reason appears under the file name and the upload button stays disabled.
 
-Caterina boards are a little different, because the bootloader is a separate USB device.
+![A file that would overlap the bootloader is refused](/wiki/shots/arduino-uploader-toobig.png)
 
-1. Pick the **board preset** and load the sketch as above.
-2. Click **Step 1: start bootloader (1200-baud touch)** and choose the board's normal Arduino port. The tool opens the port at 1200 baud and closes it again. That makes the board reset into the bootloader.
-3. The board drops off and comes back as a **new serial port**, so the browser's picker shows a new entry. Click **Step 2** and choose that new entry. It is not the port you picked in step 1, and if you pick the old one you will see an error.
-4. The tool identifies the bootloader (it must answer CATERIN), writes the sketch in 128-byte blocks, reads them back and compares them, and then exits the bootloader to start the sketch.
+5. A damaged .hex is refused too, with the line number. Export it again from the IDE.
 
-If the board does not come back as a port, reset it (press the RESET button on the Leonardo or Micro) and try step 1 again.
+![A .hex with a wrong checksum is refused and the line is named](/wiki/shots/arduino-uploader-damaged.png)
 
-## Read flash back
+6. Keep **Write and verify sketch** selected, press **Program board**, accept the confirmation and pick the board's port in the browser window. The tool resets the board (DTR/RTS pulse), syncs, checks the chip signature, writes page by page, reads every page back, compares, and starts the sketch. **Writing** and **Verifying** bars and the log are under **Output**; success is only reported after every page matched. The picture shows the made-up sample result.
 
-Choose **Read flash back** and run the same steps. The tool reads the whole flash, \`flashSize\` bytes, one page at a time. Download the result as a raw .bin or as an Intel HEX .hex file.
+![Output panel after an upload (sample board)](/wiki/shots/arduino-uploader-sample.png)
 
-The read-back covers the sketch area and the bootloader area. Whatever the bootloader returns for its own area is shown as it comes back; the tool does not check those bytes against anything. After a read the board starts its sketch again.
+## Upload to a Leonardo, Micro or Pro Micro
 
-## What it does and does not do
+Caterina bootloaders appear as a second USB serial port, so there are two port picks.
 
-**Does**
-- Writes only the flash pages the sketch needs, padding the last page with 0xFF (erased flash).
-- Verifies every written page by reading it back and comparing every byte.
-- Shows a page-by-page progress bar, a log and a **Stop** button. Stopping ends the run at the next page. The board may then hold a partly written sketch, so upload again before running it.
-- Reads the whole flash to a .bin or .hex file.
+1. Choose the board preset and load the sketch. The button now reads **Step 1: start bootloader (1200-baud touch)**.
 
-**Does not**
-- Change fuses, lock bits or EEPROM.
-- Write, erase or update the bootloader.
-- Use ISP (the 6-pin programming header) or do a chip erase. For those, use the AVR ISP tool in this app.
-- Check the Caterina signature. AVR109 has no signature command, so the preset's signature is shown for reference and is not read from the board.
-- Support boards other than the presets above, or bootloaders with a different protocol.
+![Leonardo selected: step 1 of the two-step upload](/wiki/shots/arduino-uploader-caterina.png)
+
+2. Press it, accept the confirmation (it is asked now, so that nothing delays step 2) and pick the board's **normal** port. The tool opens it at 1200 baud and closes it, which restarts the board into the bootloader.
+3. Press **Step 2** straight away and pick the **new** port. The bootloader only waits about 8 seconds before it starts the old sketch again. No screenshot: this needs a board attached.
+
+## Check a board against a file (Verify only)
+
+1. Load the file and select **Verify only**. The button becomes **Verify board**. Nothing is written.
+
+![Verify only selected](/wiki/shots/arduino-uploader-action.png)
+
+2. Press **Verify board** and pick the port (two steps on Caterina boards). The tool compares the bytes in your file with the board. **Board flash** opens at the first difference, with differing bytes highlighted, and the lamp reads **Match** or **Mismatch**.
+
+![A verify with six differing bytes highlighted (sample board)](/wiki/shots/arduino-uploader-verify.png)
+
+## Back up the flash (Read flash back)
+
+1. Select **Read flash back**, press **Read flash** and pick the port. All 32768 bytes are read.
+2. Open **Board flash**, then press **Save .bin** or **Save .hex**.
+
+![A full read-back with the save buttons (sample board)](/wiki/shots/arduino-uploader-read.png)
+
+The read covers the bootloader area as well. The tool shows what the bootloader returns and does not check it against anything.
+
+## Explore without a board
+
+Press **Sample board**. The lamp reads **SAMPLE**, a banner says the data is made up, and switching between the three actions shows an example result for each. Upload, load and board choice are disabled until you press **Exit sample**.
+
+## Get the avrdude command
+
+Open the **avrdude** tab for the command that does the selected job, then press **Copy command**. Replace PORT with your port name. On Caterina boards you still have to do the 1200-baud touch first.
+
+![The matching avrdude command](/wiki/shots/arduino-uploader-avrdude.png)
+
+## Panels and controls
+
+| Control | What it does |
+|---|---|
+| Status lamp | No sketch, Sketch ready, Does not fit, Writing / Verifying / Reading with a percentage, Verified, Match, Mismatch, Read OK, Failed, Board unplugged, SAMPLE |
+| Flash map | Sketch size against the sketch area, with the bootloader region at the top of flash |
+| Sketch hex / Board flash | 256 bytes per screen, with arrows to page |
+| Stop | Appears during a run and ends it at the next page |
+| Output | Result, progress bars and log; **Copy**, **Save log**, **Clear** |
+
+In a narrow window the panes stack.
+
+![The tool in a narrow window](/wiki/shots/arduino-uploader-narrow.png)
+
+## Limits
+
+- Fuses, lock bits, EEPROM and the bootloader are never written. There is no ISP programming and no chip erase.
+- AVR109 has no signature command, so on Caterina boards the signature shown is the datasheet value.
+- Only the presets above. No compiling: bring a .hex or .bin. A .bin is written from address 0. UF2 and ELF files are refused.
+- The browser does not tell the page the port's name, so check the entry you pick.
+- Stopping an upload can leave a partly written sketch. Upload again before using it.
 
 ## Troubleshooting
 
-- **"The board did not answer the STK500v1 sync."** Check that the board is powered and the baud rate matches the bootloader (115200 for Optiboot, 57600 for ATmegaBOOT). Try the other Nano preset. Make sure no other program holds the port.
-- **"The board reports signature ..., not ..."** The preset does not match the chip. Nothing was written. Pick the right board.
-- **"The port answered ... instead of CATERIN."** In step 2 you chose the sketch's normal port, not the bootloader port. Start again from step 1.
-- **"Verify failed at 0x...".** A byte did not read back the same. Upload again. If it repeats, check the cable, the USB port and the CH340 driver.
-- **"Past the 32256 bytes"** (or the equivalent for your board). The sketch is too big for the sketch area, so it would overlap the bootloader. Shrink the sketch or use a board with more flash.
-- **No port in the picker after step 1.** Some boards need the reset button. Press it, then click Step 1 again.
+- **"The board did not answer the STK500v1 sync."** Check power and cable, try the other Nano preset (115200 or 57600), and close other programs using the port.
+- **"The board reports signature ..."** The preset does not match the chip. Nothing was written.
+- **"The port answered ... instead of CATERIN."** Step 2 was given the normal port. Start again from step 1.
+- **No new port at step 2.** Press RESET (twice quickly on a Pro Micro) to start the bootloader by hand, then pick it at step 2 (press step 1 first if the button still says Step 1).
+- **"Verify failed at 0x..."** Upload again. If it repeats, check the cable, USB port and driver.
+- **"Line N of the .hex file ..."** The file is damaged or cut short. Export it again.
+- **"... is using this device."** Another tool in this app holds the port. Disconnect it there, or accept the take-over.
 
 ## Related tools
 
-- **AVR ISP** (the \`avr-isp\` tool) programs through the ISP header and can also burn bootloaders and set fuses. Use it when the bootloader is gone or the board needs fuses changed.
-- **Terminal** (the \`terminal\` tool) is the place to watch a sketch's serial output after the upload. This tool closes its port as soon as it finishes, so it does not stay connected for that.
+- **AVR ISP** programs through the ISP header and can burn bootloaders and set fuses.
+- **Terminal** shows the sketch's serial output. This tool closes its port when a run ends.
 `,
 };

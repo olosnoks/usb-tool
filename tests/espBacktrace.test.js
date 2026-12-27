@@ -424,7 +424,8 @@ describe('decodeBacktrace (end to end with a crafted ELF)', () => {
   it('decodes an abort() backtrace with mapped return address', () => {
     const r = decodeBacktrace(ABORT_PANIC, prepared);
     expect(r.frames[0]).toMatchObject({ func: 'app_main', offset: 6, role: 'PC' });
-    expect(r.frames[1]).toMatchObject({ func: 'app_main', offset: 0x15, lookup: 0x40080115 });
+    // ESP-IDF already printed the call site: looked up unchanged (not minus 3 again).
+    expect(r.frames[1]).toMatchObject({ func: 'app_main', offset: 0x18, lookup: 0x40080118 });
     expect(r.cause.name).toBe('abort()');
   });
 

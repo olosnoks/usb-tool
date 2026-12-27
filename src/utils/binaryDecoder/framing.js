@@ -212,7 +212,8 @@ export function hdlcSplit(stream) {
     if (escaping) {
       escaping = false;
       if (b === HDLC_FLAG) {
-        bad = { message: 'HDLC: abort sequence 0x7D 0x7E' };
+        // the aborted frame is reported itself; the flag also opens the next, clean frame
+        frames.push({ offset: start, length: i - start + 1, payload: Uint8Array.from(cur), error: 'HDLC: abort sequence 0x7D 0x7E' });
         cur = null;
         continue;
       }
@@ -235,7 +236,7 @@ export function hdlcSplit(stream) {
     } else cur.push(b);
   }
   if (escaping) bad = { message: `HDLC: escape at offset ${escAt} has no following byte` };
-  if (cur && cur.length) frames.push({ offset: start, length: stream.length - start, payload: Uint8Array.from(cur), error: bad?.message ?? 'HDLC: frame not terminated by 0x7E', incomplete: true });
+  if (cur && (cur.length || escaping)) frames.push({ offset: start, length: stream.length - start, payload: Uint8Array.from(cur), error: bad?.message ?? 'HDLC: frame not terminated by 0x7E', incomplete: true });
   return frames;
 }
 

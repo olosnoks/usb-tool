@@ -3,101 +3,139 @@ export default {
   toolId: 'fc-configurator',
   category: 'utilities',
   title: 'Flight Controller Configurator — MSP identify, live telemetry and CLI',
-  summary: 'Connects to a Betaflight or INAV flight controller over its USB serial port using the MultiWii Serial Protocol (MSP) at 115200 bps. Reads identity, status, attitude, raw IMU, receiver, battery and motor values, and gives you a CLI tab for typed commands and diff/dump capture. It never arms, tests motors or writes settings on its own.',
-  tags: ['Flight Controller', 'Betaflight', 'INAV', 'MSP', 'MultiWii', 'FC', 'Drone', 'CLI', 'diff all', 'IMU', 'Telemetry', 'Flight Controller Configurator'],
-  readTime: '6 min read',
+  summary: 'A Betaflight / INAV configurator view over the flight controller USB serial port: attitude, receiver, sensor graphs, read-only motors, serial ports, CLI with diff and dump backups, and a comparison of two backups. It never arms, tests motors or writes settings on its own.',
+  tags: ['Flight Controller', 'Betaflight', 'INAV', 'MSP', 'MultiWii', 'FC', 'Drone', 'CLI', 'diff all', 'backup compare', 'IMU', 'Telemetry', 'Flight Controller Configurator'],
+  readTime: '8 min read',
   content: `
 # Flight Controller Configurator
 
-The **Flight Controller Configurator** talks to a Betaflight or INAV flight controller (FC) over its USB serial port. It speaks the **MultiWii Serial Protocol (MSP)** for read-only status and telemetry, and it has a **CLI** tab for the text command line that Betaflight and INAV expose on the same port.
+This tool stands in for the desktop configurator that ships with a flight controller firmware. It reads a **Betaflight** or **INAV** board over USB with the **MultiWii Serial Protocol (MSP)** and gives you the board's text **CLI** on the same port. Everything runs in your browser; nothing is uploaded.
 
-Everything runs in your browser over Web Serial. Nothing is uploaded.
+## What you need
 
-## Supported hardware and firmware
+- A flight controller running Betaflight or INAV, and a USB **data** cable.
+- Chrome, Edge or Opera. Web Serial is not available in Firefox or Safari.
+- The app opened over HTTPS or on localhost.
+- Windows 10 and 11 normally need no driver. Older Windows may need the board maker's virtual COM port driver.
+- **Take the propellers off** before you work on a craft with a battery connected.
 
-- Flight controllers running **Betaflight** or **INAV** (or another firmware that answers MSP at 115200 bps on its USB serial port).
-- The tool reads the firmware variant from the board (\`MSP_FC_VARIANT\`) and shows the name it reports. Unknown variants are labelled as unknown rather than guessed.
-- The board does not need to be armed, and it does not need to be flying.
+No board? Press **Sample device**. Every panel fills with made-up data, the lamp reads SAMPLE and nothing is sent anywhere. The screenshots below use it.
 
-## Browser requirements
+## Connect and read the board
 
-- A **Chromium-based browser** (Chrome, Edge, Opera) on desktop. Web Serial is not available in Firefox or Safari.
-- The page must be opened over HTTPS or on localhost, as with the rest of the app.
-- The FC's USB virtual COM port is a serial device. On Windows 10 and 11 it normally works without extra drivers; older Windows may need the board maker's virtual COM port driver. Pick the port that appears when you press **Connect serial port**.
+1. Plug the board in. Before connecting, the lamp reads DISCONNECTED and the panels are empty.
 
-## Connecting
+![The tool before a board is connected](/wiki/shots/fc-configurator-start.png)
 
-1. Plug the flight controller in with USB and wait for the port to appear.
-2. Press **Connect serial port** and choose the FC's port. The tool opens it at **115200 bps**. If the console is set to a different baud, the tool shows a warning and a **Set 115200** button (only while disconnected).
-3. The header shows CONNECTED and MSP MODE. Nothing is displayed until the board answers. If it does not, the Live tab explains what to check.
+2. Press **Connect serial port** and choose the board's port. It opens at 115200 bps. If the port is set to another speed, press **Set 115200** first.
+3. Press **Read identity**. Five read-only requests fill the Identity table: API version, firmware variant, firmware version, board and build.
+4. Read the **Setup** tab: attitude, roll, pitch and heading, battery, identity and status. The strip above it shows arming flags, voltage, CPU load, cycle time, protocol mode and which sensors report present.
 
-## Tabs
+![Setup tab with the attitude indicator, identity and status strip](/wiki/shots/fc-configurator-setup.png)
 
-### Identify
+### About the arming flags
 
-**Read identity** sends five read-only requests in order:
+The strip counts the arming-disable bits and Status lists their bit numbers. The **names** of the bits change between firmware versions, so the tool does not translate them. Enter the CLI and type \`status\`: the board prints its own names. Arming flags need **Read identity** first. INAV shows its raw arming flag word.
 
-| Request | What it shows |
+## Check the receiver
+
+1. Switch the transmitter on and open **Receiver**. Channels are listed as Roll, Pitch, Yaw, Throttle, then AUX 1 upward.
+2. Press **Reset min/max**, then move every stick and switch to both ends. The shaded band and the Min and Max columns show the range seen.
+
+![Receiver channels with the range seen for each](/wiki/shots/fc-configurator-receiver.png)
+
+3. Centre the sticks. Roll, pitch and yaw should sit near 1500 and throttle at the bottom near 1000. Change endpoints in the transmitter, or with CLI \`set\` commands, if they do not.
+
+## Watch the sensors
+
+1. Open **Sensors**. Gyroscope, accelerometer and magnetometer each have a graph of the newest 240 samples.
+2. Move the board by hand and check that each axis responds. Values are raw signed counts, and each graph scales to its own peak (shown at the right).
+
+![Gyroscope, accelerometer and magnetometer graphs](/wiki/shots/fc-configurator-sensors.png)
+
+3. Press **Pause polling** to freeze the view.
+
+## Read the motor outputs
+
+1. Open **Motors**. Each bar is what the board is sending to one output; an unused slot reads 0.
+
+![Read-only motor output bars](/wiki/shots/fc-configurator-motors.png)
+
+This view is **read-only**. There is no motor test and no slider, and the tool never spins a motor.
+
+## Back up the settings
+
+1. Open **CLI** and press **Enter CLI (#)**. MSP polling pauses and the strip reads CLI MODE.
+2. Press **Capture diff all** (changed settings) or **Capture dump** (everything). The capture ends when the \`#\` prompt returns.
+3. Press **Save diff all** to download the text file.
+
+![CLI terminal with a captured diff all](/wiki/shots/fc-configurator-cli.png)
+
+4. To leave, press **Exit CLI** and confirm. The board reboots.
+
+## Compare two backups
+
+1. Open **CLI**, then **Compare**.
+2. **Load A** with an older backup. B is the capture you just took, or press **Load B** to choose a second file.
+3. Read the differences, listed by profile section and setting. **only in A** or **only in B** means the line is absent from the other file.
+
+![Differences between a saved backup and the current capture](/wiki/shots/fc-configurator-compare.png)
+
+Comparing needs no board, so you can do it at home with two saved files.
+
+![Two saved files compared while disconnected](/wiki/shots/fc-configurator-offline-compare.png)
+
+Compare like with like. A diff leaves out default values, so a diff against a dump reports every default as missing.
+
+## See the serial port setup
+
+1. Capture \`diff all\` or \`dump\` on the CLI tab, or open **Ports** and press **Load diff or dump**.
+2. Read the table: port, function, mask and baud rates.
+
+![Serial port table built from a diff](/wiki/shots/fc-configurator-ports.png)
+
+The table is read-only. A diff lists only ports changed from the default, and a dump lists all of them. Function names are Betaflight's; for INAV files only MSP, GPS, Serial RX and Blackbox are named and other functions show as bit numbers. When both a capture and a loaded file exist, the capture is shown.
+
+## Type CLI commands safely
+
+- Press Enter to send. **Up** and **Down** recall earlier commands.
+- These ask for confirmation first: \`exit\`, \`save\`, \`defaults\`, \`bl\` / \`dfu\`, \`motor <n> <value>\`, \`escprog\`, \`dshotprog\`, \`serialpassthrough\` and \`flash_erase\`.
+- The list is a safety net, not a guarantee. Read what you type: other commands are sent as soon as you press Enter.
+- The input is locked while a capture is running.
+
+## Narrow windows
+
+In a narrow window the tab rail becomes a row and the panels stack.
+
+![The receiver view in a narrow window](/wiki/shots/fc-configurator-narrow.png)
+
+## Panels and controls
+
+| Control | What it does |
 |---|---|
-| MSP_API_VERSION (1) | Protocol and MSP API version |
-| MSP_FC_VARIANT (2) | Four-letter variant id and the name (Betaflight, INAV) |
-| MSP_FC_VERSION (3) | Firmware version |
-| MSP_BOARD_INFO (4) | Board identifier, hardware revision, target and board names when the firmware sends them |
-| MSP_BUILD_INFO (5) | Build date, build time and short git revision |
+| Connect serial port / Disconnect | Opens or closes the shared serial port |
+| Sample device / Exit sample | Made-up data, no hardware used |
+| Read identity | MSP_API_VERSION, FC_VARIANT, FC_VERSION, BOARD_INFO, BUILD_INFO |
+| Pause / Resume polling | Stops or restarts the live requests |
+| Setup | ATTITUDE (108), STATUS_EX (150), ANALOG (110) |
+| Receiver / Sensors / Motors | RC (105), RAW_IMU (102), MOTOR (104) |
+| Footer | Requests, replies, timeouts, unsupported replies and bad frames |
 
-Each card shows an error instead of a value when the firmware does not support that request or does not reply.
+## Limits
 
-### Status
-
-While this tab is open, it continuously polls **MSP_STATUS_EX (150)**. It shows:
-
-- cycle time in microseconds and the matching loop rate in Hz
-- the I2C error count
-- which sensors report present (ACC, BARO, MAG, GPS, SONAR)
-- the PID profile index when the firmware sends it
-- the raw mode-flag word
-
-**Arming-disabled reasons are not decoded.** Their bit layout differs between Betaflight and INAV, so this version shows the raw word and does not translate it.
-
-### Live
-
-Polls these read-only requests in turn while the tab is open:
-
-- **Attitude (MSP_ATTITUDE 108):** roll, pitch and yaw. The horizon drawing is a simple indicator for orientation, not a calibrated display. Roll and pitch arrive in tenths of a degree and are shown in degrees.
-- **Raw IMU (MSP_RAW_IMU 102):** accelerometer, gyroscope and magnetometer values as raw signed counts. No unit conversion is applied. The chart plots the last few hundred gyro samples.
-- **Receiver (MSP_RC 105):** one bar per channel on a 1000 to 2000 scale.
-- **Battery (MSP_ANALOG 110):** voltage (0.1 V steps), current, mAh used and the raw RSSI value the firmware reports.
-- **Motors (MSP_MOTOR 104):** readout only. The tool never spins or tests a motor.
-
-Use **Polling: on/off** in the tab bar to pause the requests. The footer counts requests, replies, timeouts, unsupported replies and bad frames, which helps when a link is noisy.
-
-### CLI
-
-- **Enter CLI (#)** sends the single byte \`#\`, which Betaflight and INAV use to switch from MSP to the text CLI. MSP polling pauses while the CLI is active.
-- Type a command and press Enter. Commands are sent only when you type them. The tool does not send \`set\`, \`save\` or any other command on its own.
-- **Capture diff all** and **Capture dump** send \`diff all\` or \`dump\` and collect the output until the \`#\` prompt returns. Use **Download** to save the capture as a text file.
-- Typing \`exit\` opens a confirmation first. Exiting **reboots the flight controller**. Anything not saved with \`save\` is lost, and the USB serial port may drop and need reconnecting.
-
-## What it does NOT do
-
-- It does **not** arm the flight controller, run a motor test, or spin any motor.
-- It does **not** write settings over MSP. Settings change only through commands you type in the CLI, such as \`set\` followed by \`save\`.
-- It does not decode arming-disabled reasons from STATUS_EX.
-- It does not implement MSP v1 "jumbo" frames (payloads over 255 bytes). The requests it sends are all small.
-- It does not flash firmware, read blackbox logs, or upload configurations. Use the official Betaflight or INAV configurator for those.
+- No arming, motor test, firmware flashing, blackbox download or settings upload. Use the official configurator for those.
+- Settings change only through CLI commands you type.
+- MSP v1 jumbo frames (payloads over 255 bytes) are not decoded.
+- Ports and Compare read text files; they do not write to the board.
+- Sensor values are raw counts, so they differ from graphs that convert units.
+- The horizon is an orientation indicator, not a calibrated instrument.
 
 ## Troubleshooting
 
-- **Nothing shows after connecting.** Check that the port is the flight controller's own USB serial port, that the port is at 115200 bps, and that the board is powered. A board stuck in the CLI will not answer MSP. Disconnect, reconnect, and try again.
-- **Some cards say "not supported".** The firmware rejected that request. Older or unusual builds may not implement every command.
-- **Bad frames in the footer.** Usually line noise or a bad cable or hub. Try a direct USB port and a data-capable cable.
-- **The CLI shows nothing after Enter CLI.** Check that the board is still answering on this port and that no other tool holds it. Then disconnect and reconnect.
-- **A capture says it stopped before the prompt returned.** The board sent no output for a long time, or it left the CLI. The file may be incomplete.
-- **Values look wrong.** Raw IMU and RC values are raw counts. Check the units above before comparing with the official configurator's graphs.
-
-## Related tools in this app
-
-- The main **serial console** is the place for free-form serial traffic and baud changes.
-- The **USB Inspector** (descriptors tab) shows what the flight controller's USB interfaces declare, when you need the device side rather than the MSP side.
+- **NO MSP REPLY.** Check that this is the board's own port, at 115200 bps, and that the board is powered. A board left in the CLI does not answer MSP: unplug it, plug it back in and connect again.
+- **A panel says not supported.** The firmware rejected that request.
+- **Bad frames in the footer.** Try another cable or a direct USB port.
+- **Capture stopped before the prompt returned.** The board did not finish within 90 seconds or the port closed. Treat the file as incomplete.
+- **The port dropped after save or exit.** The board rebooted. Connect again.
 `,
 };

@@ -1,61 +1,35 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Zap, Plug, Power, Play, Square, Pause, Download, Trash2, Gauge } from 'lucide-react';
 import {
-  MODE_AMPERE,
-  MODE_SOURCE,
-  SAMPLE_RATE_HZ,
-  VDD_MIN_MV,
-  VDD_MAX_MV,
-  CSV_HEADER,
-  SampleRing,
-  createSampleDecoder,
-  decodeWords,
-  convertWords,
-  envelope,
-  rangeStats,
-  recentAverageUa,
-  csvRows,
-  parseMetadata,
-  requestPpk2Port,
-  Ppk2Device,
+  Zap, Plug, Unplug, Play, Square, Pause, Download, Trash2, FlaskConical,
+  ZoomIn, ZoomOut, ChevronLeft, ChevronRight, Scan, Radio,
+} from 'lucide-react';
+import { ProductShell, EmptyState, ToolbarButton, ToolbarSeparator } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
+import { confirmAction } from '../../utils/sessionLog';
+import {
+  MODE_AMPERE, MODE_SOURCE, SAMPLE_RATE_HZ, VDD_MIN_MV, VDD_MAX_MV, CSV_HEADER,
+  SampleRing, createSampleDecoder, decodeWords, convertWords, rangeStats, captureStats,
+  recentAverageUa, csvRows, parseMetadata, requestPpk2Port, Ppk2Device,
 } from '../../utils/ppk2';
+import {
+  WINDOWS_S, fmtCurrent, fmtTime, fmtLife, batteryLifeHours, viewRange, zoomView, panView,
+  outputOnMessage, raiseVoltageMessage, profilerLamp,
+} from '../../utils/ppk2View';
+import { createSampleCapture, SAMPLE_VOLTAGE_MV } from '../../data/samples/power-profilerSample';
+import { Trace, Overview, StatsTable, OutputSwitch, Section, FIELD, KEY_ON, KEY_OFF } from './PowerProfilerViews';
+
+export { fmtCurrent };
 
 const CAPTURE_S = 60; // ring buffer length: 60 s of raw samples (about 30 MB)
-const WINDOWS_S = [1, 2, 5, 10, 30, 60];
-const CANVAS_H = 300;
-const CHART_H = 200;
-const LANE_TOP = 214;
-const LANE_PITCH = 11;
-const LANE_H = 9;
 const EXPORT_CHUNK = 100000;
-const CONTROL_BTN = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs font-mono disabled:opacity-40 disabled:cursor-not-allowed';
+const TOOL = 'Power Profiler';
+const PRESETS_MV = [1800, 3000, 3300, 3700, 5000];
+const ALL_LANES = [0, 1, 2, 3, 4, 5, 6, 7];
+const SAMPLE_REASON = 'Sample device: exit the sample to use a PPK2.';
+const DEFAULT_VIEW = { span: 5 * SAMPLE_RATE_HZ, end: null };
 
-export function fmtCurrent(uA) {
-  if (uA == null || !Number.isFinite(uA)) return '—';
-  const a = Math.abs(uA);
-  if (a >= 1000) return `${(uA / 1000).toFixed(3)} mA`;
-  return `${uA.toFixed(2)} µA`;
-}
-
-function fmtCharge(s) {
-  if (s.chargeUc == null) return '—';
-  return `${fmtCurrentChargeUc(s.chargeUc)} · ${s.chargeMah.toExponential(3)} mAh`;
-}
-
-function fmtCurrentChargeUc(uc) {
-  const a = Math.abs(uc);
-  if (a >= 1e6) return `${(uc / 1e6).toFixed(3)} C`;
-  if (a >= 1000) return `${(uc / 1000).toFixed(3)} mC`;
-  return `${uc.toFixed(3)} µC`;
-}
-
-function fmtEnergy(s) {
-  if (s.energyUj == null) return '—';
-  const uj = s.energyUj;
-  const a = Math.abs(uj);
-  const txt = a >= 1e6 ? `${(uj / 1e6).toFixed(3)} J` : a >= 1000 ? `${(uj / 1000).toFixed(3)} mJ` : `${uj.toFixed(3)} µJ`;
-  return `${txt} · ${s.energyMwh.toExponential(3)} mWh`;
-}
+const inRange = (mv) => Number.isFinite(mv) && mv >= VDD_MIN_MV && mv <= VDD_MAX_MV;
+const rangeText = `Voltage must be between ${VDD_MIN_MV} and ${VDD_MAX_MV} mV.`;
 
 function exportCsv(ring, from, to, label) {
   if (!ring || to <= from || typeof document === 'undefined') return;
@@ -63,8 +37,7 @@ function exportCsv(ring, from, to, label) {
   for (let s = from; s < to; s += EXPORT_CHUNK) {
     parts.push(`${csvRows(ring, s, Math.min(to, s + EXPORT_CHUNK))}\n`);
   }
-  const blob = new Blob(parts, { type: 'text/csv' });
-  const url = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(new Blob(parts, { type: 'text/csv' }));
   const a = document.createElement('a');
   a.href = url;
   a.download = `ppk2-${label}-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
@@ -74,226 +47,66 @@ function exportCsv(ring, from, to, label) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
-function StatCard({ title, stats, voltageV, testId }) {
-  const rows = [
-    ['Avg', fmtCurrent(stats.avgUa)],
-    ['Min', fmtCurrent(stats.minUa)],
-    ['Max', fmtCurrent(stats.maxUa)],
-    ['Charge', fmtCharge(stats)],
-    [`Energy @ ${voltageV ? voltageV.toFixed(2) : '—'} V`, fmtEnergy(stats)],
-    ['Duration', stats.samples ? `${stats.durationS.toFixed(3)} s (${stats.samples.toLocaleString()} samples)` : '—'],
-  ];
-  return (
-    <div data-testid={testId} className="bg-slate-950 border border-slate-800 rounded p-3 space-y-1">
-      <div className="text-[11px] uppercase tracking-wider text-slate-400 mb-1">{title}</div>
-      {rows.map(([k, v]) => (
-        <div key={k} className="flex justify-between gap-3 text-xs font-mono">
-          <span className="text-slate-500 shrink-0">{k}</span>
-          <span className="text-slate-200 text-right break-all">{v}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-export default function PowerProfilerWorkbench({ onLogMessage }) {
+/** initialSample exists for tests and deep links. */
+export default function PowerProfilerWorkbench({ onLogMessage, initialSample = false }) {
+  const [sample, setSample] = useState(initialSample);
   const [connected, setConnected] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [lost, setLost] = useState(false);
   const [info, setInfo] = useState(null); // parseMetadata() result
   const [mode, setMode] = useState(MODE_SOURCE);
-  const [voltageInput, setVoltageInput] = useState('3300');
+  const [setMv, setSetMv] = useState(initialSample ? SAMPLE_VOLTAGE_MV : 3300); // the applied source voltage
+  const [voltageInput, setVoltageInput] = useState(String(initialSample ? SAMPLE_VOLTAGE_MV : 3300));
+  const [externalInput, setExternalInput] = useState('3300'); // ampere mode: the user's supply
   const [dutOn, setDutOn] = useState(false);
   const [measuring, setMeasuring] = useState(false);
-  const [paused, setPaused] = useState(false);
-  const [windowS, setWindowS] = useState(5);
-  const [error, setError] = useState('');
-  const [nowUa, setNowUa] = useState(null);
-  const [rateKs, setRateKs] = useState(null);
-  const [liveStats, setLiveStats] = useState(null);
-  const [selStats, setSelStats] = useState(null);
+  const [view, setView] = useState(DEFAULT_VIEW);
+  const [log, setLog] = useState(true);
+  const [lanes, setLanes] = useState(initialSample ? [0, 1, 2, 3] : ALL_LANES);
   const [selection, setSelection] = useState(null); // { a, b } absolute sample indices
-  const [captured, setCaptured] = useState(0);
+  const [error, setError] = useState('');
+  const [rateKs, setRateKs] = useState(null);
+  const [cellMah, setCellMah] = useState('220');
+  const [usablePct, setUsablePct] = useState('80');
+  const [, setTick] = useState(0);
 
   const deviceRef = useRef(null);
   const infoRef = useRef(null);
   const ringRef = useRef(null);
+  if (initialSample && ringRef.current === null) ringRef.current = createSampleCapture();
   const decRef = useRef(null);
   const calRef = useRef(null); // { cal, vdd }
-  const pausedRef = useRef(false);
-  const frozenEndRef = useRef(0);
-  const windowRef = useRef(5);
-  const viewRef = useRef(null); // { from, to, width } of the last drawn frame
-  const selRef = useRef(null);
-  const dragRef = useRef(null);
-  const canvasRef = useRef(null);
   const countRef = useRef(0);
-  const connectedRef = useRef(false);
-  const voltageRef = useRef(null);
+  const outputRef = useRef(false);
 
-  const log = (text, level = 'info') => { if (onLogMessage) onLogMessage(text, level); };
-  const voltageMv = Number(voltageInput);
-  const voltageValid = Number.isFinite(voltageMv) && voltageMv >= VDD_MIN_MV && voltageMv <= VDD_MAX_MV;
-  const canMeasure = connected && !!info?.complete;
+  const say = (text, level = 'info') => { if (onLogMessage) onLogMessage(text, level); };
+  const setOutput = (on) => { outputRef.current = on; setDutOn(on); };
 
-  useEffect(() => { windowRef.current = windowS; }, [windowS]);
-  useEffect(() => { connectedRef.current = connected; }, [connected]);
-  useEffect(() => { voltageRef.current = Number.isFinite(voltageMv) ? voltageMv / 1000 : null; }, [voltageMv]);
-  useEffect(() => { selRef.current = selection; }, [selection]);
-  useEffect(() => { pausedRef.current = paused; }, [paused]);
-
-  // Close the port when the tool window is closed.
+  // Leaving the tool switches the output off and closes the port.
   useEffect(() => () => {
     const dev = deviceRef.current;
     deviceRef.current = null;
-    if (dev) dev.close().catch(() => {});
+    if (!dev) return;
+    const off = outputRef.current ? dev.setDutPower(false) : Promise.resolve();
+    off.catch(() => {}).then(() => dev.close()).catch(() => {});
   }, []);
 
-  // Chart redraw, live readout and throughput.
+  // Redraw and measure throughput while capturing.
   useEffect(() => {
-    const draw = () => drawFrame();
-    const drawId = setInterval(draw, 100);
-    let lastTick = Date.now();
-    const statsId = setInterval(() => {
-      const ring = ringRef.current;
-      if (!ring) return;
-      const end = pausedRef.current ? frozenEndRef.current : ring.total;
-      setCaptured(ring.total);
-      setNowUa(recentAverageUa(ring, end, 200));
-      const v = voltageRef.current;
-      const from = Math.max(ring.oldest, end - windowRef.current * SAMPLE_RATE_HZ);
-      setLiveStats(rangeStats(ring, from, end, v));
-      const sel = selRef.current;
-      if (sel) {
-        const a = Math.max(ring.oldest, Math.min(sel.a, ring.total));
-        const b = Math.max(ring.oldest, Math.min(sel.b, ring.total));
-        setSelStats(rangeStats(ring, a, b, v));
-      } else setSelStats(null);
+    if (!measuring) { setRateKs(null); return undefined; }
+    let last = Date.now();
+    countRef.current = 0;
+    const id = setInterval(() => {
+      setTick((n) => n + 1);
       const now = Date.now();
-      const dt = (now - lastTick) / 1000;
-      if (dt >= 1) {
-        const n = countRef.current;
-        setRateKs(dt > 0 ? (n / dt) / 1000 : null);
+      if (now - last >= 1000) {
+        setRateKs(countRef.current / (now - last));
         countRef.current = 0;
-        lastTick = now;
+        last = now;
       }
-    }, 300);
-    return () => { clearInterval(drawId); clearInterval(statsId); };
-    // drawFrame and voltageRef are read through refs, so the interval is created once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  function drawFrame() {
-    const canvas = canvasRef.current;
-    if (!canvas || typeof window === 'undefined') return;
-    const dpr = window.devicePixelRatio || 1;
-    const cssW = Math.max(200, canvas.clientWidth || 800);
-    const pxW = Math.floor(cssW * dpr);
-    if (canvas.width !== pxW || canvas.height !== CANVAS_H * dpr) {
-      canvas.width = pxW;
-      canvas.height = CANVAS_H * dpr;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#020617';
-    ctx.fillRect(0, 0, cssW, CANVAS_H);
-
-    const ring = ringRef.current;
-    if (!ring || ring.total === 0) {
-      ctx.fillStyle = '#64748b';
-      ctx.font = '12px monospace';
-      ctx.fillText(connectedRef.current ? 'Press Start to capture.' : 'Connect a PPK2 to begin.', 12, 24);
-      viewRef.current = null;
-      return;
-    }
-    const end = pausedRef.current ? frozenEndRef.current : ring.total;
-    const from = Math.max(ring.oldest, end - windowRef.current * SAMPLE_RATE_HZ);
-    const to = end;
-    viewRef.current = { from, to, width: cssW };
-    const buckets = Math.max(1, Math.floor(cssW));
-    const env = envelope(ring, from, to, buckets);
-
-    let maxUa = 0;
-    for (let b = 0; b < buckets; b++) if (env.valid[b] && env.max[b] > maxUa) maxUa = env.max[b];
-    const yMax = Math.max(maxUa * 1.1, 1);
-    const yOf = (v) => 4 + (1 - Math.min(v, yMax) / yMax) * (CHART_H - 8);
-
-    // Grid and axis labels
-    ctx.strokeStyle = '#1e293b';
-    ctx.fillStyle = '#64748b';
-    ctx.font = '10px monospace';
-    ctx.lineWidth = 1;
-    for (let g = 0; g <= 4; g++) {
-      const v = (yMax * g) / 4;
-      const y = Math.round(yOf(v)) + 0.5;
-      ctx.beginPath();
-      ctx.moveTo(40, y);
-      ctx.lineTo(cssW, y);
-      ctx.stroke();
-      ctx.fillText(fmtCurrent(v), 2, y - 2);
-    }
-
-    // Min/max envelope (cyan) with average line (emerald)
-    for (let b = 0; b < buckets; b++) {
-      if (!env.valid[b]) continue;
-      const y1 = yOf(env.max[b]);
-      const y2 = yOf(env.min[b]);
-      ctx.fillStyle = 'rgba(34,211,238,0.35)';
-      ctx.fillRect(40 + b * ((cssW - 40) / buckets), y1, Math.max(1, (cssW - 40) / buckets), Math.max(1, y2 - y1));
-    }
-    ctx.strokeStyle = '#34d399';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    let started = false;
-    for (let b = 0; b < buckets; b++) {
-      if (!env.valid[b]) { started = false; continue; }
-      const x = 40 + b * ((cssW - 40) / buckets);
-      const y = yOf(env.avg[b]);
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-
-    // Digital lanes D0-D7
-    ctx.font = '10px monospace';
-    for (let lane = 0; lane < 8; lane++) {
-      const top = LANE_TOP + lane * LANE_PITCH;
-      const hiY = top;
-      const loY = top + LANE_H;
-      ctx.fillStyle = '#64748b';
-      ctx.fillText(`D${lane}`, 2, loY);
-      for (let b = 0; b < buckets; b++) {
-        if (!env.valid[b]) continue;
-        const x = 40 + b * ((cssW - 40) / buckets);
-        const w = Math.max(1, (cssW - 40) / buckets);
-        const bit = 1 << lane;
-        if (env.andBits[b] & bit) {
-          ctx.fillStyle = '#f59e0b';
-          ctx.fillRect(x, hiY, w, 1.5);
-        } else if (env.orBits[b] & bit) {
-          ctx.fillStyle = 'rgba(245,158,11,0.35)';
-          ctx.fillRect(x, hiY, w, LANE_H);
-        } else {
-          ctx.fillStyle = '#f59e0b';
-          ctx.fillRect(x, loY - 1.5, w, 1.5);
-        }
-      }
-    }
-
-    // Time axis
-    ctx.fillStyle = '#64748b';
-    ctx.fillText(`-${((to - from) / SAMPLE_RATE_HZ).toFixed(1)} s`, 42, CANVAS_H - 4);
-    ctx.fillText(pausedRef.current ? 'paused' : 'now', cssW - 34, CANVAS_H - 4);
-
-    // Selection overlay
-    const sel = selRef.current;
-    if (sel && sel.b > from && sel.a < to) {
-      const x1 = 40 + ((Math.max(sel.a, from) - from) / (to - from)) * (cssW - 40);
-      const x2 = 40 + ((Math.min(sel.b, to) - from) / (to - from)) * (cssW - 40);
-      ctx.fillStyle = 'rgba(251,191,36,0.15)';
-      ctx.fillRect(x1, 0, Math.max(1, x2 - x1), LANE_TOP + 8 * LANE_PITCH);
-      ctx.strokeStyle = '#fbbf24';
-      ctx.strokeRect(x1 + 0.5, 0.5, Math.max(1, x2 - x1), LANE_TOP + 8 * LANE_PITCH - 1);
-    }
-  }
+    }, 150);
+    return () => clearInterval(id);
+  }, [measuring]);
 
   const onSamples = (bytes) => {
     const ring = ringRef.current;
@@ -307,115 +120,153 @@ export default function PowerProfilerWorkbench({ onLogMessage }) {
     countRef.current += words.length;
   };
 
-  const handleDisconnect = (err) => {
+  const forgetDevice = () => {
     deviceRef.current = null;
+    infoRef.current = null;
+    decRef.current = null;
     setConnected(false);
     setMeasuring(false);
-    setDutOn(false);
+    setOutput(false);
     setInfo(null);
-    infoRef.current = null;
-    if (err) setError(`PPK2 disconnected: ${err.message || err}`);
-    log('PPK2 disconnected', 'warn');
+  };
+
+  const handleDisconnect = (err) => {
+    forgetDevice();
+    setLost(true);
+    setError(`PPK2 disconnected${err ? `: ${err.message || err}` : ''}. Plug it back in and connect again. The capture is kept.`);
+    say('PPK2 disconnected', 'warn');
+  };
+
+  // Bytes were dropped, so the 4-byte sample framing can no longer be trusted.
+  const handleDataLoss = () => {
+    decRef.current = null;
+    deviceRef.current?.stopAverage().catch(() => {});
+    setMeasuring(false);
+    setError('The computer could not keep up and samples were lost, so capture stopped. Press Start to capture again.');
+    say('PPK2 serial overrun', 'warn');
   };
 
   const connect = async () => {
+    if (connecting || sample) return;
     setError('');
+    setLost(false);
+    setConnecting(true);
     let dev = null;
     try {
       const port = await requestPpk2Port();
       dev = new Ppk2Device(port);
       dev.onSamples = onSamples;
       dev.onDisconnect = handleDisconnect;
+      dev.onDataLoss = handleDataLoss;
       await dev.open();
-      const text = await dev.readMetadata();
-      const parsed = parseMetadata(text);
+      // A capture left running (page reload) would corrupt the metadata text.
+      await dev.stopAverage();
+      await new Promise((r) => setTimeout(r, 100));
+      const parsed = parseMetadata(await dev.readMetadata());
+      // Start from a known state: output off, voltage as the device reports it.
+      await dev.setDutPower(false);
+      const vdd = inRange(parsed.meta.vdd) ? Math.round(parsed.meta.vdd) : VDD_MIN_MV;
+      setSetMv(vdd);
+      setVoltageInput(String(vdd));
+      setOutput(false);
       deviceRef.current = dev;
       infoRef.current = parsed;
       calRef.current = null;
+      decRef.current = null;
       setInfo(parsed);
       setConnected(true);
       if (!parsed.complete) {
         setError(`Calibration metadata is incomplete (missing ${parsed.missing.join(', ')}). Currents are not shown and measuring is disabled.`);
       }
-      log(`PPK2 connected (HW ${parsed.meta.hw ?? '?'}, VDD ${parsed.meta.vdd ?? '?'} mV)`, 'success');
+      say(`PPK2 connected (HW ${parsed.meta.hw ?? '?'}, VDD ${parsed.meta.vdd ?? '?'} mV), output off`, 'success');
     } catch (e) {
-      setError(e?.message || String(e));
-      if (dev) { try { await dev.close(); } catch (x) { /* ignore */ } }
+      if (e?.name !== 'NotFoundError') setError(e?.message || String(e));
+      if (dev) { try { await dev.close(); } catch { /* ignore */ } }
+    } finally {
+      setConnecting(false);
     }
   };
 
   const disconnect = async () => {
     const dev = deviceRef.current;
-    deviceRef.current = null;
-    setMeasuring(false);
-    setConnected(false);
-    setDutOn(false);
-    setInfo(null);
-    infoRef.current = null;
+    const wasOn = outputRef.current;
+    forgetDevice();
+    setError('');
     if (dev) {
-      try { await dev.stopAverage(); } catch (e) { /* not measuring */ }
-      try { await dev.close(); } catch (e) { /* ignore */ }
+      try { await dev.stopAverage(); } catch { /* not measuring */ }
+      if (wasOn) { try { await dev.setDutPower(false); } catch { setError('Could not switch the output off. Unplug the PPK2.'); } }
+      try { await dev.close(); } catch { /* ignore */ }
     }
-    log('PPK2 disconnected', 'info');
+    say('PPK2 disconnected, output off', 'info');
   };
+
+  const externalMv = Number(externalInput);
+  const voltageV = mode === MODE_SOURCE ? setMv / 1000 : (externalMv > 0 ? externalMv / 1000 : null);
+  const typedMv = Math.round(Number(voltageInput));
 
   const applyVoltage = async () => {
-    const dev = deviceRef.current;
-    if (!voltageValid) { setError(`Voltage must be between ${VDD_MIN_MV} and ${VDD_MAX_MV} mV.`); return; }
-    setError('');
-    calRef.current = calRef.current ? { ...calRef.current, vdd: voltageMv } : calRef.current;
-    if (dev && mode === MODE_SOURCE) {
-      try { await dev.setVoltageMv(voltageMv); } catch (e) { setError(e.message); }
+    if (sample) return;
+    if (!inRange(typedMv)) { setError(rangeText); return; }
+    if (typedMv > setMv && !confirmAction(raiseVoltageMessage(setMv, typedMv, outputRef.current), TOOL)) {
+      setVoltageInput(String(setMv));
+      return;
     }
+    setError('');
+    const dev = deviceRef.current;
+    try {
+      if (dev) await dev.setVoltageMv(typedMv);
+      if (calRef.current) calRef.current = { ...calRef.current, vdd: typedMv };
+      setSetMv(typedMv);
+      setVoltageInput(String(typedMv));
+    } catch (e) { setError(e.message); }
   };
 
-  const toggleDut = async () => {
+  const toggleOutput = async () => {
     const dev = deviceRef.current;
-    if (!dev || mode !== MODE_SOURCE) return;
-    const next = !dutOn;
+    if (!dev || sample) return;
     try {
-      await dev.setDutPower(next);
-      setDutOn(next);
+      if (outputRef.current) {
+        await dev.setDutPower(false);
+        setOutput(false);
+      } else {
+        if (!confirmAction(outputOnMessage(mode, mode === MODE_SOURCE ? setMv : externalMv || 0), TOOL)) return;
+        await dev.setPowerMode(mode);
+        if (mode === MODE_SOURCE) await dev.setVoltageMv(setMv);
+        await dev.setDutPower(true);
+        setOutput(true);
+      }
       setError('');
-    } catch (e) { setError(e.message); }
+    } catch (e) {
+      setError(`${e.message}. If the board is still powered, unplug the PPK2.`);
+    }
   };
 
   const changeMode = async (next) => {
     if (measuring || next === mode) return;
-    setMode(next);
     const dev = deviceRef.current;
-    if (dev && next === MODE_AMPERE && dutOn) {
-      try { await dev.setDutPower(false); setDutOn(false); } catch (e) { setError(e.message); }
+    if (dev && outputRef.current) {
+      try { await dev.setDutPower(false); setOutput(false); } catch (e) { setError(e.message); return; }
     }
+    setMode(next);
   };
 
   const start = async () => {
     const dev = deviceRef.current;
     const parsed = infoRef.current;
-    if (!dev || !parsed?.complete) return;
-    if (mode === MODE_SOURCE && !voltageValid) { setError(`Voltage must be between ${VDD_MIN_MV} and ${VDD_MAX_MV} mV.`); return; }
+    if (!dev || !parsed?.complete || sample) return;
     setError('');
     try {
-      if (mode === MODE_AMPERE) {
-        if (dutOn) { await dev.setDutPower(false); setDutOn(false); }
-        await dev.setPowerMode(MODE_AMPERE);
-      } else {
-        await dev.setVoltageMv(voltageMv);
-        await dev.setPowerMode(MODE_SOURCE);
-      }
-      // Fresh capture for every Start. The UI's voltage is used for the calibration offset term.
+      await dev.setPowerMode(mode);
+      if (mode === MODE_SOURCE) await dev.setVoltageMv(setMv);
+      // Fresh capture for every Start.
       ringRef.current = new SampleRing(CAPTURE_S * SAMPLE_RATE_HZ);
       decRef.current = createSampleDecoder();
-      calRef.current = { cal: parsed.calibration, vdd: voltageMv };
-      countRef.current = 0;
+      calRef.current = { cal: parsed.calibration, vdd: mode === MODE_SOURCE ? setMv : externalMv || setMv };
       setSelection(null);
-      selRef.current = null;
-      setSelStats(null);
-      setPaused(false);
-      pausedRef.current = false;
+      setView((v) => ({ ...v, end: null }));
       await dev.startAverage();
       setMeasuring(true);
-      log(`PPK2 measuring in ${mode === MODE_SOURCE ? `source meter at ${voltageMv} mV` : 'ampere meter'} mode`, 'info');
+      say(`PPK2 measuring in ${mode === MODE_SOURCE ? `source meter at ${setMv} mV` : 'ampere meter'} mode`, 'info');
     } catch (e) {
       setError(e.message || String(e));
     }
@@ -424,278 +275,277 @@ export default function PowerProfilerWorkbench({ onLogMessage }) {
   const stop = async () => {
     const dev = deviceRef.current;
     if (!dev) return;
-    try {
-      await dev.stopAverage();
-    } catch (e) {
-      setError(e.message);
-    }
+    try { await dev.stopAverage(); } catch (e) { setError(e.message); }
     setMeasuring(false);
-    setPaused(false);
   };
 
-  const togglePause = () => {
-    if (!ringRef.current) return;
-    if (!pausedRef.current) {
-      frozenEndRef.current = ringRef.current.total;
-      pausedRef.current = true;
-      setPaused(true);
-    } else {
-      pausedRef.current = false;
-      setPaused(false);
-    }
+  const dropCapture = () => {
+    ringRef.current = null;
+    setSelection(null);
+    setView(DEFAULT_VIEW);
+  };
+
+  const enterSample = () => {
+    if (connected || connecting) return;
+    if (ringRef.current?.total && !confirmAction('Discard the current capture and load the sample device?', TOOL)) return;
+    dropCapture();
+    ringRef.current = createSampleCapture();
+    setSample(true);
+    setLost(false);
+    setError('');
+    setMode(MODE_SOURCE);
+    setSetMv(SAMPLE_VOLTAGE_MV);
+    setVoltageInput(String(SAMPLE_VOLTAGE_MV));
+    setLanes([0, 1, 2, 3]);
+  };
+
+  const exitSample = () => {
+    dropCapture();
+    setSample(false);
+    setSetMv(3300);
+    setVoltageInput('3300');
+    setLanes(ALL_LANES);
   };
 
   const clearCapture = () => {
-    if (measuring) return;
-    ringRef.current = null;
-    setSelection(null);
-    selRef.current = null;
-    setSelStats(null);
-    setCaptured(0);
-    setLiveStats(null);
-    setNowUa(null);
+    if (measuring || sample || !ringRef.current) return;
+    if (!confirmAction('Clear the capture? It has not been saved unless you exported it.', TOOL)) return;
+    dropCapture();
   };
 
-  // Mouse selection on the chart: drag to select a time range (click clears it).
-  const xToAbs = (clientX) => {
-    const canvas = canvasRef.current;
-    const view = viewRef.current;
-    if (!canvas || !view) return null;
-    const rect = canvas.getBoundingClientRect();
-    const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
-    const frac = Math.max(0, Math.min(1, (x - 40) / Math.max(1, rect.width - 40)));
-    return Math.round(view.from + frac * (view.to - view.from));
-  };
-
-  const onPointerDown = (e) => {
-    const abs = xToAbs(e.clientX);
-    if (abs == null) return;
-    dragRef.current = { start: abs };
-    if (e.currentTarget.setPointerCapture) e.currentTarget.setPointerCapture(e.pointerId);
-  };
-
-  const onPointerMove = (e) => {
-    const d = dragRef.current;
-    if (!d) return;
-    const abs = xToAbs(e.clientX);
-    if (abs == null) return;
-    const sel = { a: Math.min(d.start, abs), b: Math.max(d.start, abs) };
-    selRef.current = sel;
-  };
-
-  const onPointerUp = (e) => {
-    const d = dragRef.current;
-    dragRef.current = null;
-    if (!d) return;
-    const abs = xToAbs(e.clientX);
-    if (abs == null || Math.abs(abs - d.start) < 2) {
-      selRef.current = null;
-      setSelection(null);
-      return;
-    }
-    const sel = { a: Math.min(d.start, abs), b: Math.max(d.start, abs) };
-    selRef.current = sel;
-    setSelection(sel);
-  };
+  const ring = ringRef.current;
+  const hasData = !!ring && ring.total > 0;
+  const { from, to } = hasData ? viewRange(view, ring.oldest, ring.total) : { from: 0, to: 0 };
+  const held = view.end != null;
+  const selected = hasData && selection
+    ? { a: Math.max(ring.oldest, Math.min(selection.a, ring.total)), b: Math.max(ring.oldest, Math.min(selection.b, ring.total)) }
+    : null;
+  const hasSelection = !!selected && selected.b > selected.a;
+  const windowStats = hasData ? rangeStats(ring, from, to, voltageV) : null;
+  const selStats = hasSelection ? rangeStats(ring, selected.a, selected.b, voltageV) : null;
+  const allStats = hasData ? captureStats(ring, voltageV) : null;
+  const nowUa = hasData ? recentAverageUa(ring, to, 200) : null;
+  const basis = selStats || allStats;
+  const life = batteryLifeHours(cellMah, usablePct, basis?.avgUa);
+  const exportRows = hasSelection ? selected.b - selected.a : hasData ? ring.total - ring.oldest : 0;
 
   const doExport = () => {
-    const ring = ringRef.current;
-    if (!ring || ring.total === 0) return;
-    const sel = selRef.current;
-    if (sel) {
-      const a = Math.max(ring.oldest, sel.a);
-      const b = Math.min(ring.total, sel.b);
-      exportCsv(ring, a, b, 'selection');
-    } else {
-      exportCsv(ring, ring.oldest, ring.total, 'capture');
-    }
+    if (!hasData) return;
+    const label = `${sample ? 'sample-' : ''}${hasSelection ? 'selection' : 'capture'}`;
+    if (hasSelection) exportCsv(ring, selected.a, selected.b, label);
+    else exportCsv(ring, ring.oldest, ring.total, label);
   };
 
-  const rowsAvailable = (() => {
-    const sel = selection;
-    if (sel && ringRef.current) return Math.max(0, Math.min(ringRef.current.total, sel.b) - Math.max(ringRef.current.oldest, sel.a));
-    return ringRef.current ? ringRef.current.total - ringRef.current.oldest : 0;
-  })();
+  const zoom = (factor, anchor = 0.5) => {
+    const r = ringRef.current;
+    if (r?.total) setView((v) => zoomView(v, factor, anchor, r.oldest, r.total, measuring));
+  };
+  const pan = (fraction) => { if (hasData) setView((v) => panView(v, fraction, ring.oldest, ring.total)); };
+  const centre = (at) => {
+    const span = to - from;
+    const end = Math.round(at + span / 2);
+    setView((v) => ({ span: v.span, end: end >= ring.total ? null : Math.max(ring.oldest + span, end) }));
+  };
+  const zoomSelection = () => { if (hasSelection) setView({ span: selected.b - selected.a, end: selected.b }); };
+  const toggleLane = (l) => setLanes((list) => (list.includes(l) ? list.filter((x) => x !== l) : [...list, l].sort()));
 
-  const webSerialAvailable = typeof navigator !== 'undefined' && !!navigator.serial;
-  const meta = info?.meta;
-  const energyV = Number.isFinite(voltageMv) ? voltageMv / 1000 : null;
+  const webSerial = typeof navigator !== 'undefined' && !!navigator.serial;
+  const canMeasure = connected && !!info?.complete;
+  const status = profilerLamp({ sample, lost, connected, connecting, measuring, paused: held, error });
+
+  const button = (props) => <ToolbarButton {...props} />;
+  const actions = (
+    <>
+      {sample && button({ icon: Download, label: 'Export CSV', variant: 'primary', onClick: doExport, disabled: !hasData })}
+      {!sample && !connected && button({ icon: Plug, label: 'Connect PPK2', variant: 'primary', onClick: connect, disabled: !webSerial || connecting, title: webSerial ? 'Choose the PPK2 serial port' : 'Web Serial needs Chrome or Edge on desktop' })}
+      {!sample && connected && !measuring && button({ icon: Play, label: 'Start', variant: 'primary', onClick: start, disabled: !canMeasure })}
+      {!sample && measuring && button({ icon: Square, label: 'Stop', variant: 'primary', onClick: stop })}
+      {!sample && connected && button({ icon: Unplug, label: 'Disconnect', onClick: disconnect })}
+      {sample
+        ? button({ icon: FlaskConical, label: 'Exit sample', onClick: exitSample })
+        : !connected && button({ icon: FlaskConical, label: 'Sample device', onClick: enterSample, disabled: connecting })}
+    </>
+  );
+
+  const toolbar = (
+    <div role="toolbar" className="flex flex-wrap items-center gap-1.5">
+      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Window</span>
+      {WINDOWS_S.map((s) => (
+        <button key={s} type="button" aria-pressed={view.span === s * SAMPLE_RATE_HZ} onClick={() => setView((v) => ({ ...v, span: Math.round(s * SAMPLE_RATE_HZ) }))} className={view.span === Math.round(s * SAMPLE_RATE_HZ) ? KEY_ON : KEY_OFF}>
+          {fmtTime(s)}
+        </button>
+      ))}
+      <ToolbarSeparator />
+      <ToolbarButton icon={ZoomIn} title="Zoom in" onClick={() => zoom(0.5)} disabled={!hasData} />
+      <ToolbarButton icon={ZoomOut} title="Zoom out" onClick={() => zoom(2)} disabled={!hasData} />
+      <ToolbarButton icon={ChevronLeft} title="Earlier" onClick={() => pan(-0.5)} disabled={!hasData} />
+      <ToolbarButton icon={ChevronRight} title="Later" onClick={() => pan(0.5)} disabled={!hasData} />
+      <ToolbarButton icon={Scan} label="To selection" title="Zoom to the selection" onClick={zoomSelection} disabled={!hasSelection} />
+      <ToolbarButton
+        icon={held ? Radio : Pause}
+        label={held ? 'Latest' : 'Pause view'}
+        active={held}
+        onClick={() => setView((v) => ({ ...v, end: v.end == null ? ring.total : null }))}
+        disabled={!hasData}
+        title={held ? 'Follow the newest samples again' : 'Hold the view still; capture continues'}
+      />
+      <ToolbarSeparator />
+      <button type="button" aria-pressed={log} onClick={() => setLog(true)} className={log ? KEY_ON : KEY_OFF}>Log</button>
+      <button type="button" aria-pressed={!log} onClick={() => setLog(false)} className={log ? KEY_OFF : KEY_ON}>Linear</button>
+      <ToolbarSeparator />
+      {!sample && <ToolbarButton icon={Download} label="Export CSV" onClick={doExport} disabled={!hasData} />}
+      {!sample && <ToolbarButton icon={Trash2} title="Clear the capture" onClick={clearCapture} disabled={measuring || !ring} />}
+    </div>
+  );
+
+  const footer = (
+    <>
+      <span>Captured <b className="text-slate-100">{(ring?.total || 0).toLocaleString('en-US')}</b> samples ({fmtTime((ring?.total || 0) / SAMPLE_RATE_HZ)})</span>
+      <span>Rate <b className="text-slate-100">{rateKs != null ? `${rateKs.toFixed(1)} kS/s` : '—'}</b> of {SAMPLE_RATE_HZ / 1000} kS/s</span>
+      <span>CSV: {hasSelection ? 'selection' : 'whole buffer'}, {exportRows.toLocaleString('en-US')} rows</span>
+      <span className="ml-auto">Buffer holds the last {CAPTURE_S} s</span>
+    </>
+  );
+
+  const sourceMode = mode === MODE_SOURCE;
+  const outputReason = sample ? SAMPLE_REASON : !connected ? 'Connect a PPK2 first' : '';
 
   return (
-    <div className="h-full overflow-auto bg-slate-950 text-slate-200 p-4 space-y-4 font-sans">
-      <div className="flex flex-wrap items-center gap-3">
-        <Zap className="w-5 h-5 text-amber-400" />
-        <h2 className="text-base font-semibold">Power Profiler (PPK2)</h2>
-        <span className={`text-[11px] font-mono px-2 py-0.5 rounded border ${connected ? 'border-emerald-700 text-emerald-300' : 'border-slate-700 text-slate-400'}`}>
-          {connected ? 'CONNECTED' : 'DISCONNECTED'}
-        </span>
-        {measuring && (
-          <span className="text-[11px] font-mono px-2 py-0.5 rounded border border-cyan-700 text-cyan-300">
-            {paused ? 'MEASURING (PAUSED VIEW)' : 'MEASURING'}
-          </span>
-        )}
-        <div className="ml-auto flex gap-2">
-          {!connected ? (
-            <button type="button" onClick={connect} disabled={!webSerialAvailable || measuring}
-              className={`${CONTROL_BTN} border-cyan-700 text-cyan-300 hover:bg-cyan-950`}>
-              <Plug className="w-3.5 h-3.5" /> Connect PPK2
-            </button>
-          ) : (
-            <button type="button" onClick={disconnect} disabled={measuring}
-              className={`${CONTROL_BTN} border-slate-700 text-slate-300 hover:bg-slate-800`}>
-              <Plug className="w-3.5 h-3.5" /> Disconnect
-            </button>
-          )}
-        </div>
-      </div>
-
-      {!webSerialAvailable && (
-        <div className="text-xs text-amber-300 border border-amber-800 bg-amber-950/40 rounded p-2">
-          Web Serial is not available in this browser. Use Chrome or Edge on desktop.
+    <ProductShell
+      title="Power Profiler (PPK2)"
+      subtitle="Source meter and ampere meter with a 100 kS/s current trace and eight logic channels"
+      icon={Zap}
+      accent="orange"
+      surface="scanline"
+      brand="PWR-PROF"
+      status={status}
+      actions={actions}
+      toolbar={toolbar}
+      footer={footer}
+    >
+      {sample && (
+        <DemoBanner className="shrink-0">
+          Sample device: an invented sensor node computed by the tool. No PPK2 is used and nothing is powered.
+        </DemoBanner>
+      )}
+      {!webSerial && !sample && (
+        <div className="shrink-0 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          Web Serial is not available in this browser. Use Chrome or Edge on desktop, or load the sample device.
         </div>
       )}
       {error && (
-        <div className="text-xs text-rose-300 border border-rose-800 bg-rose-950/40 rounded p-2 font-mono break-words">{error}</div>
+        <div role="alert" className="shrink-0 break-words rounded-lg border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">{error}</div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
-        {/* Controls */}
-        <div className="space-y-3">
-          <div className="bg-slate-900 border border-slate-800 rounded p-3 space-y-3">
-            <div className="text-[11px] uppercase tracking-wider text-slate-400">Mode</div>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => changeMode(MODE_SOURCE)} disabled={measuring}
-                className={`${CONTROL_BTN} justify-center ${mode === MODE_SOURCE ? 'border-cyan-600 text-cyan-300 bg-cyan-950/40' : 'border-slate-700 text-slate-400'}`}>
-                Source meter
-              </button>
-              <button type="button" onClick={() => changeMode(MODE_AMPERE)} disabled={measuring}
-                className={`${CONTROL_BTN} justify-center ${mode === MODE_AMPERE ? 'border-cyan-600 text-cyan-300 bg-cyan-950/40' : 'border-slate-700 text-slate-400'}`}>
-                Ampere meter
-              </button>
-            </div>
-            {mode === MODE_SOURCE ? (
-              <div className="space-y-2">
-                <label className="block text-xs text-slate-400" htmlFor="ppk2-voltage">Output voltage (mV, {VDD_MIN_MV}–{VDD_MAX_MV})</label>
-                <div className="flex gap-2">
-                  <input id="ppk2-voltage" type="number" min={VDD_MIN_MV} max={VDD_MAX_MV} step={10}
-                    value={voltageInput} onChange={(e) => setVoltageInput(e.target.value)}
-                    className="flex-1 bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs" />
-                  <button type="button" onClick={applyVoltage} disabled={!connected || !voltageValid}
-                    className={`${CONTROL_BTN} border-slate-700 text-slate-300 hover:bg-slate-800`}>Apply</button>
-                </div>
-                <button type="button" onClick={toggleDut} disabled={!connected}
-                  className={`${CONTROL_BTN} w-full justify-center ${dutOn ? 'border-emerald-600 text-emerald-300 bg-emerald-950/40' : 'border-slate-700 text-slate-300'}`}>
-                  <Power className="w-3.5 h-3.5" /> DUT power {dutOn ? 'ON' : 'OFF'}
+      <div className="flex flex-col gap-3 @3xl:min-h-0 @3xl:flex-1 @3xl:flex-row">
+        <aside className="shrink-0 divide-y divide-slate-800 rounded-lg border border-slate-800 bg-slate-900/60 @3xl:w-60 @3xl:overflow-auto">
+          <Section title="Mode">
+            <div className="grid grid-cols-2 gap-1">
+              {[[MODE_SOURCE, 'Source meter'], [MODE_AMPERE, 'Ampere meter']].map(([id, label]) => (
+                <button key={id} type="button" aria-pressed={mode === id} onClick={() => changeMode(id)} disabled={measuring} className={`${mode === id ? KEY_ON : KEY_OFF} px-1`}>
+                  {label}
                 </button>
-              </div>
+              ))}
+            </div>
+          </Section>
+          <Section title={sourceMode ? 'Supply voltage' : 'External supply'}>
+            {sourceMode ? (
+              <>
+                <div className="flex items-baseline gap-1.5">
+                  <span data-testid="ppk2-setpoint" className="text-3xl font-bold tabular-nums text-orange-300">{(setMv / 1000).toFixed(3)}</span>
+                  <span className="text-sm font-bold text-slate-300">V set</span>
+                </div>
+                <label className="block text-slate-300" htmlFor="ppk2-voltage">New value, mV ({VDD_MIN_MV}-{VDD_MAX_MV})</label>
+                <div className="flex gap-1">
+                  <input id="ppk2-voltage" type="number" min={VDD_MIN_MV} max={VDD_MAX_MV} step={100} value={voltageInput} disabled={sample} title={sample ? SAMPLE_REASON : undefined}
+                    onChange={(e) => setVoltageInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') applyVoltage(); }} className={FIELD} />
+                  <button type="button" onClick={applyVoltage} disabled={sample || !connected || typedMv === setMv} title={sample ? SAMPLE_REASON : !connected ? 'Connect a PPK2 first' : 'Raising the voltage asks first'} className={KEY_OFF}>Set</button>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {PRESETS_MV.map((mv) => (
+                    <button key={mv} type="button" disabled={sample} title={sample ? SAMPLE_REASON : `Put ${mv} mV in the field`} onClick={() => setVoltageInput(String(mv))} className={`${KEY_OFF} px-0`}>{(mv / 1000).toFixed(1)}</button>
+                  ))}
+                </div>
+              </>
             ) : (
-              <p className="text-xs text-slate-400 leading-relaxed">
-                The PPK2 measures current flowing through it from an external supply. DUT power is switched off in this mode.
-              </p>
+              <>
+                <label className="block text-slate-300" htmlFor="ppk2-external">Your supply, mV (used for energy)</label>
+                <input id="ppk2-external" type="number" min={0} step={100} value={externalInput} disabled={measuring} onChange={(e) => setExternalInput(e.target.value)} className={FIELD} />
+                <p className="leading-snug text-slate-300">Supply in on VIN, board on VOUT. The switch below passes the supply through.</p>
+              </>
             )}
-            <div className="text-xs text-slate-400">
-              Energy uses {energyV != null ? <span className="font-mono text-slate-300">{energyV.toFixed(3)} V</span> : 'no voltage'} from the mV field
-              {mode === MODE_AMPERE ? ' (set it to your supply voltage)' : ''}.
+            <OutputSwitch on={dutOn} disabled={!dutOn && !!outputReason} reason={dutOn ? '' : outputReason} onToggle={toggleOutput} />
+            {measuring && !dutOn && <p className="text-amber-300">The output is off, so no current flows to the board.</p>}
+          </Section>
+          <Section title="Battery life estimate">
+            <div className="grid grid-cols-2 gap-1">
+              <label className="text-slate-300">Cell, mAh
+                <input type="number" min={0} value={cellMah} onChange={(e) => setCellMah(e.target.value)} data-testid="ppk2-cell" className={FIELD} />
+              </label>
+              <label className="text-slate-300">Usable, %
+                <input type="number" min={1} max={100} value={usablePct} onChange={(e) => setUsablePct(e.target.value)} data-testid="ppk2-usable" className={FIELD} />
+              </label>
             </div>
-          </div>
-
-          <div className="bg-slate-900 border border-slate-800 rounded p-3 space-y-2">
-            <div className="text-[11px] uppercase tracking-wider text-slate-400">Capture</div>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={start} disabled={!canMeasure || measuring}
-                className={`${CONTROL_BTN} border-emerald-700 text-emerald-300 hover:bg-emerald-950`}>
-                <Play className="w-3.5 h-3.5" /> Start
-              </button>
-              <button type="button" onClick={stop} disabled={!measuring}
-                className={`${CONTROL_BTN} border-rose-700 text-rose-300 hover:bg-rose-950`}>
-                <Square className="w-3.5 h-3.5" /> Stop
-              </button>
-              <button type="button" onClick={togglePause} disabled={!ringRef.current}
-                className={`${CONTROL_BTN} border-slate-700 text-slate-300 hover:bg-slate-800`}>
-                <Pause className="w-3.5 h-3.5" /> {paused ? 'Resume view' : 'Pause view'}
-              </button>
+            <div data-testid="ppk2-battery" className="text-2xl font-bold tabular-nums text-slate-50">{fmtLife(life)}</div>
+            <p className="leading-snug text-slate-300">
+              {life != null ? `At ${fmtCurrent(basis.avgUa)}, the ${selStats ? 'selection' : 'capture'} average.` : 'Needs a capture, a capacity and 1-100 % usable.'}
+            </p>
+          </Section>
+          <Section title="Digital channels">
+            <div className="grid grid-cols-4 gap-1">
+              {ALL_LANES.map((l) => (
+                <button key={l} type="button" aria-pressed={lanes.includes(l)} onClick={() => toggleLane(l)} className={lanes.includes(l) ? KEY_ON : KEY_OFF}>D{l}</button>
+              ))}
             </div>
-            <div className="flex items-center gap-2 text-xs text-slate-400">
-              Window
-              <select value={windowS} onChange={(e) => setWindowS(Number(e.target.value))}
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs">
-                {WINDOWS_S.map((s) => <option key={s} value={s}>{s} s</option>)}
-              </select>
-            </div>
-            <div className="text-[11px] font-mono text-slate-500">
-              Captured: {captured.toLocaleString()} samples
-              {' · '}rate: {rateKs != null ? `${rateKs.toFixed(1)} kS/s` : '—'} (nominal {SAMPLE_RATE_HZ / 1000} kS/s)
-            </div>
-            <div className="flex gap-2 pt-1">
-              <button type="button" onClick={doExport} disabled={!rowsAvailable}
-                className={`${CONTROL_BTN} border-slate-700 text-slate-300 hover:bg-slate-800`}>
-                <Download className="w-3.5 h-3.5" /> CSV ({rowsAvailable.toLocaleString()} rows)
-              </button>
-              <button type="button" onClick={clearCapture} disabled={measuring || !ringRef.current}
-                className={`${CONTROL_BTN} border-slate-700 text-slate-400 hover:bg-slate-800`}>
-                <Trash2 className="w-3.5 h-3.5" /> Clear
-              </button>
-            </div>
-            <div className="text-[11px] text-slate-500">
-              Export uses the selected range if you have one, otherwise everything captured (up to the last {CAPTURE_S} s).
-            </div>
-          </div>
-
+          </Section>
           {info && (
-            <div className="bg-slate-900 border border-slate-800 rounded p-3 space-y-1 text-[11px] font-mono text-slate-400">
-              <div className="text-[11px] uppercase tracking-wider text-slate-400 mb-1 font-sans">Device</div>
-              <div>HW: {meta.hw ?? '—'}</div>
-              <div>VDD (metadata): {meta.vdd != null ? `${meta.vdd} mV` : '—'}</div>
-              <div>Mode (device): {meta.mode ?? '—'}</div>
-              <div>Calibration: {info.complete ? 'complete' : `INCOMPLETE (${info.missing.length} keys)`}</div>
-              {info.warnings.map((w) => <div key={w} className="text-amber-400">{w}</div>)}
-            </div>
+            <Section title="Device">
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 text-slate-300">
+                <dt>HW</dt><dd className="text-slate-100">{info.meta.hw ?? '—'}</dd>
+                <dt>VDD at connect</dt><dd className="text-slate-100">{info.meta.vdd != null ? `${info.meta.vdd} mV` : '—'}</dd>
+                <dt>Calibration</dt><dd className={info.complete ? 'text-emerald-300' : 'text-rose-300'}>{info.complete ? 'complete' : `INCOMPLETE (${info.missing.length} keys)`}</dd>
+              </dl>
+              {info.warnings.map((w) => <p key={w} className="text-amber-300">{w}</p>)}
+            </Section>
+          )}
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col gap-2 @3xl:overflow-auto">
+          {hasData ? (
+            <>
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">{held || !measuring ? 'At right edge' : 'Now'}</span>
+                <span data-testid="ppk2-now" className="text-2xl font-bold tabular-nums text-orange-300">{fmtCurrent(nowUa)}</span>
+                <span className="text-slate-300">2 ms mean</span>
+                <span className="ml-auto text-slate-300">Drag on the chart to select, wheel to zoom</span>
+              </div>
+              <Trace ring={ring} from={from} to={to} log={log} lanes={lanes} selection={selected} onSelect={setSelection} onZoom={zoom} />
+              <Overview ring={ring} from={from} to={to} onCentre={centre} />
+              <StatsTable
+                columns={[
+                  { id: 'window', title: 'Window', stats: windowStats },
+                  {
+                    id: 'selection',
+                    title: hasSelection ? (
+                      <button type="button" onClick={() => setSelection(null)} className="uppercase underline decoration-dotted" title="Clear the selection">Selection (clear)</button>
+                    ) : 'Selection',
+                    stats: selStats,
+                  },
+                  { id: 'capture', title: 'Whole capture', stats: allStats },
+                ]}
+              />
+            </>
+          ) : (
+            <EmptyState
+              icon={Zap}
+              title={measuring ? 'Waiting for samples' : connected ? 'Ready to capture' : 'No current trace yet'}
+              body={connected
+                ? 'Pick the mode, set the voltage, switch the output on and press Start. Drag on the chart to select a range once samples arrive.'
+                : 'Plug in a Nordic PPK2 and press Connect PPK2, or load the sample device to look around. Drag on the chart to select a range once there is a capture.'}
+            />
           )}
         </div>
-
-        {/* Chart and stats */}
-        <div className="space-y-3 min-w-0">
-          <div className="bg-slate-900 border border-slate-800 rounded p-3">
-            <div className="flex flex-wrap items-baseline gap-3 mb-2">
-              <Gauge className="w-4 h-4 text-cyan-400" />
-              <span className="text-[11px] uppercase tracking-wider text-slate-400">Current</span>
-              <span className="font-mono text-lg text-cyan-200">{fmtCurrent(nowUa)}</span>
-              <span className="text-[11px] text-slate-500 font-mono">avg of last 2 ms</span>
-              <span className="ml-auto text-[11px] text-slate-500 font-mono">
-                <span className="text-cyan-300">■</span> min/max &nbsp;<span className="text-emerald-400">—</span> avg &nbsp;<span className="text-amber-400">■</span> D0–D7
-              </span>
-            </div>
-            <canvas
-              ref={canvasRef}
-              data-testid="ppk2-chart"
-              style={{ width: '100%', height: CANVAS_H }}
-              className="block rounded border border-slate-800 cursor-crosshair touch-none"
-              onPointerDown={onPointerDown}
-              onPointerMove={onPointerMove}
-              onPointerUp={onPointerUp}
-              onPointerLeave={() => { dragRef.current = null; }}
-            />
-            <div className="text-[11px] text-slate-500 mt-1 font-mono">
-              Drag across the chart to select a range for stats and CSV export. A single click clears the selection.
-            </div>
-          </div>
-
-          <div className="grid gap-3 md:grid-cols-2">
-            <StatCard title={`Last ${windowS} s`} stats={liveStats || rangeStats(null, 0, 0)} voltageV={energyV} testId="ppk2-window-stats" />
-            {selection ? (
-              <StatCard title="Selection" stats={selStats || rangeStats(null, 0, 0)} voltageV={energyV} testId="ppk2-selection-stats" />
-            ) : (
-              <div className="bg-slate-950 border border-dashed border-slate-800 rounded p-3 text-xs text-slate-500 flex items-center">
-                Drag on the chart to get stats for a selected time range.
-              </div>
-            )}
-          </div>
-          <p className="text-[11px] text-slate-500">
-            Charge is the integral of current over time (µA × s = µC; 1 mAh = 3.6×10⁶ µC). Energy is charge × the voltage above.
-            Stats use the live window or selection as captured; they are not corrected for the PPK2 spike filter.
-          </p>
-        </div>
       </div>
-    </div>
+    </ProductShell>
   );
 }

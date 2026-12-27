@@ -39,7 +39,9 @@ function countItem(ctx, offset) {
 }
 
 function varintDisplay(u) {
-  let out = `uint ${u} · sint ${zigzag(u)}`;
+  // int32 / int64 negatives arrive as two's complement, so show that reading when the top bit is set
+  const signed = u >> 63n ? ` · int ${BigInt.asIntN(64, u)}` : '';
+  let out = `uint ${u}${signed} · sint ${zigzag(u)}`;
   if (u === 0n || u === 1n) out += ` · bool ${u === 1n}`;
   return out;
 }

@@ -165,6 +165,8 @@ function decodeSysexBody(body) {
   return { manufacturer: manu.name, manufacturerId: manu.id, text: `${manu.name} (${manu.id}), ${body.length - manu.length} data bytes` };
 }
 
+const CLOCK_GAP_MS = 500; // 500 ms between ticks would be 5 BPM
+
 /** Clock BPM estimator: 24 pulses per quarter note, averaged over a sliding window. */
 export class ClockBpmEstimator {
   constructor(windowTicks = 48) {
@@ -178,6 +180,8 @@ export class ClockBpmEstimator {
 
   /** Feed a 0xF8 arrival time in milliseconds; returns the BPM estimate or null. */
   push(t) {
+    // A long gap means the clock stopped and restarted: averaging across it would report a false tempo.
+    if (this.times.length && t - this.times[this.times.length - 1] > CLOCK_GAP_MS) this.reset();
     this.times.push(t);
     if (this.times.length > this.windowTicks) this.times.shift();
     if (this.times.length < 2) return null;
@@ -300,8 +304,10 @@ function decodeControlChange(channel, cc, value, t, st) {
   };
   if (cc === 99 || cc === 98 || cc === 101 || cc === 100) {
     const reg = st.rpn[channel] || (st.rpn[channel] = { kind: null, msb: undefined, lsb: undefined });
-    if (cc === 99 || cc === 98) reg.kind = 'nrpn';
-    else reg.kind = 'rpn';
+    const kind = cc === 99 || cc === 98 ? 'nrpn' : 'rpn';
+    // Switching between RPN and NRPN must not reuse the other kind's half of the number.
+    if (reg.kind !== kind) { reg.msb = undefined; reg.lsb = undefined; }
+    reg.kind = kind;
     if (cc === 99 || cc === 101) reg.msb = value;
     else reg.lsb = value;
     // A new parameter select invalidates the previous data entry.
@@ -310,7 +316,8 @@ function decodeControlChange(channel, cc, value, t, st) {
     return base;
   }
   if (cc === 6 || cc === 38) {
-    if (cc === 6) st.dataMsb[channel] = value;
+    // A new data MSB resets the LSB; a stale LSB would corrupt the 14-bit value.
+    if (cc === 6) { st.dataMsb[channel] = value; st.dataLsb[channel] = undefined; }
     else st.dataLsb[channel] = value;
     const reg = st.rpn[channel];
     if (!reg || !reg.kind || reg.msb === undefined) return base;
@@ -536,11 +543,13 @@ export function buildSyx(messages) {
   return out;
 }
 
-/** Parse hex text such as "90 3C 7F", "0x90,0x3c", or "903C7F". Throws on invalid input. */
+/** Parse hex text such as "90 3C 7F", "0x90,0x3c", or "903C7F". Throws on invalid input, naming the position. */
 export function parseHexBytes(text) {
-  const s = String(text).replace(/0x/gi, '').replace(/[\s,;:\-_]/g, '');
-  if (!/^[0-9a-fA-F]*$/.test(s)) throw new Error('Only hex digits and separators are allowed');
-  if (s.length % 2 !== 0) throw new Error('Odd number of hex digits');
+  const spaced = String(text).replace(/0x/gi, '  '); // same length, so positions stay true
+  const bad = spaced.search(/[^0-9a-fA-F\s,;:\-_]/);
+  if (bad >= 0) throw new Error(`Only hex digits and separators are allowed (found "${spaced[bad]}" at character ${bad + 1})`);
+  const s = spaced.replace(/[\s,;:\-_]/g, '');
+  if (s.length % 2 !== 0) throw new Error(`Odd number of hex digits (${s.length}); the last byte is incomplete`);
   const out = new Uint8Array(s.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
   return out;
@@ -587,4 +596,83 @@ export const KEYBOARD_NOTE_KEYS = {
 
 export function keyboardOffset(code) {
   return Object.prototype.hasOwnProperty.call(KEYBOARD_NOTE_KEYS, code) ? KEYBOARD_NOTE_KEYS[code] : null;
+}
+
+/** Current controller picture: held notes and last values per channel, built from decoded events. */
+export function createLiveState() {
+  return { notes: new Map(), cc: new Map(), bend: new Map(), program: new Map(), pressure: new Map(), count: new Array(17).fill(0) };
+}
+
+/** Fold one decoded event into the live state. `source` identifies the port so it can be cleared on unplug. */
+export function applyToLive(live, ev, source = 'in', dir = 'in') {
+  const ch = ev.channel;
+  if (ch) live.count[ch] += 1;
+  if (ev.type === 'note-on' || ev.type === 'note-off') {
+    const key = `${source}|${ch}|${ev.note}`;
+    if (ev.type === 'note-on') live.notes.set(key, { source, dir, channel: ch, note: ev.note, velocity: ev.velocity });
+    else live.notes.delete(key);
+  } else if (ev.controller !== undefined && ch) {
+    // RPN / NRPN events carry the data-entry controller too; its raw value is the second data byte.
+    const value = ev.type === 'control-change' ? ev.value : parseInt(String(ev.raw).split(' ')[2], 16);
+    if (ev.controller === 120 || ev.controller === 123) clearLive(live, (n) => n.source === source && n.channel === ch);
+    live.cc.set(`${ch}|${ev.controller}`, { channel: ch, controller: ev.controller, value });
+  } else if (ev.type === 'pitch-bend') live.bend.set(ch, ev.value);
+  else if (ev.type === 'program-change') live.program.set(ch, ev.program);
+  else if (ev.type === 'channel-pressure') live.pressure.set(ch, ev.pressure);
+  else if (ev.type === 'system-reset') clearLive(live, (n) => n.source === source);
+  return live;
+}
+
+/** Drop held notes matching `match` (all of them by default). */
+export function clearLive(live, match = () => true) {
+  for (const [key, n] of live.notes) if (match(n)) live.notes.delete(key);
+  return live;
+}
+
+/** Sustain off, All Sound Off and All Notes Off on all 16 channels. */
+export function panicMessages() {
+  const out = [];
+  for (let ch = 1; ch <= 16; ch++) out.push(controlChangeBytes(ch, 64, 0), controlChangeBytes(ch, 120, 0), controlChangeBytes(ch, 123, 0));
+  return out;
+}
+
+/** Append dumps (oldest first, so "send selected" replays them in arrival order); the oldest fall off past `max`. */
+export function addToLibrary(list, items, max) {
+  const all = [...list, ...items];
+  const dropped = Math.max(0, all.length - max);
+  return { list: dropped ? all.slice(dropped) : all, dropped };
+}
+
+/** Keep only well-formed entries from stored data, so one damaged record cannot break the tool. */
+export function sanitizeLibrary(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter((e) => e && typeof e.id === 'string' && typeof e.name === 'string'
+    && typeof e.hex === 'string' && e.hex.length > 0 && e.hex.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(e.hex));
+}
+
+/** One { offset, hex, meaning } row per part of a message, for the inspector. */
+export function explainBytes(bytes) {
+  const b = Array.from(bytes);
+  const row = (offset, len, meaning) => ({ offset, hex: toHex(b.slice(offset, offset + len)), meaning });
+  if (!b.length) return [];
+  const s = b[0];
+  if (s === 0xF0) {
+    const end = b[b.length - 1] === 0xF7 ? b.length - 1 : b.length;
+    const rows = [row(0, 1, 'SysEx start')];
+    let i = 1;
+    if (end > 1) {
+      const idLen = b[1] === 0 ? Math.min(3, end - 1) : 1;
+      rows.push(row(1, idLen, b[1] === 0x7E || b[1] === 0x7F ? 'Universal SysEx ID' : 'Manufacturer ID'));
+      i = 1 + idLen;
+    }
+    if (end > i) rows.push(row(i, end - i, `${end - i} data byte(s)`));
+    if (end < b.length) rows.push(row(end, 1, 'End of exclusive'));
+    return rows;
+  }
+  if (s >= 0x80 && s < 0xF0) {
+    const kind = s & 0xF0;
+    const names = { 0x80: ['Note Off', 'Note', 'Velocity'], 0x90: ['Note On', 'Note', 'Velocity'], 0xA0: ['Poly pressure', 'Note', 'Pressure'], 0xB0: ['Control change', 'Controller', 'Value'], 0xC0: ['Program change', 'Program'], 0xD0: ['Channel pressure', 'Pressure'], 0xE0: ['Pitch bend', 'LSB (7 bit)', 'MSB (7 bit)'] }[kind];
+    return b.map((v, i) => row(i, 1, i === 0 ? `Status: ${names[0]}, channel ${(s & 0x0F) + 1}` : `${names[i] || 'Data'} = ${v}`));
+  }
+  return b.map((v, i) => row(i, 1, i === 0 ? 'System status' : `Data = ${v}`));
 }

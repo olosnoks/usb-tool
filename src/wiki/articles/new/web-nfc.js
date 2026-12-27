@@ -6,105 +6,168 @@ export default {
   id: 'web-nfc',
   toolId: 'web-nfc',
   category: 'rf',
-  title: 'Web NFC Reader / Writer — NDEF scan, write, lock and offline parser',
-  summary: 'Reads and writes phone-style NFC tags (NDEF) through the browser\'s Web NFC API on Chrome for Android, with an offline NDEF parser and builder that works on any browser.',
-  tags: ['NFC', 'Web NFC', 'NDEF', 'NTAG', 'NDEFReader', 'Wi-Fi QR', 'WSC', 'vCard', 'Type 2 tag', 'NFC Forum', 'URI record', 'Smart poster', 'Android NFC'],
-  readTime: '8 min read',
+  title: 'Web NFC Reader / Writer: read, write, lock and decode NDEF tags',
+  summary: 'Step-by-step guide to reading and writing your own NDEF tags from Chrome for Android, and decoding or building NDEF bytes on any computer.',
+  tags: ['NFC', 'Web NFC', 'NDEF', 'NTAG', 'NDEFReader', 'Wi-Fi QR', 'WSC', 'vCard', 'Type 2 tag', 'NFC Forum', 'URI record', 'Smart poster', 'Android NFC', 'Flipper .nfc', 'read-only tag'],
+  readTime: '7 min read',
   content: `
 # Web NFC Reader / Writer
 
-The **Web NFC** tool uses the browser's \`NDEFReader\` to read and write NDEF data on NFC tags held against the back of an Android phone. It also includes an **offline NDEF parser and builder** that needs no NFC hardware at all: paste raw bytes from a tag dump and see every record, or compose records and get the exact bytes.
+A tag utility for NDEF data, in the spirit of the NFC tag apps you put on a phone: hold a tag to the back of the phone to read it, compose records and write them, or lock a finished tag. The **Offline NDEF** tab is a desktop-friendly hex decoder and encoder that needs no NFC hardware.
 
-## Browser and hardware requirements
+Use it on your own tags. It works only with NDEF data: it does not clone tags, copy serial numbers, emulate cards or touch access-control or payment cards.
 
-- **Chrome for Android** (version 89 or newer). Web NFC is not available in desktop Chrome, Edge, Firefox or Safari. On a PC the tool says so and shows the Web NFC unavailable banner.
-- **HTTPS.** Web NFC only runs in a secure context.
-- **NFC turned on** in the Android settings, and a user tap on the page before scanning or writing. Scanning never starts on its own.
-- Tags must be NDEF-formatted (NTAG213, NTAG215 and NTAG216 are the common ones). Raw Mifare Classic or other non-NDEF tags are not handled by Web NFC; use the **Proxmark3 / PM5 Suite** or **Flipper Zero Suite** tabs for those.
+## What you need
 
-Only the Offline NDEF tab works on a PC.
-
-## Read tab
-
-Press **Start scanning**, then hold a tag against the phone. Each successful read shows:
-
-- the **serial number (UID)** if the browser provides it,
-- every **record** with its record type, MIME type, id, text encoding and language,
-- the **decoded content**:
-  - **Text** is shown as text, with its encoding and language.
-  - **URL** and absolute URLs are shown as text with a copy button. Nothing is opened automatically.
-  - **Smart posters** show their nested records.
-  - **MIME JSON** is pretty-printed. Other \`text/*\` MIME types are shown as text.
-  - **Wi-Fi credentials** (\`application/vnd.wfa.wsc\`) are decoded into SSID, auth type, encryption and network key. The key is hidden until you reveal it.
-  - **Android application records** (\`android.com:pkg\`) show the package name.
-  - Other MIME types, external types and unknown records are shown as hex, with a **Download payload** button.
-
-Every record also has a collapsible **payload hex** view.
-
-**Scan history** keeps the last 200 reads in this session with their time. Click an entry to show it again. **JSON** exports the whole history (decoded records, including hex) as a file. **Clear** empties the list. History lives in memory only and is lost when the tab reloads.
-
-## Write tab
-
-Compose a message from one or more records. They are written in the order shown. Record types:
-
-| Type | What it writes |
+| Job | Needs |
 |---|---|
-| **Text** | Well-known \`T\` record, UTF-8, with a language code (default \`en\`). |
-| **URL** | Well-known \`U\` record. The URL is compressed with the NFC Forum URI prefix table (codes 0x00 to 0x23), so \`https://www.\` and \`https://\` are stored as one byte. |
-| **Wi-Fi (WSC)** | MIME \`application/vnd.wfa.wsc\` with a Wi-Fi Simple Configuration credential: SSID (0x1045), network key (0x1027), auth type (0x1003), encryption type (0x100F), wrapped in the credential attribute (0x100E) with network index 1 (0x1026). Many Android phones offer to join the network when they read such a tag; behaviour depends on the Android version. |
-| **vCard** | MIME \`text/vcard\` (vCard 3.0) from name, organization, title, phone, email and website fields. Special characters are escaped. |
-| **MIME JSON** | MIME \`application/json\`. The text must be valid JSON. |
-| **Android app record** | External type \`android.com:pkg\`. Android opens the named app when it reads the tag, or offers to install it. |
-| **Raw MIME (hex)** | Any MIME type with a payload you type as hex. |
-| **Raw external (hex)** | Any \`domain:name\` external type with a hex payload. |
+| Read and write a tag | Chrome for Android 89 or newer, NFC switched on in Android settings, this page over HTTPS |
+| Make a tag read-only | Chrome for Android 100 or newer |
+| Decode or build bytes, try the example | Any browser |
 
-The **preview** shows the NDEF message size and hex before anything is written. The sizes shown are checked against the NTAG family: NTAG213 holds 144 bytes, NTAG215 holds 504 and NTAG216 holds 888. A message larger than the tag will fail to write.
+Common tags are NTAG213, NTAG215, NTAG216 and MIFARE Ultralight. No driver is needed.
 
-**Overwrite existing NDEF data** is on by default. When it is off, the write is refused if the tag already holds NDEF data. Press **Write to tag**, keep the tag held against the phone, and wait for the confirmation. **Abort write** cancels a pending operation.
+![The tool on a PC, where tags cannot be scanned](/wiki/shots/web-nfc-idle.png)
 
-### Make tag read-only (permanent)
+On a PC the status lamp reads **Web NFC unavailable here** and **Start scanning** is disabled. On a phone the layout stacks into one column.
 
-This locks a tag so it can never be written again. It is **irreversible**, and most NTAG tags cannot be unlocked. The tool makes you confirm it in stages: one click to open the warning, a checkbox that you cannot undo, typing \`LOCK\`, and then a native browser confirmation dialog before the lock is sent. Lock only tags you intend to keep exactly as they are.
+![The same screen in a narrow window](/wiki/shots/web-nfc-narrow-idle.png)
 
-## Offline NDEF tab
+## Look around with the example tag
 
-This tab needs no NFC hardware and works on any browser.
+1. Press **Load example**. A made-up tag with five records appears, the lamp reads **SAMPLE**, and a banner stays on screen. Writing and locking are off.
 
-**Parse raw NDEF.** Paste hex in either of two forms:
+![Example tag card with its records](/wiki/shots/web-nfc-example-tag.png)
 
-- a raw NDEF message, which starts with a record header whose MB flag is set (for example \`d1 01 08 54 02 65 6e 48 65 6c 6c 6f\`), or
-- a **Type 2 tag memory dump** that contains a \`03\` NDEF TLV, as produced by Proxmark3 or Flipper Zero dumps. The parser skips NULL (\`00\`), lock (\`01\`) and memory-control (\`02\`) TLVs, reads the 03 TLV (including the \`FF\` three-byte length form), and stops at \`FE\`.
+2. Press **Exit example** to get your own records and decoder input back.
 
-Spaces, colons, dashes and \`0x\` prefixes are ignored. The parser reads each record's flags (MB, ME, CF for chunked records, SR for short records, IL for an id field) and TNF (empty, well-known, MIME, absolute URI, external, unknown, unchanged). It reports record type, MIME type, id, payload and decoded content, and notes any trailing bytes or a missing ME flag. Smart posters are parsed recursively.
+On a narrow screen the scan target shrinks and the tag card sits under it.
 
-**Build raw bytes.** Uses the records currently in the Write tab and shows:
+![Example tag on a narrow screen](/wiki/shots/web-nfc-narrow-tag.png)
 
-- the NDEF message as hex,
-- the same message wrapped in a Type 2 TLV (\`03 len ... FE\`), ready for page 4 of a NTAG,
-- the record types read back from the built bytes, as a check.
+## How to read a tag
 
-**Load into parser** copies the TLV output into the parser so you can see exactly what would be stored. **Download** saves the raw NDEF message as a \`.bin\` file.
+1. Open the **Read tag** tab on your phone and tap **Start scanning**. Allow NFC when Chrome asks.
 
-## Limits and what this tool does not do
+![Scan target before scanning](/wiki/shots/web-nfc-idle.png)
 
-- It does not emulate a tag, and it does not read the UID-level or password-protected data of NTAG tags. Only the NDEF content that Web NFC exposes is read.
-- It does not write raw TNF 1 or TNF 5 records from the composer. Web NFC only accepts MIME, external and the record types it defines, so those are composed only through the offline builder.
-- Wi-Fi credentials support WPA2 and WPA/WPA2 personal networks with AES or TKIP, and open networks. WEP is decoded but not written. The passphrase must be 8 to 63 printable ASCII characters.
-- Web NFC reports the serial number only when the browser supplies it.
-- The Web NFC path has been written against the Web NFC specification but has not been tested on hardware in this app. The offline parser and builder are covered by unit tests with known-good vectors.
+2. Hold the tag flat against the back of the phone until it reads. The tag card shows the serial number (when Chrome supplies it), the record count, the data size, the time and each record.
+
+The picture below uses the example tag; a real tag is laid out the same way.
+
+![Tag card after a read](/wiki/shots/web-nfc-example-tag.png)
+
+3. Tap **Show raw bytes** under a record for its payload in hex and ASCII. A Wi-Fi password is shown as bullets until you tap **Show password**.
+
+![Raw bytes with the Wi-Fi password masked](/wiki/shots/web-nfc-raw-bytes.png)
+
+4. Every read is added to **Scan history** (the last 200, lost when the tab reloads). Tap an entry to show it again. **JSON** saves the history with Wi-Fi passwords left out. Tap **Stop scanning** when done.
+
+## How to write a tag
+
+1. Open **Write tag**. Change the first record's type in its list, or add records with the **Add record** buttons. Use the arrows to reorder and the cross to remove. Records are written top to bottom.
+
+![Composer with a text record and a phone number](/wiki/shots/web-nfc-add-record.png)
+
+2. Fill in the fields. An invalid record says what is wrong under itself, and nothing can be written until it is fixed.
+
+![Composer filled with the example records](/wiki/shots/web-nfc-compose.png)
+
+![Composer on a narrow screen](/wiki/shots/web-nfc-narrow-write.png)
+
+3. Choose your **Target tag** and check the size meter. It turns red when the message will not fit and names the smallest tag that will.
+
+![Size meter showing a message too big for NTAG213](/wiki/shots/web-nfc-capacity.png)
+
+![Size meter and write controls on a narrow screen](/wiki/shots/web-nfc-narrow-meter.png)
+
+4. Leave **Overwrite existing NDEF data** ticked to replace what is on the tag, or untick it to refuse tags that already hold data.
+5. Tap **Write to tag**, confirm, and hold the tag to the phone until the tool says **Written**. **Abort write** cancels a pending write. Then scan the tag on the **Read tag** tab to check it.
+
+## How to make a tag read-only
+
+**This cannot be undone.** A locked tag can never be changed or erased again.
+
+1. Write the tag and read it back first.
+2. In **Make tag read-only**, tap **Make read-only...**.
+
+![The permanent lock panel](/wiki/shots/web-nfc-read-only.png)
+
+3. Tick **I understand the lock cannot be undone**, type \`LOCK\`, tap **Lock tag permanently**, and confirm the browser dialog. Hold the tag to the phone.
+
+## How to decode bytes on a PC
+
+1. Open **Offline NDEF**, paste hex into **Decode bytes** and press **Decode**. Spaces, colons, dashes and \`0x\` are ignored.
+
+![A pasted URL record decoded](/wiki/shots/web-nfc-decode.png)
+
+2. Or press **Open file** and pick a dump of your tag: a Flipper Zero \`.nfc\` file, a binary \`.bin\`, or a text file of hex.
+
+![A Flipper .nfc dump decoded](/wiki/shots/web-nfc-open-file.png)
+
+![The same dump on a narrow screen](/wiki/shots/web-nfc-narrow-decode.png)
+
+The decoder accepts:
+
+- a raw NDEF message (first byte has the MB flag, for example \`d1\`),
+- a Type 2 \`03\` NDEF TLV, skipping NULL, lock and memory control TLVs,
+- a full Type 2 dump starting at page 0, recognised by the \`E1\` capability container; only the data from page 4 is decoded.
+
+If the input holds a Wi-Fi password, the hex box is hidden after decoding until you press **Show bytes**.
+
+## How to build bytes for another writer
+
+1. Compose the records on **Write tag**. Without a phone, the main button there is **Get the bytes**.
+2. On **Offline NDEF**, press **Build bytes**. You get the NDEF message and the same message as a Type 2 TLV (\`03\`, length, message, \`FE\`).
+
+![Built NDEF message and TLV](/wiki/shots/web-nfc-build.png)
+
+3. Use **Copy hex**, **.bin**, or **Load into decoder** to check the result. With a Wi-Fi record, press **Show password** before copying or saving; a saved \`.bin\` holds the password in readable form and asks you to confirm.
+
+## Record types
+
+| Composer type | What is written |
+|---|---|
+| Text | Well-known \`T\` record, UTF-8, with a language code |
+| URL | Well-known \`U\` record with the NFC Forum prefix compression |
+| Phone number, SMS, Email, Location | URI record: \`tel:\`, \`sms:\`, \`mailto:\`, \`geo:\` |
+| Wi-Fi (WSC) | \`application/vnd.wfa.wsc\` credential: open, WPA or WPA2 personal |
+| vCard | \`text/vcard\` 3.0 contact |
+| MIME JSON | \`application/json\` (must be valid JSON) |
+| Android app record | \`android.com:pkg\`; Android opens or offers the app |
+| Raw MIME, Raw external | Your own type with a hex payload |
+
+The reader also shows smart posters with their nested records, absolute URLs, and unknown types as raw bytes with **Download payload**.
+
+## Tag capacity used by the meter
+
+| Tag | Largest NDEF message |
+|---|---|
+| MIFARE Ultralight | 46 bytes |
+| NTAG213 | 137 bytes |
+| NTAG215 | 492 bytes |
+| NTAG216 | 868 bytes |
+
+These leave room for the TLV header. The meter is a guide: Chrome does not report which tag is on the phone.
+
+## Limits
+
+- For a scanned tag, Web NFC gives decoded record data, not the stored bytes. Raw bytes and **Data size** there show that data. The offline decoder shows the stored payload bytes.
+- Only NDEF is available. Tag memory, UID writing and tag passwords are out of reach.
+- Web NFC works in the foreground page only, and only in Chrome for Android.
+- A Wi-Fi password is readable by anyone who can scan the tag. Masking protects your screen, not the tag.
+- The live read, write and lock paths follow the Web NFC specification but have not been tested on hardware in this app. The decoder and encoder have unit tests.
 
 ## Troubleshooting
 
-- **"Web NFC unavailable here"**: you are on a desktop browser, a non-Chrome Android browser, or the page is not HTTPS.
-- **"Permission denied" or no reaction**: tap the page first, then press Start scanning. Check the site's NFC permission.
-- **"Could not read this tag"**: hold the tag still against the back of the phone and keep it there until the read finishes. Tap-range differs between phones; move the tag slightly if it fails.
-- **Write refused**: the tag may already hold data with Overwrite turned off, may be read-only, or may be too small for the message. Check the size note in the preview.
-- **Non-NDEF tag**: Mifare Classic or other tags are not NDEF. Use the Proxmark3 / PM5 Suite or Flipper Zero Suite tabs.
+- **Web NFC unavailable here**: use Chrome on an Android phone, over HTTPS.
+- **Permission denied**: tap the page, press Start scanning again, and check the site's NFC permission.
+- **Could not read this tag**: keep it still; try another spot on the back of the phone, and remove a thick case.
+- **Write fails**: the tag may be read-only, too small, or already hold data with Overwrite off.
+- **No NDEF message TLV found**: the dump holds no NDEF data, or is not from a Type 2 tag.
 
 ## Related tools
 
-- **Proxmark3 / PM5 Suite**: 13.56 MHz and 125 kHz RFID on a PC, for tags and formats that Web NFC cannot reach.
-- **Flipper Zero Suite**: companion tools for a Flipper Zero, which has its own NFC reader.
-- **Hash & HMAC Calculator**: useful for checking the digest of a saved NDEF \`.bin\` file.
+**Proxmark3 / PM5 Suite** and **Flipper Zero Suite** handle tags that Web NFC cannot reach from a PC.
 `,
 };

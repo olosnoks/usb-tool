@@ -18,6 +18,7 @@
  */
 
 import { SerialTimeoutError } from './serialLink';
+import { parseIntelHex } from './firmwareParser';
 
 export const PROTOCOL_STK500V1 = 'stk500v1';
 export const PROTOCOL_AVR109 = 'avr109';
@@ -388,6 +389,8 @@ export class Avr109Programmer {
  */
 export async function touchForBootloader(port) {
   await port.open({ baudRate: TOUCH_BAUD });
+  // Caterina resets when a 1200-baud port drops DTR, so drop it before closing.
+  try { await port.setSignals?.({ dataTerminalReady: false }); } catch (e) { /* the close drops it too */ }
   await sleep(100);
   await port.close();
 }
@@ -396,8 +399,13 @@ export async function touchForBootloader(port) {
 // Whole-board operations
 // ---------------------------------------------------------------------------
 
-function checkAbort(shouldAbort) {
-  if (shouldAbort && shouldAbort()) throw new Error('Stopped by the user. The board may hold a partly written sketch: upload again before running it.');
+const STOP_NOTES = {
+  write: 'The board may hold a partly written sketch: upload again before running it.',
+  read: 'Nothing on the board was changed.'
+};
+
+function checkAbort(shouldAbort, kind = 'write') {
+  if (shouldAbort && shouldAbort()) throw new Error(`Stopped by the user. ${STOP_NOTES[kind]}`);
 }
 
 function checkSignature(board, sig) {
@@ -516,7 +524,7 @@ export async function readBoardFlash(link, board, opts = {}) {
     await prog.sync();
     checkSignature(board, await prog.readSignature());
     for (let i = 0; i < total; i++) {
-      checkAbort(shouldAbort);
+      checkAbort(shouldAbort, 'read');
       await prog.loadAddress((i * ps) >> 1);
       out.set(await prog.readPage(ps), i * ps);
       onProgress({ phase: 'read', done: i + 1, total });
@@ -529,7 +537,7 @@ export async function readBoardFlash(link, board, opts = {}) {
     const prog = new Avr109Programmer(link, { timeoutMs, log });
     checkBootloaderId(board, await prog.softwareId());
     for (let i = 0; i < total; i++) {
-      checkAbort(shouldAbort);
+      checkAbort(shouldAbort, 'read');
       await prog.setAddress((i * ps) >> 1);
       out.set(await prog.readBlock(ps), i * ps);
       onProgress({ phase: 'read', done: i + 1, total });
@@ -539,4 +547,133 @@ export async function readBoardFlash(link, board, opts = {}) {
   }
 
   throw new Error(`Unsupported protocol "${board.protocol}".`);
+}
+
+/**
+ * Compare the board's flash with `image` without writing anything (avrdude
+ * `-U flash:v:`). Only the bytes the file holds are compared. The bootloader
+ * starts the sketch at the end.
+ * @returns {Promise<{ match: boolean, compared: number, mismatches: number, firstAddr: number|null, start: number, data: Uint8Array }>}
+ *   `data` is what the board returned for the whole pages covering the image; `start` is its address.
+ */
+export async function verifyBoard(link, board, image, opts = {}) {
+  const { onProgress = () => {}, log = () => {}, shouldAbort, resetPulseMs, bootWaitMs, timeoutMs } = opts;
+  const pages = buildFlashPages(board, image);
+  const ps = board.pageSize;
+  let prog;
+  let readAt;
+  let release;
+
+  if (board.protocol === PROTOCOL_STK500V1) {
+    prog = new Stk500v1Programmer(link, { timeoutMs, log });
+    log('Resetting the board (DTR/RTS pulse).');
+    await enterStk500Bootloader(link, { resetPulseMs, bootWaitMs });
+    await prog.sync();
+    checkSignature(board, await prog.readSignature());
+    readAt = async (addr) => { await prog.loadAddress(addr >> 1); return prog.readPage(ps); };
+    release = () => prog.leave();
+  } else if (board.protocol === PROTOCOL_AVR109) {
+    prog = new Avr109Programmer(link, { timeoutMs, log });
+    checkBootloaderId(board, await prog.softwareId());
+    readAt = async (addr) => { await prog.setAddress(addr >> 1); return prog.readBlock(ps); };
+    release = () => prog.exit();
+  } else {
+    throw new Error(`Unsupported protocol "${board.protocol}".`);
+  }
+
+  const start = pages[0].addr;
+  const data = new Uint8Array(pages.length * ps);
+  for (let i = 0; i < pages.length; i++) {
+    checkAbort(shouldAbort, 'read');
+    data.set(await readAt(pages[i].addr), i * ps);
+    onProgress({ phase: 'verify', done: i + 1, total: pages.length });
+  }
+  await release();
+  return { ...compareImage(image, data, start), start, data };
+}
+
+/** Count the bytes of `image` that differ from `got`, which starts at flash address `gotStart`. */
+export function compareImage(image, got, gotStart = 0) {
+  const start = image.startAddress || 0;
+  let mismatches = 0;
+  let firstAddr = null;
+  for (let i = 0; i < image.data.length; i++) {
+    if (got[start + i - gotStart] !== image.data[i]) {
+      if (firstAddr === null) firstAddr = start + i;
+      mismatches++;
+    }
+  }
+  return { match: mismatches === 0, compared: image.data.length, mismatches, firstAddr };
+}
+
+// ---------------------------------------------------------------------------
+// Sketch files
+// ---------------------------------------------------------------------------
+
+// Far beyond any board here; stops a stray extended address record from
+// making the parser allocate gigabytes.
+const MAX_HEX_ADDRESS = 0xfffff;
+
+/** Reject a damaged Intel HEX file, naming the line, as avrdude does. */
+export function checkIntelHex(text) {
+  const lines = String(text).split(/\r?\n/);
+  let upper = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const bad = (why) => new Error(`Line ${i + 1} of the .hex file ${why}. Export the sketch again.`);
+    if (!/^:([0-9a-fA-F]{2}){5,}$/.test(line)) throw bad('is not an Intel HEX record');
+    const bytes = line.slice(1).match(/../g).map((h) => parseInt(h, 16));
+    if (bytes.length !== bytes[0] + 5) throw bad(`is cut short or too long (it says ${bytes[0]} data bytes)`);
+    if (bytes.reduce((a, b) => a + b, 0) & 0xff) throw bad('has a wrong checksum');
+    const type = bytes[3];
+    if (type === 0x01) return;
+    if (type === 0x02) upper = ((bytes[4] << 8) | bytes[5]) * 16;
+    if (type === 0x04) upper = ((bytes[4] << 8) | bytes[5]) * 0x10000;
+    if (type === 0x00 && upper + ((bytes[1] << 8) | bytes[2]) + bytes[0] - 1 > MAX_HEX_ADDRESS) {
+      throw bad('writes far outside the flash of these boards');
+    }
+  }
+  throw new Error('The .hex file has no end-of-file record, so it is incomplete. Export the sketch again.');
+}
+
+/**
+ * Turn a chosen file into an image. Only Intel HEX and raw .bin are accepted:
+ * anything else (.elf, .ino, .uf2) would be written to flash as garbage.
+ * @returns {{ name: string, type: string, data: Uint8Array, startAddress: number }}
+ */
+export function parseSketchFile(name, bytes) {
+  const ext = (/\.([^.]+)$/.exec(name || '') || [])[1]?.toLowerCase();
+  if (ext === 'hex') {
+    const text = new TextDecoder().decode(bytes);
+    checkIntelHex(text);
+    const { data, startAddress } = parseIntelHex(text);
+    if (!data.length) throw new Error('The .hex file holds no data.');
+    return { name, type: 'Intel HEX', data, startAddress };
+  }
+  if (ext === 'bin') {
+    if (!bytes.length) throw new Error('The .bin file is empty.');
+    return { name, type: 'Raw binary (.bin)', data: Uint8Array.from(bytes), startAddress: 0 };
+  }
+  throw new Error(`${name} is not a .hex or .bin file. In the Arduino IDE use Sketch > Export Compiled Binary and pick the .hex.`);
+}
+
+/** Flash budget of an image on a board, the figures the Arduino IDE prints after a build. */
+export function flashUsage(board, image) {
+  const used = image ? image.data.length : 0;
+  const end = image ? (image.startAddress || 0) + used : 0;
+  return { used, end, max: board.appLimit, percent: Math.floor((used * 100) / board.appLimit), fits: end <= board.appLimit };
+}
+
+/** The avrdude command that does the same job. PORT is a placeholder: the browser hides port names. */
+export function avrdudeCommand(board, action, fileName) {
+  const part = board.signature === 0x1e9587 ? 'atmega32u4' : 'atmega328p';
+  const programmer = board.protocol === PROTOCOL_AVR109 ? 'avr109' : 'arduino';
+  const file = action === 'read' ? `${board.id}-flash.hex` : fileName || 'sketch.hex';
+  const format = /\.bin$/i.test(file) ? 'r' : 'i';
+  const op = action === 'read' ? 'r' : action === 'verify' ? 'v' : 'w';
+  const plain = `flash:${op}:${file}:${format}`;
+  // Single quotes keep a POSIX shell from expanding anything in the file name.
+  const spec = /^[\w.+:-]+$/.test(plain) ? plain : `'${plain.replace(/'/g, `'\\''`)}'`;
+  return `avrdude -p ${part} -c ${programmer} -P PORT -b ${board.baud}${action === 'program' ? ' -D' : ''} -U ${spec}`;
 }

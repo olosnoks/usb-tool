@@ -6,7 +6,9 @@ import {
   parseQFormat, qInfo, qFromRaw, qFromReal,
   rotl, rotr, bitwiseOp,
   parseHexBytes, inspectBytes, bytesToUint,
+  evalExpression, aluOp, exactDecimal, encodeFloatText,
 } from '../src/utils/bitConverter.js';
+import { SAMPLE } from '../src/data/samples/bit-converterSample.js';
 
 const row = (rows, label) => rows.find((r) => r.label === label);
 
@@ -520,5 +522,114 @@ describe('byte input and data inspector', () => {
     const empty = inspectBytes([], 0);
     expect(row(empty, 'uint8').value).toBeNull();
     expect(row(empty, 'uint8').note).toContain('0 left');
+  });
+});
+
+describe('fixed bugs', () => {
+  it('does not merge lone hex digits from separate groups into one byte', () => {
+    expect(parseHexBytes('A B').ok).toBe(false);
+    expect(parseHexBytes('1 2 3 4').ok).toBe(false);
+    expect(parseHexBytes('0xA, 0xB').bytes).toEqual([0x0a, 0x0b]);
+    expect(parseHexBytes('DEAD_BEEF-01').bytes).toEqual([0xde, 0xad, 0xbe, 0xef, 0x01]);
+  });
+
+  it('does not call a two\'s complement raw pattern out of range', () => {
+    const q = parseQFormat('Q1.15');
+    expect(qFromRaw(q, '0xC000')).toMatchObject({ value: -0.5, outOfRange: false });
+    expect(qFromRaw(q, '-16384').outOfRange).toBe(false);
+    expect(qFromRaw(q, '0x10000').outOfRange).toBe(true);
+    expect(qFromRaw(q, '-32769').outOfRange).toBe(true);
+    expect(qFromRaw(parseQFormat('UQ8.8'), '-1').outOfRange).toBe(true);
+  });
+
+  it('reports an error instead of throwing on a huge fixed-point value', () => {
+    expect(qFromReal(parseQFormat('Q1.15'), 1e308).ok).toBe(false);
+  });
+
+  it('measures float exactness against the typed decimal', () => {
+    const d = encodeFloatText('double', '0.1');
+    expect(d.exact).toBe(false);
+    expect(d.error).toBeCloseTo(5.551115123125783e-18, 30);
+    expect(encodeFloatText('single', '0.5')).toMatchObject({ exact: true, error: 0 });
+    expect(encodeFloatText('single', 'nan').exact).toBe(true);
+    expect(encodeFloatText('double', '1e400')).toMatchObject({ exact: false, overflow: true });
+    expect(encodeFloat('half', NaN).exact).toBe(true);
+  });
+
+  it('accepts spaces around .. in field ranges and keeps macro names valid C', () => {
+    expect(parseFieldSpec('DIV[7 .. 4]', 8).errors).toEqual([]);
+    const { fields } = parseFieldSpec('EN[0]', 32);
+    expect(genCMacros(fields, { prefix: '16550' })).toContain('#define _16550_EN_MASK');
+  });
+
+  it('reads signed hex in the decimal box', () => {
+    expect(parseDecimal('-0x10').value).toBe(-16);
+  });
+});
+
+describe('exactDecimal', () => {
+  it('expands the stored float in full', () => {
+    expect(exactDecimal(decodeFloat('single', 0x3dcccccd))).toBe('0.100000001490116119384765625');
+    expect(exactDecimal(decodeFloat('half', 0xc000))).toBe('-2');
+    expect(exactDecimal(decodeFloat('half', 0x0001))).toBe('0.000000059604644775390625');
+    expect(exactDecimal(decodeFloat('half', 0x8000))).toBe('-0');
+    expect(exactDecimal(decodeFloat('half', 0x7c00))).toBe('Infinity');
+  });
+});
+
+describe('evalExpression', () => {
+  it('follows C precedence', () => {
+    expect(evalExpression('(1<<5) | 0x0F').value).toBe(47n);
+    expect(evalExpression('1 + 2 * 3 << 1').value).toBe(14n);
+    expect(evalExpression('~0').value).toBe(-1n);
+    expect(evalExpression('0xFF00 >> 8 ^ 0b1').value).toBe(0xfen);
+    expect(evalExpression('-7 / 2').value).toBe(-3n);
+    expect(evalExpression('-7 % 2').value).toBe(-1n);
+    expect(evalExpression('-0x80').value).toBe(-128n);
+  });
+
+  it('rejects bad or runaway input with a message', () => {
+    for (const bad of ['', '1 +', '(1', '1)', '1/0', '1<<65', 'FF+1', '1 2', '2*', `${'('.repeat(5000)}1`, '1<<64']) {
+      const r = evalExpression(bad);
+      expect(r.ok, bad.slice(0, 20)).toBe(false);
+      expect(r.error).toBeTruthy();
+    }
+  });
+});
+
+describe('aluOp flags', () => {
+  it('sets carry and overflow on add and subtract', () => {
+    expect(aluOp('add', 0xff, 1, 8)).toMatchObject({ result: 0n, flags: { z: true, n: false, c: true, v: false } });
+    expect(aluOp('add', 0x7f, 1, 8)).toMatchObject({ result: 0x80n, flags: { n: true, c: false, v: true } });
+    expect(aluOp('sub', 0, 1, 8)).toMatchObject({ result: 0xffn, flags: { c: true, v: false } });
+    expect(aluOp('sub', 0x80, 1, 8).flags).toMatchObject({ c: false, v: true });
+    expect(aluOp('mul', 16, 16, 8).flags).toMatchObject({ z: true, c: true });
+  });
+
+  it('divides signed or unsigned and refuses zero', () => {
+    expect(aluOp('div', 0xfe, 2, 8).result).toBe(0x7fn);
+    expect(aluOp('div', 0xfe, 2, 8, { signed: true }).result).toBe(0xffn);
+    expect(aluOp('div', 0x80, 0xff, 8, { signed: true }).flags.v).toBe(true);
+    expect(aluOp('mod', 7, 3, 8).result).toBe(1n);
+    expect(aluOp('div', 1, 0, 8).ok).toBe(false);
+  });
+
+  it('reports the bit shifted out and leaves undefined flags null', () => {
+    expect(aluOp('shl', 0x80, 1, 8).flags.c).toBe(true);
+    expect(aluOp('shr', 0x02, 2, 8).flags.c).toBe(true);
+    expect(aluOp('and', 1, 1, 8).flags).toMatchObject({ c: null, v: null });
+  });
+});
+
+describe('example input', () => {
+  it('parses cleanly and means what it says', () => {
+    expect(parseFieldSpec(SAMPLE.fields, SAMPLE.width).errors).toEqual([]);
+    const rows = inspectBytes(parseHexBytes(SAMPLE.bytes).bytes, 0);
+    expect(row(rows, 'float32 LE').value).toBe('23.5');
+    expect(row(inspectBytes(parseHexBytes(SAMPLE.bytes).bytes, 4), 'int16 LE').value).toBe('-40');
+    expect(row(inspectBytes(parseHexBytes(SAMPLE.bytes).bytes, 9), 'unix s  u32 LE').value).toBe(new Date(1700000000000).toISOString());
+    expect(floatFromBytes('single', parseHexBytes(SAMPLE.floatBytes).bytes, true).value).toBeCloseTo(23.45, 5);
+    expect(qFromReal(parseQFormat(SAMPLE.q), Number(SAMPLE.real)).rawHex).toBe('0xD000');
+    expect(aluOp(SAMPLE.op, BigInt(SAMPLE.operandA), BigInt(SAMPLE.operandB), 32).flags.v).toBe(true);
   });
 });

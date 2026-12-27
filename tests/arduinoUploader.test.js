@@ -10,10 +10,18 @@ import {
   touchForBootloader,
   programBoard,
   readBoardFlash,
-  getBoard
+  getBoard,
+  verifyBoard,
+  compareImage,
+  checkIntelHex,
+  parseSketchFile,
+  flashUsage,
+  avrdudeCommand
 } from '../src/utils/arduinoUploader';
 import { parseIntelHex } from '../src/utils/firmwareParser';
 import { SerialTimeoutError } from '../src/utils/serialLink';
+import { readFileSync } from 'node:fs';
+import { SAMPLE_SKETCH, SAMPLE_READBACK, SAMPLE_VERIFY, SAMPLE_RUNS } from '../src/data/samples/arduino-uploaderSample';
 
 // A scripted bootloader behind the same write/read/drain/setSignals surface as
 // SerialLink. It keeps real flash memory and answers each frame the way
@@ -436,5 +444,93 @@ describe('failure cases never report success', () => {
     const boot = new ScriptedBootloader({ protocol: 'stk500v1' });
     await expect(programBoard(boot, getBoard('uno'), { data: new Uint8Array(40000) }, fast)).rejects.toThrow(/past the 32256/);
     expect(boot.writes.length).toBe(0);
+  });
+});
+
+describe('sketch files', () => {
+  const fixture = (name) => new Uint8Array(readFileSync(`tests/fixtures/arduino-uploader/${name}`));
+  const enc = (s) => new TextEncoder().encode(s);
+
+  it('loads a good .hex and a .bin', () => {
+    const hexImage = parseSketchFile('blink.hex', fixture('blink.hex'));
+    expect(hexImage.type).toBe('Intel HEX');
+    expect(hexImage.data.length).toBe(924);
+    expect(parseSketchFile('a.BIN', new Uint8Array([1, 2])).startAddress).toBe(0);
+  });
+
+  it('refuses a damaged .hex and names the line (was only a console warning)', () => {
+    expect(() => parseSketchFile('damaged.hex', fixture('damaged.hex'))).toThrow(/Line 5 .*wrong checksum/);
+    expect(() => checkIntelHex(':0100000000FF\nhello')).toThrow(/Line 2 .*not an Intel HEX record/);
+    expect(() => checkIntelHex(':10000000FF')).toThrow(/cut short|not an Intel HEX/);
+    expect(() => checkIntelHex(':0100000000FF\n')).toThrow(/no end-of-file record/);
+    expect(() => checkIntelHex(':02000004FFFFFC\n:0100000000FF\n:00000001FF')).toThrow(/far outside/);
+  });
+
+  it('refuses files that would be written to flash as garbage', () => {
+    for (const name of ['sketch.elf', 'sketch.ino', 'firmware.uf2', 'noext']) {
+      expect(() => parseSketchFile(name, enc('data')), name).toThrow(/not a \.hex or \.bin/);
+    }
+    expect(() => parseSketchFile('e.bin', new Uint8Array(0))).toThrow(/empty/);
+  });
+
+  it('reports flash usage and the matching avrdude command', () => {
+    expect(flashUsage(getBoard('uno'), { data: new Uint8Array(3226) })).toMatchObject({ percent: 10, max: 32256, fits: true });
+    expect(flashUsage(getBoard('leonardo'), { data: new Uint8Array(30000) }).fits).toBe(false);
+    expect(avrdudeCommand(getBoard('uno'), 'program', 'blink.hex')).toBe('avrdude -p atmega328p -c arduino -P PORT -b 115200 -D -U flash:w:blink.hex:i');
+    expect(avrdudeCommand(getBoard('leonardo'), 'verify', 'a.bin')).toBe('avrdude -p atmega32u4 -c avr109 -P PORT -b 57600 -U flash:v:a.bin:r');
+    expect(avrdudeCommand(getBoard('nano-old'), 'read')).toContain('-U flash:r:nano-old-flash.hex:i');
+    expect(avrdudeCommand(getBoard('uno'), 'program', "my $(x) it's.hex")).toContain(`-U 'flash:w:my $(x) it'\\''s.hex:i'`);
+  });
+});
+
+describe('verify only', () => {
+  it('reports a match without writing anything, then counts differences', async () => {
+    for (const [protocol, id] of [['stk500v1', 'uno'], ['avr109', 'leonardo']]) {
+      const boot = new ScriptedBootloader({ protocol });
+      const image = { data: pattern(300, 7), startAddress: 0 };
+      await programBoard(boot, getBoard(id), image, fast);
+      boot.writes.length = 0;
+      boot.running = false;
+      const same = await verifyBoard(boot, getBoard(id), image, fast);
+      expect(same).toMatchObject({ match: true, mismatches: 0, compared: 300, firstAddr: null });
+      expect(same.data.length).toBe(384);
+      expect(boot.writes.some((w) => w[0] === 0x64 || w[0] === 0x42)).toBe(false);
+      expect(boot.running).toBe(true);
+
+      boot.flash[130] ^= 1;
+      boot.flash[200] ^= 1;
+      boot.flash[350] ^= 1; // past the end of the file: not compared
+      expect(await verifyBoard(boot, getBoard(id), image, fast)).toMatchObject({ match: false, mismatches: 2, firstAddr: 130 });
+    }
+  });
+
+  it('says a stopped read or verify changed nothing', async () => {
+    const opts = { ...fast, shouldAbort: () => true };
+    await expect(readBoardFlash(new ScriptedBootloader(), getBoard('uno'), opts)).rejects.toThrow(/Nothing on the board was changed/);
+    await expect(verifyBoard(new ScriptedBootloader(), getBoard('uno'), { data: pattern(10) }, opts)).rejects.toThrow(/Nothing on the board was changed/);
+  });
+
+  it('drops DTR during the 1200-baud touch', async () => {
+    const calls = [];
+    await touchForBootloader({
+      open: async () => calls.push('open'),
+      setSignals: async (s) => calls.push(`dtr=${s.dataTerminalReady}`),
+      close: async () => calls.push('close')
+    });
+    expect(calls).toEqual(['open', 'dtr=false', 'close']);
+  });
+});
+
+describe('sample board data', () => {
+  it('is self-consistent and labelled as sample', () => {
+    expect(() => buildFlashPages(getBoard('uno'), SAMPLE_SKETCH)).not.toThrow();
+    expect(buildFlashPages(getBoard('uno'), SAMPLE_SKETCH).length).toBe(29);
+    expect(SAMPLE_READBACK.data.length).toBe(32768);
+    expect(compareImage(SAMPLE_SKETCH, SAMPLE_READBACK.data).match).toBe(true);
+    expect(SAMPLE_VERIFY).toMatchObject({ match: false, mismatches: 6, firstAddr: 0x93 });
+    for (const run of Object.values(SAMPLE_RUNS)) {
+      expect(run.status.text).toMatch(/^Sample result/);
+      expect(run.lines.every((l) => l.startsWith('SAMPLE'))).toBe(true);
+    }
   });
 });

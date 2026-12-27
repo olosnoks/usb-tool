@@ -4,6 +4,7 @@ import {
   encodeTextPayload, parseTextPayload, decodeUtf16, unwrapType2Tlv, wrapType2Tlv, readNdefInput,
   buildWscCredential, parseWscCredential, buildVCard, buildNdefFromSpecs, specToNdefRecord,
   buildWebNfcMessage, fromWebNfcEvent, describeRecord, hexToBytes, bytesToHex, WSC_MIME,
+  dumpFileToHex, uriForSpec, capacityOf, hasSecret, safeHex, redactRecords,
 } from '../src/utils/webNfc.js';
 
 const enc = (s) => new TextEncoder().encode(s);
@@ -292,5 +293,91 @@ describe('composer and Web NFC bridge', () => {
   it('describes unknown records as hex without guessing', () => {
     const [rec] = decodeNdefRecords(encodeNdefMessage([{ tnf: TNF.UNKNOWN, payload: Uint8Array.from([1, 2, 3]) }])).records;
     expect(describeRecord(rec)).toMatchObject({ kind: 'unknown', hex: '010203' });
+  });
+});
+
+describe('decoder errors and inputs', () => {
+  it('reports the position of a bad hex character', () => {
+    expect(() => hexToBytes('d1 0z')).toThrow(/position 5/);
+  });
+
+  it('reports which record is malformed', () => {
+    // A text record with an empty payload.
+    expect(() => decodeNdefRecords(Uint8Array.from([0xd1, 0x01, 0x00, 0x54]))).toThrow(/Record at byte 0: Text record is empty/);
+  });
+
+  it('warns about an unchanged record outside a chunk', () => {
+    expect(decodeNdefRecords(Uint8Array.from([0xd6, 0x00, 0x00])).warnings.join(' ')).toMatch(/unchanged/);
+  });
+
+  it('reads a full Type 2 dump from page 4', () => {
+    const ndef = buildNdefFromSpecs([{ kind: 'url', uri: 'https://example.com' }]);
+    const head = [0x04, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0xe1, 0x10, 0x12, 0x00];
+    const res = readNdefInput(bytesToHex(Uint8Array.from([...head, ...wrapType2Tlv(ndef), 0, 0])));
+    expect(res.source).toBe('type2-dump');
+    expect(res.dataArea).toBe(144);
+    expect(bytesToHex(res.ndef)).toBe(bytesToHex(ndef));
+  });
+
+  it('turns Flipper, hex text and binary files into hex', () => {
+    expect(dumpFileToHex(enc('Filetype: Flipper NFC device\nPage 5: CC DD EE FF\nPage 4: 03 04 D0 00\n'))).toBe('0304d000ccddeeff');
+    expect(dumpFileToHex(enc('d1 01 00\n'))).toBe('d1 01 00');
+    expect(dumpFileToHex(Uint8Array.from([0xd1, 0x01, 0x00]))).toBe('d10100');
+  });
+});
+
+describe('phone, email, SMS and location records', () => {
+  it('writes them as URI records', () => {
+    expect(uriForSpec({ kind: 'phone', number: '+1 (555) 010-0100' })).toBe('tel:+15550100100');
+    expect(uriForSpec({ kind: 'email', to: 'a@example.com', subject: 'Hi there' })).toBe('mailto:a@example.com?subject=Hi%20there');
+    expect(uriForSpec({ kind: 'sms', number: '5550100', body: 'on my way' })).toBe('sms:5550100?body=on%20my%20way');
+    expect(uriForSpec({ kind: 'geo', lat: '32.5', lon: '-90.1' })).toBe('geo:32.5,-90.1');
+    expect(buildWebNfcMessage([{ kind: 'phone', number: '5550100' }]).records[0]).toEqual({ recordType: 'url', data: 'tel:5550100' });
+    expect(buildNdefFromSpecs([{ kind: 'phone', number: '5550100' }])[4]).toBe(0x05);
+  });
+
+  it('rejects bad values', () => {
+    expect(() => uriForSpec({ kind: 'phone', number: 'call me' })).toThrow(/digits/);
+    expect(() => uriForSpec({ kind: 'email', to: 'nobody' })).toThrow(/name@example/);
+    expect(() => uriForSpec({ kind: 'geo', lat: '91', lon: '0' })).toThrow(/Latitude/);
+  });
+});
+
+describe('tag capacity', () => {
+  it('leaves room for the TLV header', () => {
+    expect(capacityOf(137, 'ntag213').fits).toBe(true);
+    expect(capacityOf(140, 'ntag213')).toMatchObject({ fits: false, free: -3 });
+    expect(capacityOf(140, 'ntag213').smallest.id).toBe('ntag215');
+    expect(capacityOf(900, 'ntag216').smallest).toBeNull();
+  });
+});
+
+describe('Wi-Fi password handling', () => {
+  const key = 'secret-pass-1';
+  const keyHex = bytesToHex(enc(key));
+  const [rec] = decodeNdefRecords(buildNdefFromSpecs([{ kind: 'wifi', ssid: 'Net', key }])).records.map(describeRecord);
+
+  it('masks the password bytes and removes them from exports', () => {
+    expect(hasSecret(rec)).toBe(true);
+    expect(rec.hex).toContain(keyHex);
+    expect(safeHex(rec)).not.toContain(keyHex);
+    expect(safeHex(rec)).toHaveLength(rec.hex.length);
+    const out = JSON.stringify(redactRecords([rec, { kind: 'smart-poster', records: [rec] }]));
+    expect(out).not.toContain(key);
+    expect(out).not.toContain(keyHex);
+  });
+
+  it('shows the stored payload bytes when the message was decoded offline', () => {
+    const [url] = decodeNdefRecords(buildNdefFromSpecs([{ kind: 'url', uri: 'https://example.com' }])).records.map(describeRecord);
+    expect(url.uri).toBe('https://example.com');
+    expect(url.hex).toBe(`04${bytesToHex(enc('example.com'))}`);
+    expect(url.size).toBe(12);
+  });
+
+  it('hides a credential that does not decode', () => {
+    const bad = describeRecord({ recordType: 'mime', mediaType: WSC_MIME, payload: enc(`x${key}`) });
+    expect(bad.kind).toBe('binary');
+    expect(safeHex(bad)).not.toContain(keyHex);
+    expect(JSON.stringify(redactRecords([bad]))).not.toContain(keyHex);
   });
 });

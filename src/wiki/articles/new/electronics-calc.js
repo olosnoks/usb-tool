@@ -3,110 +3,163 @@ export default {
   toolId: 'electronics-calc',
   category: 'reference',
   title: 'Electronics Calculators — UART baud, I2C pull-ups, resistors, RC/RLC, battery, PCB traces, ADC',
-  summary: 'Offline engineering calculators: UART baud-rate error for AVR, STM32, ESP32 and generic dividers, I2C pull-up sizing per NXP UM10204, resistor divider/LED/colour-code/E-series tools, RC and RLC, battery runtime, IPC-2221 trace width, Ohm’s law and ADC LSB maths. Nothing is sent anywhere and no hardware is needed.',
-  tags: ['Calculator', 'UART', 'Baud rate', 'I2C', 'Pull-up', 'Resistor', 'Colour code', 'E-series', 'RC', 'RLC', 'Battery life', 'IPC-2221', 'Trace width', 'ADC', 'LSB', 'Ohm'],
-  readTime: '8 min read',
+  summary: 'Offline engineering calculators: UART baud-rate error for AVR, STM32, ESP32 and generic dividers, I2C pull-up sizing per NXP UM10204, resistor divider/LED/colour-code/E-series tools, RC and RLC, 555 timer, battery runtime, IPC-2221 trace width, Ohm’s law and ADC maths, with schematics and charts. Nothing is sent anywhere and no hardware is needed.',
+  tags: ['Calculator', 'UART', 'Baud rate', 'I2C', 'Pull-up', 'Resistor', 'Colour code', 'E-series', 'RC', 'RLC', 'Battery life', 'IPC-2221', 'Trace width', 'ADC', 'LSB', 'Ohm', '555 timer', 'Tolerance'],
+  readTime: '9 min read',
   content: `
 # Electronics Calculators
 
-The **Electronics Calculators** tool is a set of small, offline calculators for the sums you do on the bench or at the desk: is my baud rate accurate enough, what pull-up do I need on this I2C bus, which resistor gives 3.3 V from 5 V, how long will this battery last. It has no connection to any device. Every result is computed in your browser from the numbers you type, so it works without a serial port, a USB permission, or an internet connection.
+The **Electronics Calculators** tool is a bench calculator suite, the browser equivalent of the calculator pack an electronics engineer keeps next to a CAD program. It covers UART baud error, I2C pull-ups, dividers, LED resistors, the colour code, E-series values, series and parallel combinations, RC and LC circuits, the 555 timer, battery runtime, Ohm's law, PCB trace width and ADC maths. Every result is computed in your browser from the numbers you type. Nothing is read from hardware and nothing is sent anywhere.
 
-Values accept SI suffixes anywhere a number is expected: \`4.7k\` = 4700, \`100n\` = 100 nF, \`10u\` = 10 µ, \`2M2\` = 2.2 M, \`1e3\` = 1000. Results are shown with a suitable prefix.
+## What you need
 
-## Tabs
+A current browser. No serial port, USB permission, driver or internet connection is used. The copy buttons need a secure page (HTTPS or localhost).
 
-The tool has seven tabs across the top of the window.
+## The layout
 
-### 1. UART baud
+![The tool with the UART calculator open](/wiki/shots/electronics-calc-start.png)
 
-Enter the MCU clock and the target baud rate. The tool computes the register value and the actual baud rate for each method, then shows the error as a percentage of the target:
+| Part | What it does |
+| --- | --- |
+| Calculator list (left) | Picks the calculator. In a narrow window it becomes a drop-down. |
+| Examples | Fills the inputs with labelled textbook values. They are not measurements. |
+| Series | The standard series (E6 to E192) used for every "nearest value". |
+| Reset all | Puts every calculator back to its first example. |
+| Status lamp | Example values, Computed (your own numbers) or Check inputs. |
+| Copy result | Copies the inputs and results as plain text. When an input is wrong the button becomes Load example. |
+| Inputs | Boxes with unit pickers. Each calculator keeps its values while you move between them. |
+| Readouts, drawing, chart, tables | The answer. Point at a chart or bar to read a value. |
 
-- **AVR USART, normal**: UBRR = fosc / (16 × baud) − 1. Rounded to the nearest integer and checked against the 12-bit range 0 to 4095.
-- **AVR USART, U2X**: UBRR = fosc / (8 × baud) − 1, the double-speed mode.
-- **STM32 USART**: USARTDIV = fck / (oversample × baud). The BRR value is shown in hex as mantissa and fraction. Choose 16× (OVER8 = 0) or 8× (OVER8 = 1). The fraction is rounded, and a round-up carries into the mantissa.
-- **ESP32 UART**: the divider is the APB clock divided by CLKDIV + FRAG/16. The APB clock defaults to 80 MHz and has its own field.
-- **Generic integer divider**: divider = round(fclk / (oversample × baud)) for 16×, 8×, 4× or 1× sampling.
+## Typing values
 
-Each result is colour-coded. Green means within ±2 %, amber means within ±3.5 %, and red means worse than ±3.5 %. These thresholds are a common rule of thumb for UART timing. The receiving device's own tolerance is what finally matters, so check its datasheet.
+Pick a unit beside the box, or type a prefix with the number: \`4.7k\`, \`4k7\`, \`2M2\`, \`R47\`, \`100n\`, \`10u\`, \`1meg\`. A typed prefix wins and the unit picker greys out. A lone \`m\` means milli and \`M\` means mega.
 
-Under the calculators is a **standard baud table** (300 to 921600) with every method side by side. Unreachable cells show n/a. **Copy table as CSV** puts the table on the clipboard.
+## How to check a UART baud rate
 
-### 2. I2C pull-up
+1. Open **UART baud** and set the MCU clock and target baud. Here it is 8 MHz and 57600.
 
-Enter Vdd and the bus capacitance Cb, then pick the mode (100 kHz, 400 kHz or 1 MHz). The tool uses the NXP UM10204 I2C-bus specification:
+![UART inputs changed to 8 MHz and 57600](/wiki/shots/electronics-calc-uart-inputs.png)
 
-- **Rp min** = (Vdd − VOL) / IOL. This keeps the current a device sinks when it pulls the line low within its limit. The defaults are VOL = 0.4 V with IOL = 3 mA for standard and fast mode, and 20 mA for Fast-mode Plus.
-- **Rp max** = tr / (0.8473 × Cb). This keeps the 30 % to 70 % rise time within the mode's limit (1000 ns, 300 ns and 120 ns respectively).
+2. Read the four error readouts, then the **Register settings** and **Standard bauds** tables. The highlighted row is your rate. Use **Copy table as CSV** or **CSV file** to keep it.
 
-The tool reports whether a window exists, picks the E24 value closest to the middle of the window, and warns if Cb is above the bus limit (400 pF for 100 kHz and 400 kHz, 550 pF for 1 MHz). VOL and IOL can be overridden if your devices specify other values.
+![Register settings and standard baud table](/wiki/shots/electronics-calc-uart-table.png)
 
-### 3. Resistors
+The registers are: AVR UBRR = fosc / (16 x baud) - 1 (divide by 8 with U2X); STM32 USARTDIV = fck / (oversample x baud), split into mantissa and fraction; ESP32 APB clock / baud as CLKDIV + FRAG/16. Green is within 2 %, amber within 3.5 %, red is worse.
 
-Five sub-tools:
+## How to size I2C pull-ups
 
-- **Voltage divider**: Vout = Vin × R2 / (R1 + R2). Leave exactly one of Vin, R1, R2 or Vout blank and it is solved. Leave both R1 and R2 blank with Vin and Vout filled in and the tool lists the best E-series pairs (E6 to E48 selectable) with their error.
-- **LED series resistor**: R = (Vs − Vf) / I, rounded up to the next standard value so the current does not exceed the target. It reports the actual current, the power in the resistor, and a suggested power rating with a 2× margin.
-- **Colour code**: decode 4, 5 or 6 bands by choosing each band's colour, or encode a resistance into bands. Encoding reports when the value needs rounding for the band count.
-- **E-series**: the nearest standard value in E6, E12, E24, E48, E96 or E192, with the next value above and below.
-- **Series / parallel**: totals for a list of values you enter, and a search for one or two standard values in series or parallel that land near a target.
+1. Open **I2C pull-up**, set Vdd, bus capacitance and mode. Read Rp min, Rp max and the recommended value.
 
-### 4. RC / RLC
+![I2C pull-up window for a 3.3 V fast-mode bus](/wiki/shots/electronics-calc-i2c.png)
 
-- **RC low-pass**: τ = RC, cutoff fc = 1 / (2πRC), and 5τ.
-- **Charge to a percentage**: time for a capacitor to charge from 0 to a chosen percentage of the source, t = −RC ln(1 − p). 63.2 % is one time constant and 99.3 % is about 4.96 τ.
-- **LC resonance**: f0 = 1 / (2π√(LC)), ω0 and characteristic impedance √(L/C).
-- **Series RLC**: damping ratio ζ = (R/2)√(C/L), with underdamped, critically damped or overdamped classification, and the damped ringing frequency when underdamped.
+2. Heed the warning strip. The **Too much capacitance** example is over the bus limit.
 
-### 5. Battery
+![I2C warning for a bus with 600 pF](/wiki/shots/electronics-calc-i2c-fail.png)
 
-Enter the capacity in mAh, the active and sleep currents in amps (use the m or u suffix for milliamps and microamps), the duty cycle as the percentage of time active, and a derating percentage. The average current is I = d × I_active + (1 − d) × I_sleep. The usable capacity is the capacity less the derating, and the runtime is that usable capacity divided by the average current.
+Rp min = (Vdd - VOL) / IOL and Rp max = tr / (0.8473 x Cb), from NXP UM10204.
 
-The model is a simple duty-cycle calculation. It does not model self-discharge, temperature curves, Peukert effect or voltage cut-off, so use the derating field to allow for those.
+## How to design a voltage divider
 
-### 6. PCB & Ohm
+1. Open **Voltage divider** and leave exactly one of Vin, R1, R2 or Vout blank. It is solved, and the worst-case output for your resistor tolerance is listed.
 
-**Trace width (IPC-2221)** solves for one of three things:
+![Divider solving Vout with worst-case range](/wiki/shots/electronics-calc-divider.png)
 
-- the minimum **width** for a current and allowed temperature rise,
-- the **maximum current** for a given width and rise, or
-- the **temperature rise** for a given current and width.
+2. To choose resistors, leave R1 and R2 both blank and enter Vin and Vout. Pairs are listed best first; among equal ratios the total nearest 10 kΩ comes first.
 
-The equation is I = k × ΔT^0.44 × A^0.725, with the area A in square mils. k is 0.048 for outer layers and 0.024 for inner layers. Copper weight is 0.5, 1, 2 or 3 oz, using 1.37 mil per oz. This is the closed form of the IPC-2221 sizing equation. Real boards also depend on plane adjacency, trace length and ambient temperature, so use the result as a starting point and confirm it against your fabricator's guidance.
+![E-series divider pairs for 5 V to 3.3 V](/wiki/shots/electronics-calc-divider-pairs.png)
 
-**Ohm's law and power** takes any two of V, I, R and P and solves the other two using V = IR, P = VI, P = I²R and P = V²/R. Fill exactly two boxes.
+## How to pick an LED resistor
 
-### 7. ADC
+Open **LED resistor**, enter supply, LED forward voltage and current. The resistor is rounded up to a standard value, so the current never exceeds your target.
 
-- **LSB** = Vref / 2^N. The full-scale code is 2^N − 1. The tool reports the LSB, the number of levels and the quantisation error, which is ±LSB/2 for rounding or up to 1 LSB for truncation.
-- **Voltage → code** uses floor(V / LSB), the ideal truncating converter, clamped to the valid code range.
-- **Code → voltage** returns the bottom of the bin, and the centre of the bin is shown as well.
-- **Divider-scaled input** computes the voltage at the ADC pin for an input through a divider (R1 on top, R2 to ground), the code it produces, and the full-scale input that just reaches Vref. A warning appears if the input would clip.
+![LED resistor result and circuit](/wiki/shots/electronics-calc-led.png)
 
-Actual ADCs have offset, gain error and noise, so the ideal values here are a lower bound on the error budget, not a full datasheet model.
+## How to read or write the colour code
 
-## Limits and what it does not do
+Open **Colour code**. Choose 4, 5 or 6 bands and each band's colour to decode. The lower inputs encode a resistance into bands.
 
-- **No hardware access.** The tool does not connect to a serial port, USB, or any device. Nothing is read from a board, and no results are stored or uploaded.
-- **Ideal maths.** The UART and ADC results are calculated from the register equations. They do not measure the real clock, so a crystal's tolerance or temperature drift is not included unless you enter the actual frequency.
-- **E192 is generated.** E48, E96 and E192 are produced from the IEC 60063 geometric rule (rounded to three significant figures). Check any E192 value against a catalogue before ordering.
-- **Trace width is the IPC-2221 closed form.** It does not model layer stackup, plane heat sinking or the newer IPC-2152 figures.
-- **Battery runtime is a first-order duty-cycle estimate** as described above.
+![Decoded and encoded 4.7 k resistor](/wiki/shots/electronics-calc-colour.png)
 
-## Browser requirements
+## How to find a standard value
 
-Any modern browser runs the tool, including Firefox and Safari. It does not need Chromium, WebUSB, or Web Serial. The clipboard buttons need a secure page (HTTPS or localhost) because they use the Clipboard API.
+Open **E-series**, type any value (ohms, farads, henries) and choose its multiplier. You get the values below, nearest and above, and the nearest in every series.
+
+![Nearest standard values for a 130 nF capacitor](/wiki/shots/electronics-calc-eseries.png)
+
+## How to combine resistors
+
+Open **Series / parallel**. The first box totals your own values. The target box searches one or two standard values that come closest.
+
+![Series and parallel search for 1.23 k](/wiki/shots/electronics-calc-combos.png)
+
+## How to work out an RC filter or delay
+
+Open **RC filter & charge**, enter R, C and a charge percentage. You get the time constant, cutoff frequency and the time to that level on the curve.
+
+![RC low-pass with its charge curve](/wiki/shots/electronics-calc-rc.png)
+
+## How to check an LC or RLC circuit
+
+Open **LC / RLC**. You get resonance, impedance, damping and the gain across the capacitor against frequency.
+
+![Underdamped RLC with its resonance peak](/wiki/shots/electronics-calc-rlc.png)
+
+## How to set up a 555 timer
+
+1. Open **555 timer** in astable mode and enter R1, R2 and C for frequency and duty cycle.
+
+![555 astable wiring and waveform](/wiki/shots/electronics-calc-timer.png)
+
+2. Switch **Mode** to monostable for a one-shot pulse width.
+
+![555 monostable wiring and pulse width](/wiki/shots/electronics-calc-timer-mono.png)
+
+## How to estimate battery life
+
+Open **Battery life**, enter capacity, active and sleep current, the share of time active and a derating. The chart shows how runtime changes with the duty cycle.
+
+![Battery runtime for a sensor node](/wiki/shots/electronics-calc-battery.png)
+
+## How to use Ohm's law
+
+1. Open **Ohm's law** and fill exactly two of voltage, current, resistance and power.
+
+![Ohm's law solving resistance and power](/wiki/shots/electronics-calc-ohm.png)
+
+2. With one or three boxes filled the lamp reads Check inputs and says why. Clear a box, or press **Load example**.
+
+![Ohm's law with three boxes filled](/wiki/shots/electronics-calc-ohm-error.png)
+
+## How to size a PCB trace
+
+Open **Trace width** and choose what to solve for: width, current or temperature rise.
+
+![Trace width for 1 A on an outer layer](/wiki/shots/electronics-calc-trace.png)
+
+The formula is IPC-2221: I = k x dT^0.44 x A^0.725, with A in square mils, k 0.048 outer and 0.024 inner.
+
+## How to convert ADC readings
+
+Open **ADC**. Set resolution and Vref, then read the LSB, voltage to code, code to voltage, and what a divider in front of the pin does.
+
+![12-bit ADC with a divider on a 12 V rail](/wiki/shots/electronics-calc-adc.png)
+
+## Limits
+
+- Ideal maths only. Crystal tolerance, ADC offset and noise, and parasitics are not modelled.
+- The divider tolerance range covers the two resistors, not Vin or the load on the output.
+- E48, E96 and E192 are generated from the IEC 60063 rule (with 9.20 in E192). Check a catalogue before ordering.
+- Combination and divider-pair searches use resistors from 1 Ω to 1 MΩ (dividers from 10 Ω); the combination search stops at E48.
+- Trace width is IPC-2221, not the newer IPC-2152, and ignores planes and trace length.
+- Battery runtime ignores self-discharge and discharge-rate effects; use the derating box.
+- Inputs are not saved when the tool is closed.
 
 ## Troubleshooting
 
-- **A field says "Enter a valid value".** The field must start with a number. \`4.7k\`, \`100n\`, \`2M2\` and \`1e3\` are valid; text with no leading number, such as \`k4.7\`, is not.
-- **Ohm's law says "Fill exactly two".** Clear any extra box. The solver needs exactly two of V, I, R and P, not one or three.
-- **The divider says "Leave exactly one blank".** Solve mode needs three filled boxes. To search E-series pairs, leave R1 and R2 both blank and fill Vin and Vout.
-- **A UART cell reads n/a.** The divider falls outside the register's range at that clock and baud rate. Try a different clock or a lower baud.
-- **The I2C window is not feasible.** Lower Cb, use a slower mode (which relaxes the rise-time limit), or use a device with a stronger pull-down. A higher Vdd raises Rp min and can close the window.
-
-## Related tools in this app
-
-- **IP calculator** is the same kind of offline calculator, for network subnets.
-- **Reference articles** in this wiki cover driver setup and board pinouts, which are where you find the clock and voltage figures used here.
+- **Check inputs.** The red line under the formula names the box to fix.
+- **A value is a thousand times off.** A typed prefix overrides the unit picker.
+- **n/a in a UART table.** The divider does not fit the register at that clock.
+- **I2C window not feasible.** Lower the capacitance or use a slower mode.
+- **A copy button does nothing useful.** The page is not secure, or the browser blocked the clipboard.
 `,
 };

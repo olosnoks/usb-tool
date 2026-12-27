@@ -7,9 +7,11 @@
  *   (text, rodata, and the LMA image of .data); RAM = loaded WRITE sections (.data, .bss,
  *   .noinit). Non-loaded sections (.debug_*, .comment, ...) are not counted.
  * - parseMapFile(text): GNU ld `-Map` output. Memory Configuration regions with usage,
+ *   (debug and other non-allocated sections are ignored; .bss-like sections take no flash),
  *   output sections (with load address), and input section lines aggregated by library
  *   (archive) and object file.
- * - Symbol filtering, C++ namespace grouping (first '::' segment; names are NOT demangled),
+ * - Symbol filtering, simple C++ demangling (qualified names only), namespace grouping,
+ *   size-limit parsing, Markdown size report,
  *   squarified treemap layout, diff between two loads, CSV export.
  */
 
@@ -240,7 +242,7 @@ export function parseElf(input) {
 export function filterSymbols(symbols, opts = {}) {
   const q = (opts.query || '').trim().toLowerCase();
   return symbols.filter((s) => {
-    if (q && !s.name.toLowerCase().includes(q)) return false;
+    if (q && !s.name.toLowerCase().includes(q) && !demangle(s.name).toLowerCase().includes(q)) return false;
     if (opts.type && opts.type !== 'all' && s.typeName !== opts.type) return false;
     if (opts.bind && opts.bind !== 'all' && s.bindName !== opts.bind) return false;
     if (opts.region && opts.region !== 'all' && s.region !== opts.region) return false;
@@ -250,12 +252,148 @@ export function filterSymbols(symbols, opts = {}) {
   });
 }
 
-/** Group by the first '::' segment. Names are not demangled, so mangled (_Z...) names fall in '(no ::)'. */
+/**
+ * Qualified name of an Itanium-mangled C++ symbol: `_ZN3app5Motor4stepEv` -> `app::Motor::step`.
+ * Parameter and template argument types are not decoded (templates show as `<>`). Anything
+ * this does not understand is returned unchanged.
+ */
+export function demangle(name) {
+  if (typeof name !== 'string' || !name.startsWith('_Z')) return name;
+  let i = 2;
+  let prefix = '';
+  const special = { TV: 'vtable for ', TI: 'typeinfo for ', TS: 'typeinfo name for ', GV: 'guard variable for ' }[name.slice(2, 4)];
+  if (special) { prefix = special; i = 4; }
+  if (name[i] === 'L') i++;
+  const source = () => {
+    const m = /^\d+/.exec(name.slice(i));
+    if (!m) return null;
+    const len = Number(m[0]);
+    const start = i + m[0].length;
+    if (!len || start + len > name.length) return null;
+    i = start + len;
+    const id = name.slice(start, i);
+    return id.startsWith('_GLOBAL__N') ? '(anonymous)' : id;
+  };
+  // Skip a balanced I...E template argument list without decoding it.
+  const skipArgs = () => {
+    let depth = 0;
+    while (i < name.length) {
+      const c = name[i];
+      if (/\d/.test(c)) { if (source() === null) return false; continue; }
+      // Substitutions, template parameters and integer literals carry digits that are not lengths.
+      const sub = /^[ST][0-9A-Z]*_|^S[tabsiod]|^L[a-z]n?\d+E/.exec(name.slice(i));
+      if (sub) { i += sub[0].length; continue; }
+      i++;
+      if ('INXLFJ'.includes(c)) depth++;
+      else if (c === 'E' && --depth === 0) return true;
+    }
+    return false;
+  };
+
+  const parts = [];
+  if (name[i] === 'N') {
+    i++;
+    while ('rVKRO'.includes(name[i])) i++;
+    while (i < name.length && name[i] !== 'E') {
+      if (/\d/.test(name[i])) {
+        const id = source();
+        if (id === null) return name;
+        parts.push(id);
+      } else if (name.startsWith('St', i)) { parts.push('std'); i += 2; }
+      else if (name[i] === 'I' && parts.length) { if (!skipArgs()) return name; parts[parts.length - 1] += '<>'; }
+      else if (/^[CD][0-5]/.test(name.slice(i, i + 2)) && parts.length) {
+        const cls = parts[parts.length - 1].replace(/<>$/, '');
+        parts.push(name[i] === 'C' ? cls : `~${cls}`);
+        i += 2;
+      } else return name;
+    }
+    if (name[i] !== 'E') return name;
+  } else {
+    if (name.startsWith('St', i)) { parts.push('std'); i += 2; }
+    const id = source();
+    if (id === null) return name;
+    parts.push(name[i] === 'I' ? `${id}<>` : id);
+  }
+  return parts.length ? prefix + parts.join('::') : name;
+}
+
+/** "512K", "1.5 MiB", "0x80000", "131072" -> bytes (K = 1024). Returns null when not a size. */
+export function parseSize(text) {
+  const t = String(text ?? '').trim();
+  if (/^0x[0-9a-f]+$/i.test(t)) return Number(t) || null;
+  const m = /^(\d+(?:\.\d+)?)\s*(?:([km])(?:i?b)?|b)?$/i.exec(t);
+  if (!m) return null;
+  const unit = (m[2] || '').toLowerCase();
+  const n = Math.round(Number(m[1]) * (unit === 'k' ? 1024 : unit === 'm' ? 1024 * 1024 : 1));
+  return n > 0 ? n : null;
+}
+
+export function formatDelta(n) {
+  return n > 0 ? `+${formatBytes(n)}` : n < 0 ? `-${formatBytes(-n)}` : '0 B';
+}
+
+/**
+ * Memory budget rows for one build: the map's regions when it has them, otherwise the ELF's
+ * FLASH and RAM totals against user-supplied limits (length null when no limit is set).
+ */
+export function regionUsage(build, limits = {}) {
+  if (build?.map?.regions.length) {
+    return build.map.regions.map((r) => ({ name: r.name, used: r.used, length: r.length, source: 'map' }));
+  }
+  if (!build?.elf) return [];
+  return [['FLASH', build.elf.flashBytes], ['RAM', build.elf.ramBytes]].map(([name, used]) => (
+    { name, used, length: parseSize(limits[name]), source: 'elf' }
+  ));
+}
+
+const mdCell = (v) => String(v).replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
+const mdTable = (head, rows) => [head, head.map(() => '---'), ...rows].map((r) => `| ${r.map(mdCell).join(' | ')} |`).join('\n');
+
+/** Markdown size report for build A, plus the change to build B when one is loaded. */
+export function sizeReport(a, b, { limits = {}, sample = false, top = 10 } = {}) {
+  const out = ['# Firmware size report', ''];
+  if (sample) out.push('**SAMPLE DATA: not from a real build.**', '');
+  const files = (s) => [s?.elf?.name, s?.map?.name].filter(Boolean).join(' + ');
+  const hasB = !!(b?.elf || b?.map);
+  out.push(`Build A: ${files(a) || 'none'}`);
+  if (hasB) out.push(`Build B: ${files(b)}`);
+  const ua = regionUsage(a, limits);
+  const ub = regionUsage(b, limits);
+  const rows = ua.map((r) => {
+    const row = [r.name, formatBytes(r.used), r.length ? formatBytes(r.length) : '-', r.length ? `${((r.used / r.length) * 100).toFixed(1)}%` : '-'];
+    if (hasB) {
+      const other = ub.find((x) => x.name === r.name && x.source === r.source);
+      row.push(other ? formatBytes(other.used) : '-', other ? formatDelta(other.used - r.used) : '-');
+    }
+    return row;
+  });
+  if (rows.length) out.push('', '## Memory', '', mdTable(['Region', 'Used (A)', 'Limit', 'Used %', ...(hasB ? ['Used (B)', 'Change'] : [])], rows));
+  const symRows = (elf) => elf.symbols.filter((s) => s.size > 0).map((s) => ({ key: s.name, size: s.size }));
+  const objRows = (map) => aggregateMap(map).byObject.map((g) => ({ key: g.name, size: g.size }));
+  const what = a?.elf && b?.elf ? ['symbol', symRows(a.elf), symRows(b.elf)] : a?.map && b?.map ? ['object file', objRows(a.map), objRows(b.map)] : null;
+  if (what) {
+    const diff = diffRows(what[1], what[2]);
+    const table = (list) => mdTable([what[0], 'A', 'B', 'Change'], list.map((r) => [demangle(r.key), formatBytes(r.before), formatBytes(r.after), formatDelta(r.delta)]));
+    const grew = diff.filter((r) => r.delta > 0).slice(0, top);
+    const shrank = diff.filter((r) => r.delta < 0).reverse().slice(0, top);
+    if (grew.length) out.push('', '## Largest growth', '', table(grew));
+    if (shrank.length) out.push('', '## Largest reductions', '', table(shrank));
+  } else if (a?.elf) {
+    const big = [...a.elf.symbols].filter((s) => s.size > 0).sort((x, y) => y.size - x.size).slice(0, top);
+    out.push('', '## Largest symbols', '', mdTable(['symbol', 'section', 'size'], big.map((s) => [demangle(s.name), s.section, formatBytes(s.size)])));
+  } else if (a?.map) {
+    out.push('', '## Largest object files', '', mdTable(['object file', 'size'], aggregateMap(a.map).byObject.slice(0, top).map((g) => [g.name, formatBytes(g.size)])));
+  }
+  return out.join('\n') + '\n';
+}
+
+/** Group by the first '::' segment of the demangled name. */
 export function groupByNamespace(symbols) {
   const map = new Map();
   for (const s of symbols) {
-    const i = s.name.indexOf('::');
-    const ns = i > 0 ? s.name.slice(0, i) : '(no ::)';
+    const full = demangle(s.name).replace(/^(vtable|typeinfo|typeinfo name|guard variable) for /, '');
+    const i = full.indexOf('::');
+    const ns = i > 0 ? full.slice(0, i) : '(no ::)';
     const g = map.get(ns) || { name: ns, size: 0, count: 0 };
     g.size += s.size;
     g.count += 1;
@@ -268,8 +406,12 @@ export function groupByNamespace(symbols) {
 
 const HEX = '0x[0-9a-fA-F]+';
 const RE_REGION = new RegExp(`^(\\S+)\\s+(${HEX})\\s+(${HEX})\\s*(\\S*)\\s*$`);
-const RE_OUT_FULL = new RegExp(`^(\\.\\S*)\\s+(${HEX})\\s+(${HEX})(?:\\s+load address\\s+(${HEX}))?`);
-const RE_OUT_WRAP_NAME = /^(\.\S*)\s*$/;
+const RE_OUT_FULL = new RegExp(`^([^\\s*/]\\S*)\\s+(${HEX})\\s+(${HEX})(?:\\s+load address\\s+(${HEX}))?`);
+const RE_OUT_WRAP_NAME = /^([A-Za-z_.][^\s()]*)\s*$/;
+// Output sections that never occupy target memory (they sit at address 0 in the map).
+const RE_NON_ALLOC = /^\.?(debug|zdebug|stab|comment|ARM\.attributes|riscv\.attributes|gnu\.attributes|note\.GNU-stack|gnu\.lto|gnu\.warning|gnu_debuglink|symtab|strtab|shstrtab|xt\.|xtensa\.info|mdebug|pdr$)/;
+// Zero-initialised or reserved space: GNU ld may print a load address for it, but it stores nothing.
+const RE_NOBITS_NAME = /(^|[._])(s?bss|tbss|noinit|heap|stack)($|[._\d])/i;
 const RE_ADDR_SIZE = new RegExp(`^\\s+(${HEX})\\s+(${HEX})(?:\\s+load address\\s+(${HEX}))?(?:\\s+(.*?))?\\s*$`);
 const RE_IN_FULL = new RegExp(`^\\s(\\S+)\\s+(${HEX})\\s+(${HEX})\\s+(\\S.*?)\\s*$`);
 const RE_IN_WRAP_NAME = /^\s(\S+)\s*$/;
@@ -319,6 +461,8 @@ export function parseMapFile(text) {
   let pendingIn = null;
 
   const addOutput = (name, addr, size, lma) => {
+    if (RE_NON_ALLOC.test(name)) { cur = null; return; }
+    if (RE_NOBITS_NAME.test(name)) lma = undefined;
     cur = { name, addr, size, lma: lma ?? addr, region: regionAt(addr), lmaRegion: regionAt(lma ?? addr) };
     outputSections.push(cur);
   };
@@ -338,7 +482,10 @@ export function parseMapFile(text) {
     });
   };
 
-  for (const line of lines) {
+  // Everything before the linker map proper (archive members, discarded sections, memory
+  // configuration) is not placed output.
+  const first = lines.findIndex((l) => /^Linker script and memory map/.test(l));
+  for (const line of lines.slice(first + 1)) {
     if (!line.trim()) { pendingOut = null; pendingIn = null; continue; }
     const col0 = !/^\s/.test(line);
 

@@ -20,6 +20,8 @@
  *   func      what the device does
  *   addr      array of 7-bit addresses the part can respond on (hex numbers)
  *   alt       free text about pin-selectable addresses, or null
+ *   slots     only for parts that answer on several addresses at once: one array of choices
+ *             per address in use. Absent = the part uses one address out of `addr`.
  *   idCheck   { reg, expect, width?, note? } register to read and its expected value, or null
  *             width 1 (default) = one byte; width 2 = 16-bit big-endian value at reg
  *   low       true if an address below 0x08 is legitimate for this part
@@ -78,7 +80,7 @@ export const I2C_DEVICES = [
   { id: 'dps310', part: 'DPS310', mfr: 'Infineon', category: 'Pressure', func: 'Barometric pressure and temperature', addr: [0x76, 0x77], alt: 'SDO selects 0x76 / 0x77', idCheck: { reg: 0x0D, expect: 0x10 }, src: AF },
   { id: 'ms5611', part: 'MS5611-01BA', mfr: 'TE Connectivity', category: 'Pressure', func: 'Barometric pressure and temperature', addr: [0x76, 0x77], alt: 'CSB selects 0x76 / 0x77', idCheck: null, src: AF },
   { id: 'ms5837', part: 'MS5837-30BA', mfr: 'TE Connectivity', category: 'Pressure', func: 'Depth / pressure sensor (underwater)', addr: [0x76], alt: null, idCheck: null, src: DS },
-  { id: 'ms8607', part: 'MS8607', mfr: 'TE Connectivity', category: 'Environmental', func: 'Humidity (0x40) plus pressure and temperature (0x76)', addr: [0x40, 0x76], alt: 'two devices behind one package', idCheck: null, src: AF },
+  { id: 'ms8607', part: 'MS8607', mfr: 'TE Connectivity', category: 'Environmental', func: 'Humidity (0x40) plus pressure and temperature (0x76)', addr: [0x40, 0x76], alt: 'two devices behind one package', slots: [[0x40], [0x76]], idCheck: null, src: AF },
   { id: 'mpl3115a2', part: 'MPL3115A2', mfr: 'NXP', category: 'Pressure', func: 'Altitude / barometric pressure and temperature', addr: [0x60], alt: null, idCheck: { reg: 0x0C, expect: 0xC4 }, src: AF },
   { id: 'mpl115a2', part: 'MPL115A2', mfr: 'NXP', category: 'Pressure', func: 'Barometric pressure', addr: [0x60], alt: null, idCheck: null, src: AF },
   { id: 'lps22hb', part: 'LPS22HB (LPS22)', mfr: 'STMicroelectronics', category: 'Pressure', func: 'Barometric pressure and temperature', addr: [0x5C, 0x5D], alt: 'SA0 selects 0x5C / 0x5D', idCheck: { reg: 0x0F, expect: 0xB1 }, src: AF },
@@ -90,7 +92,7 @@ export const I2C_DEVICES = [
   { id: 'sht45', part: 'SHT45', mfr: 'Sensirion', category: 'Environmental', func: 'Temperature and humidity', addr: [0x44], alt: null, idCheck: null, src: AF },
   { id: 'shtc3', part: 'SHTC3', mfr: 'Sensirion', category: 'Environmental', func: 'Temperature and humidity', addr: [0x70], alt: null, idCheck: null, src: AF },
   { id: 'hdc1080', part: 'HDC1080', mfr: 'Texas Instruments', category: 'Environmental', func: 'Temperature and humidity', addr: [0x40, 0x41, 0x42, 0x43], alt: 'A0 / A1 pins select 0x40 to 0x43', idCheck: { reg: 0xFF, expect: 0x1050, width: 2, note: 'DEVICE_ID' }, src: AF },
-  { id: 'hdc2010', part: 'HDC2010', mfr: 'Texas Instruments', category: 'Environmental', func: 'Temperature and humidity', addr: [0x40, 0x41], alt: 'ADDR pin selects 0x40 / 0x41', idCheck: { reg: 0xFE, expect: 0x5449, width: 2, note: 'MANUFACTURER_ID (TI)' }, src: DS },
+  { id: 'hdc2010', part: 'HDC2010', mfr: 'Texas Instruments', category: 'Environmental', func: 'Temperature and humidity', addr: [0x40, 0x41], alt: 'ADDR pin selects 0x40 / 0x41', idCheck: { reg: 0xFE, expect: 0xD0, note: 'DEVICE_ID low byte (high byte 0x07 at 0xFF)' }, src: DS },
   { id: 'htu21d', part: 'HTU21D-F', mfr: 'TE Connectivity (Measurement Specialties)', category: 'Environmental', func: 'Temperature and humidity', addr: [0x40], alt: null, idCheck: null, src: AF },
   { id: 'si7021', part: 'Si7021', mfr: 'Silicon Labs', category: 'Environmental', func: 'Temperature and humidity', addr: [0x40], alt: null, idCheck: null, note: 'Electronic serial is read with a command, not a register.', src: AF },
   { id: 'htu31d', part: 'HTU31D', mfr: 'TE Connectivity', category: 'Environmental', func: 'Temperature and humidity', addr: [0x40, 0x41], alt: 'ADDR pin selects 0x40 / 0x41', idCheck: null, src: AF },
@@ -124,7 +126,7 @@ export const I2C_DEVICES = [
   { id: 'mpu6500', part: 'MPU-6500', mfr: 'InvenSense (TDK)', category: 'Motion / IMU', func: '6-axis accelerometer and gyroscope', addr: [0x68, 0x69], alt: 'AD0 selects 0x68 / 0x69', idCheck: { reg: 0x75, expect: 0x70, note: 'WHO_AM_I' }, src: DS },
   { id: 'mpu9250', part: 'MPU-9250', mfr: 'InvenSense (TDK)', category: 'Motion / IMU', func: '9-axis IMU (AK8963 magnetometer is behind it)', addr: [0x68, 0x69], alt: 'AD0 selects 0x68 / 0x69', idCheck: { reg: 0x75, expect: 0x71, note: 'WHO_AM_I' }, src: AF },
   { id: 'icm20948', part: 'ICM-20948', mfr: 'InvenSense (TDK)', category: 'Motion / IMU', func: '9-axis IMU (AK09916 magnetometer is behind it)', addr: [0x68, 0x69], alt: 'AD0 selects 0x68 / 0x69', idCheck: { reg: 0x00, expect: 0xEA, note: 'WHO_AM_I in bank 0 (bank select 0x7F = 0)' }, src: DS },
-  { id: 'icm20649', part: 'ICM-20649', mfr: 'InvenSense (TDK)', category: 'Motion / IMU', func: '6-axis accelerometer and gyroscope', addr: [0x68, 0x69], alt: 'AD0 selects 0x68 / 0x69', idCheck: { reg: 0x75, expect: 0xE1, note: 'WHO_AM_I' }, src: AF },
+  { id: 'icm20649', part: 'ICM-20649', mfr: 'InvenSense (TDK)', category: 'Motion / IMU', func: '6-axis accelerometer and gyroscope', addr: [0x68, 0x69], alt: 'AD0 selects 0x68 / 0x69', idCheck: { reg: 0x00, expect: 0xE1, note: 'WHO_AM_I in bank 0 (bank select 0x7F = 0)' }, src: AF },
   { id: 'bmi160', part: 'BMI160', mfr: 'Bosch', category: 'Motion / IMU', func: '6-axis accelerometer and gyroscope', addr: [0x68, 0x69], alt: 'SDO selects 0x68 / 0x69', idCheck: { reg: 0x00, expect: 0xD1, note: 'CHIP_ID' }, src: DS },
   { id: 'bmi270', part: 'BMI270', mfr: 'Bosch', category: 'Motion / IMU', func: '6-axis accelerometer and gyroscope', addr: [0x68, 0x69], alt: 'SDO selects 0x68 / 0x69', idCheck: { reg: 0x00, expect: 0x24, note: 'CHIP_ID' }, src: DS },
   { id: 'bma400', part: 'BMA400', mfr: 'Bosch', category: 'Motion / IMU', func: 'Low-power 3-axis accelerometer', addr: [0x14, 0x15], alt: 'SDO selects 0x14 / 0x15', idCheck: { reg: 0x00, expect: 0x90, note: 'CHIP_ID' }, src: DS },
@@ -133,8 +135,8 @@ export const I2C_DEVICES = [
   { id: 'ism330dhcx', part: 'ISM330DHCX', mfr: 'STMicroelectronics', category: 'Motion / IMU', func: '6-axis accelerometer and gyroscope', addr: [0x6A, 0x6B], alt: 'SA0 selects 0x6A / 0x6B', idCheck: { reg: 0x0F, expect: 0x6B, note: 'WHO_AM_I' }, src: DS },
   { id: 'icm330dhc', part: 'ICM-330DHC', mfr: 'TDK', category: 'Motion / IMU', func: '6-axis accelerometer and gyroscope', addr: [0x6A, 0x6B], alt: 'SDO selects 0x6A / 0x6B', idCheck: null, src: AF },
   { id: 'l3gd20h', part: 'L3GD20H', mfr: 'STMicroelectronics', category: 'Motion / IMU', func: '3-axis gyroscope', addr: [0x6A, 0x6B], alt: 'SA0 selects 0x6A / 0x6B', idCheck: { reg: 0x0F, expect: 0xD7, note: 'WHO_AM_I' }, src: AF },
-  { id: 'lsm9ds0', part: 'LSM9DS0', mfr: 'STMicroelectronics', category: 'Motion / IMU', func: '9-axis IMU (accel/mag at 0x1D/0x1E, gyro at 0x6A/0x6B)', addr: [0x1D, 0x1E, 0x6A, 0x6B], alt: 'separate accel/mag and gyro addresses', idCheck: null, src: AF },
-  { id: 'lsm9ds1', part: 'LSM9DS1', mfr: 'STMicroelectronics', category: 'Motion / IMU', func: '9-axis IMU (accel/gyro at 0x6A/0x6B, mag at 0x1C/0x1E)', addr: [0x1C, 0x1E, 0x6A, 0x6B], alt: 'separate accel/gyro and mag addresses', idCheck: null, src: DS },
+  { id: 'lsm9ds0', part: 'LSM9DS0', mfr: 'STMicroelectronics', category: 'Motion / IMU', func: '9-axis IMU (accel/mag at 0x1D/0x1E, gyro at 0x6A/0x6B)', addr: [0x1D, 0x1E, 0x6A, 0x6B], alt: 'separate accel/mag and gyro addresses', slots: [[0x1D, 0x1E], [0x6A, 0x6B]], idCheck: null, src: AF },
+  { id: 'lsm9ds1', part: 'LSM9DS1', mfr: 'STMicroelectronics', category: 'Motion / IMU', func: '9-axis IMU (accel/gyro at 0x6A/0x6B, mag at 0x1C/0x1E)', addr: [0x1C, 0x1E, 0x6A, 0x6B], alt: 'separate accel/gyro and mag addresses', slots: [[0x1C, 0x1E], [0x6A, 0x6B]], idCheck: null, src: DS },
   { id: 'lis3dh', part: 'LIS3DH', mfr: 'STMicroelectronics', category: 'Motion / IMU', func: '3-axis accelerometer', addr: [0x18, 0x19], alt: 'SA0 selects 0x18 / 0x19', idCheck: { reg: 0x0F, expect: 0x33, note: 'WHO_AM_I' }, src: AF },
   { id: 'lis2dh12', part: 'LIS2DH12', mfr: 'STMicroelectronics', category: 'Motion / IMU', func: '3-axis accelerometer', addr: [0x18, 0x19], alt: 'SA0 selects 0x18 / 0x19', idCheck: { reg: 0x0F, expect: 0x33, note: 'WHO_AM_I' }, src: DS },
   { id: 'lis331dlh', part: 'LIS331DLH (LIS331)', mfr: 'STMicroelectronics', category: 'Motion / IMU', func: '3-axis accelerometer', addr: [0x18, 0x19], alt: 'SA0 selects 0x18 / 0x19', idCheck: { reg: 0x0F, expect: 0x32, note: 'WHO_AM_I' }, src: AF },
@@ -159,18 +161,18 @@ export const I2C_DEVICES = [
   { id: 'mag3110', part: 'MAG3110', mfr: 'NXP', category: 'Magnetometer / compass', func: '3-axis magnetometer', addr: [0x0E], alt: null, idCheck: { reg: 0x07, expect: 0xC4, note: 'WHO_AM_I' }, low: true, src: AF },
   { id: 'bmm150', part: 'BMM150', mfr: 'Bosch', category: 'Magnetometer / compass', func: '3-axis geomagnetic sensor', addr: [0x10, 0x11, 0x12, 0x13], alt: 'address set by pins', idCheck: { reg: 0x40, expect: 0x32, note: 'CHIP_ID' }, src: DS },
   { id: 'tlv493d', part: 'TLV493D', mfr: 'Infineon', category: 'Magnetometer / compass', func: '3D Hall magnetic sensor', addr: [0x5E], alt: null, idCheck: null, src: AF },
-  { id: 'lsm303', part: 'LSM303DLHC / LSM303AGR', mfr: 'STMicroelectronics', category: 'Magnetometer / compass', func: 'Accelerometer (0x19) plus magnetometer (0x1E)', addr: [0x19, 0x1E], alt: 'two devices behind one package', idCheck: null, src: AF },
+  { id: 'lsm303', part: 'LSM303DLHC / LSM303AGR', mfr: 'STMicroelectronics', category: 'Magnetometer / compass', func: 'Accelerometer (0x19) plus magnetometer (0x1E)', addr: [0x19, 0x1E], alt: 'two devices behind one package', slots: [[0x19], [0x1E]], idCheck: null, src: AF },
 
   // ---- Light / color / proximity -----------------------------------------------------
   { id: 'bh1750', part: 'BH1750', mfr: 'ROHM', category: 'Light / color / proximity', func: 'Ambient light (lux)', addr: [0x23, 0x5C], alt: 'ADDR pin low = 0x23, high = 0x5C', idCheck: null, src: AF },
   { id: 'tsl2561', part: 'TSL2561', mfr: 'ams (TAOS)', category: 'Light / color / proximity', func: 'Ambient light', addr: [0x29, 0x39, 0x49], alt: 'ADDR pin selects 0x29 / 0x39 / 0x49', idCheck: null, src: AF },
   { id: 'tsl2591', part: 'TSL2591', mfr: 'ams (TAOS)', category: 'Light / color / proximity', func: 'High dynamic range ambient light', addr: [0x28, 0x29], alt: 'Adafruit lists 0x28 and 0x29', idCheck: null, src: AF },
-  { id: 'tcs34725', part: 'TCS34725', mfr: 'ams (TAOS)', category: 'Light / color / proximity', func: 'RGB and clear color sensor', addr: [0x29], alt: null, idCheck: { reg: 0x92, expect: 0x44, note: 'ID register 0x12 with command bit 0x80 set, so the byte read is 0x92' }, src: AF },
+  { id: 'tcs34725', part: 'TCS34725', mfr: 'ams (TAOS)', category: 'Light / color / proximity', func: 'RGB and clear color sensor', addr: [0x29], alt: null, idCheck: { reg: 0x92, expect: 0x44, note: 'ID register 0x12 with command bit 0x80 set, so the register byte you write is 0x92' }, src: AF },
   { id: 'apds9960', part: 'APDS-9960', mfr: 'Broadcom (Avago)', category: 'Light / color / proximity', func: 'Gesture, proximity, color and ambient light', addr: [0x39], alt: null, idCheck: { reg: 0x92, expect: 0xAB, note: 'ID register' }, src: AF },
   { id: 'veml7700', part: 'VEML7700', mfr: 'Vishay', category: 'Light / color / proximity', func: 'Ambient light', addr: [0x10], alt: null, idCheck: null, src: AF },
   { id: 'veml6075', part: 'VEML6075', mfr: 'Vishay', category: 'Light / color / proximity', func: 'UVA / UVB light', addr: [0x10], alt: null, idCheck: null, src: AF },
   { id: 'veml6070', part: 'VEML6070', mfr: 'Vishay', category: 'Light / color / proximity', func: 'UV index', addr: [0x38, 0x39], alt: 'ARA pin selects 0x38 / 0x39', idCheck: null, src: AF },
-  { id: 'vcnl4040', part: 'VCNL4040', mfr: 'Vishay', category: 'Light / color / proximity', func: 'Proximity and ambient light', addr: [0x60], alt: null, idCheck: { reg: 0x0C, expect: 0x0186, width: 2, note: 'ID register' }, src: AF },
+  { id: 'vcnl4040', part: 'VCNL4040', mfr: 'Vishay', category: 'Light / color / proximity', func: 'Proximity and ambient light', addr: [0x60], alt: null, idCheck: { reg: 0x0C, expect: 0x0186, width: 2, note: 'ID register, low byte first: reads 86 01' }, src: AF },
   { id: 'vcnl4010', part: 'VCNL4010', mfr: 'Vishay', category: 'Light / color / proximity', func: 'Proximity and ambient light', addr: [0x13], alt: null, idCheck: null, src: AF },
   { id: 'vcnl4200', part: 'VCNL4200', mfr: 'Vishay', category: 'Distance / ToF', func: 'Long-range proximity and ambient light', addr: [0x51], alt: null, idCheck: null, src: DS },
   { id: 'si1145', part: 'Si1145', mfr: 'Silicon Labs', category: 'Light / color / proximity', func: 'UV index, IR and visible light', addr: [0x60], alt: null, idCheck: { reg: 0x00, expect: 0x45, note: 'PART_ID' }, src: AF },
@@ -207,7 +209,7 @@ export const I2C_DEVICES = [
   { id: 'tusb320', part: 'TUSB320', mfr: 'Texas Instruments', category: 'USB-C / PD', func: 'USB Type-C configuration controller', addr: [0x47], alt: null, idCheck: null, src: DS },
   { id: 'stusb4500', part: 'STUSB4500', mfr: 'STMicroelectronics', category: 'USB-C / PD', func: 'USB Power Delivery sink controller', addr: [0x28], alt: null, idCheck: null, src: DS },
   { id: 'husb238', part: 'HUSB238', mfr: 'Hynetek', category: 'USB-C / PD', func: 'USB PD sink controller', addr: [0x08], alt: null, idCheck: null, src: DS },
-  { id: 'fusb302b', part: 'FUSB302B', mfr: 'onsemi', category: 'USB-C / PD', func: 'USB Type-C and PD controller', addr: range(0x22, 0x25), alt: 'address set by pins', idCheck: null, src: AF },
+  { id: 'fusb302b', part: 'FUSB302B', mfr: 'onsemi', category: 'USB-C / PD', func: 'USB Type-C and PD controller', addr: range(0x22, 0x25), alt: 'fixed by the order code (variant)', idCheck: null, src: AF },
 
   // ---- Battery / fuel gauge -------------------------------------------------------
   { id: 'max17048', part: 'MAX17048', mfr: 'Analog Devices (Maxim)', category: 'Battery / fuel gauge', func: 'LiPo / Li-ion state of charge', addr: [0x36], alt: null, idCheck: null, src: AF },
@@ -234,7 +236,7 @@ export const I2C_DEVICES = [
   // ---- Memory / EEPROM ----------------------------------------------------------------
   { id: 'at24cxx', part: 'AT24Cxx family (24LCxx compatible)', mfr: 'Microchip (Atmel)', category: 'Memory / EEPROM', func: 'I2C EEPROM (1 kbit to 2 Mbit depending on part)', addr: range(0x50, 0x57), alt: 'A0 to A2 pins select address (blocks above 16 kbit use the pins differently)', idCheck: null, src: AF },
   { id: 'mb85rc', part: 'MB85RC FRAM', mfr: 'Fujitsu / Cypress (Infineon)', category: 'Memory / EEPROM', func: 'I2C FRAM (non-volatile RAM)', addr: range(0x50, 0x57), alt: 'A0 to A2 pins select address', idCheck: null, src: AF },
-  { id: 'edid', part: 'EDID EEPROM / DDC', mfr: 'VESA (display data channel)', category: 'Display', func: 'Monitor identification (EDID at 0x50, DDC/CI at 0x37, E-DDC segment pointer at 0x30)', addr: [0x30, 0x37, 0x50], alt: 'fixed addresses on DDC display channel', idCheck: null, src: AF },
+  { id: 'edid', part: 'EDID EEPROM / DDC', mfr: 'VESA (display data channel)', category: 'Display', func: 'Monitor identification (EDID at 0x50, DDC/CI at 0x37, E-DDC segment pointer at 0x30)', addr: [0x30, 0x37, 0x50], alt: 'fixed addresses on DDC display channel', slots: [[0x30], [0x37], [0x50]], idCheck: null, src: AF },
 
   // ---- GPIO expanders ----------------------------------------------------------------
   { id: 'pcf8574', part: 'PCF8574', mfr: 'NXP', category: 'GPIO expander', func: '8-bit quasi-bidirectional I/O expander', addr: range(0x20, 0x27), alt: 'A0 to A2 pins select 0x20 to 0x27', idCheck: null, src: AF },
@@ -242,7 +244,7 @@ export const I2C_DEVICES = [
   { id: 'mcp23008', part: 'MCP23008', mfr: 'Microchip', category: 'GPIO expander', func: '8-bit I/O expander', addr: range(0x20, 0x27), alt: 'A0 to A2 pins select 0x20 to 0x27', idCheck: null, src: AF },
   { id: 'mcp23017', part: 'MCP23017', mfr: 'Microchip', category: 'GPIO expander', func: '16-bit I/O expander', addr: range(0x20, 0x27), alt: 'A0 to A2 pins select 0x20 to 0x27', idCheck: null, src: AF },
   { id: 'tca9555', part: 'TCA9555', mfr: 'Texas Instruments', category: 'GPIO expander', func: '16-bit I/O expander with interrupt', addr: range(0x20, 0x27), alt: 'A0 to A2 pins select 0x20 to 0x27', idCheck: null, src: DS },
-  { id: 'tca9534', part: 'TCA9534', mfr: 'Texas Instruments', category: 'GPIO expander', func: '8-bit I/O expander', addr: range(0x38, 0x3F), alt: 'A0 to A2 pins select 0x38 to 0x3F', idCheck: null, src: DS },
+  { id: 'tca9534', part: 'TCA9534', mfr: 'Texas Instruments', category: 'GPIO expander', func: '8-bit I/O expander', addr: range(0x20, 0x27), alt: 'A0 to A2 pins select 0x20 to 0x27 (the TCA9534A variant uses 0x38 to 0x3F)', idCheck: null, src: DS },
   { id: 'pca9536', part: 'PCA9536', mfr: 'NXP', category: 'GPIO expander', func: '4-bit I/O expander', addr: [0x41], alt: null, idCheck: null, src: DS },
   { id: 'aw9523', part: 'AW9523', mfr: 'Awinic', category: 'GPIO expander', func: '16-channel GPIO expander and LED driver', addr: range(0x58, 0x5B), alt: 'AD pin selects 0x58 to 0x5B', idCheck: { reg: 0x10, expect: 0x23, note: 'chip ID' }, src: AF },
   { id: 'tca8418', part: 'TCA8418', mfr: 'Texas Instruments', category: 'Touch / input', func: 'Keypad matrix scanner with GPIO', addr: [0x34], alt: null, idCheck: null, src: DS },
@@ -306,10 +308,10 @@ export const RESERVED_ADDRESS_MEANINGS = {
   0x79: 'Reserved for 10-bit addressing prefix',
   0x7A: 'Reserved for 10-bit addressing prefix',
   0x7B: 'Reserved for 10-bit addressing prefix',
-  0x7C: 'Reserved for future purposes',
-  0x7D: 'Reserved for future purposes',
-  0x7E: 'Reserved for future purposes',
-  0x7F: 'Reserved for future purposes',
+  0x7C: 'Reserved for Device ID and future purposes',
+  0x7D: 'Reserved for Device ID and future purposes',
+  0x7E: 'Reserved for Device ID and future purposes',
+  0x7F: 'Reserved for Device ID and future purposes',
 };
 
 /** Meaning of a reserved address, or null for an address a normal device may use. */
@@ -366,50 +368,111 @@ export function parseAddressInput(text) {
   return v >= 0 && v <= 0x7F ? v : null;
 }
 
+/** The addresses a part occupies at the same time, each as a list of choices. */
+export function slotsOf(device) {
+  return device.slots || [device.addr];
+}
+
+/** [0x20, 0x21, 0x22, 0x48] -> "0x20-0x22, 0x48". */
+export function formatAddressList(addresses) {
+  const sorted = [...addresses].sort((a, b) => a - b);
+  const out = [];
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    while (sorted[j + 1] === sorted[j] + 1) j++;
+    if (j - i >= 2) {
+      out.push(`${formatAddress(sorted[i])}-${formatAddress(sorted[j])}`);
+      i = j;
+    } else out.push(formatAddress(sorted[i]));
+  }
+  return out.join(', ');
+}
+
 /**
- * Conflict checker. `deviceIds` are ids from I2C_DEVICES. Returns the address clashes among
- * the chosen parts, and for each part whether it has alternates to move to.
+ * Give every chosen part its own address(es) where that is possible (bipartite matching,
+ * so a solution is found whenever one exists). A part may be listed more than once.
+ */
+export function planAddresses(deviceIds) {
+  const chosen = (deviceIds || []).map((id) => I2C_DEVICES.find((d) => d.id === id)).filter(Boolean);
+  const slots = chosen.flatMap((dev, part) => slotsOf(dev).map((options) => ({ part, options })));
+  const owner = new Map(); // address -> slot index
+  const place = (i, seen) => {
+    // a free address first, so earlier parts keep their default where they can
+    const order = [...slots[i].options].sort((a, b) => Number(owner.has(a)) - Number(owner.has(b)));
+    for (const a of order) {
+      if (seen.has(a)) continue;
+      seen.add(a);
+      if (!owner.has(a) || place(owner.get(a), seen)) { owner.set(a, i); return true; }
+    }
+    return false;
+  };
+  slots.forEach((_, i) => place(i, new Set()));
+  const got = new Map([...owner].map(([a, i]) => [i, a]));
+  const parts = chosen.map((dev, part) => {
+    const mine = slots.map((s, i) => [s, i]).filter(([s]) => s.part === part);
+    return {
+      id: dev.id,
+      part: dev.part,
+      alt: dev.alt || '',
+      addresses: mine.filter(([, i]) => got.has(i)).map(([, i]) => got.get(i)).sort((a, b) => a - b),
+      placed: mine.every(([, i]) => got.has(i)),
+      selectable: slotsOf(dev).some((o) => o.length > 1),
+    };
+  });
+  return { parts, resolvable: parts.every((p) => p.placed) };
+}
+
+/**
+ * Conflict checker. `deviceIds` are ids from I2C_DEVICES (repeat an id for a second copy of a
+ * part). Returns the addresses that two or more chosen parts can claim, and whether pins or
+ * variants can separate them (`resolvable`, with the address for each part in `plan`).
  */
 export function checkConflicts(deviceIds) {
   const chosen = (deviceIds || [])
     .map((id) => I2C_DEVICES.find((d) => d.id === id))
     .filter(Boolean);
   const byAddress = new Map();
-  for (const dev of chosen) {
+  chosen.forEach((dev, index) => {
     for (const a of dev.addr) {
       if (!byAddress.has(a)) byAddress.set(a, []);
-      byAddress.get(a).push(dev);
+      byAddress.get(a).push(index);
     }
-  }
+  });
+  const adjustable = (dev, address) => slotsOf(dev).some((o) => o.length > 1 && (address === undefined || o.includes(address)));
   const conflicts = [];
-  for (const [address, devs] of [...byAddress.entries()].sort((x, y) => x[0] - y[0])) {
-    if (devs.length < 2) continue;
+  for (const [address, indexes] of [...byAddress.entries()].sort((x, y) => x[0] - y[0])) {
+    if (indexes.length < 2) continue;
     conflicts.push({
       address,
       hex: formatAddress(address),
-      devices: devs.map((d) => {
-        // addresses used by the other chosen parts (not counting this part's own list)
-        const usedByOthers = new Set(chosen.filter((x) => x !== d).flatMap((x) => x.addr));
+      devices: indexes.map((index) => {
+        const d = chosen[index];
+        const usedByOthers = new Set(chosen.filter((_, i) => i !== index).flatMap((x) => x.addr));
+        const slot = slotsOf(d).find((o) => o.includes(address)) || [];
         return {
           id: d.id,
           part: d.part,
-          adjustable: d.addr.length > 1,
-          // alternates this part could move to that no other chosen part uses
-          freeAlternatives: d.addr.filter((a) => a !== address && !usedByOthers.has(a)).map(formatAddress),
+          adjustable: adjustable(d, address),
+          // addresses this part could move to that no other chosen part lists
+          freeAlternatives: slot.filter((a) => a !== address && !usedByOthers.has(a)).map(formatAddress),
         };
       }),
     });
   }
+  const plan = planAddresses(deviceIds);
   return {
-    chosen: chosen.map((d) => ({ id: d.id, part: d.part, addresses: d.addr.map(formatAddress), adjustable: d.addr.length > 1 })),
+    chosen: chosen.map((d) => ({ id: d.id, part: d.part, addresses: d.addr.map(formatAddress), adjustable: adjustable(d) })),
     conflicts,
     clean: conflicts.length === 0,
+    resolvable: plan.resolvable,
+    plan: plan.parts,
   };
 }
 
 // ---- scan output parsers -------------------------------------------------------------
 
-const I2CDETECT_ROW = /^\s*([0-9a-fA-F]{2}):/;
+const I2CDETECT_ROW = /^\s*([0-7]0):(?=\s|$)/;
+const I2CDETECT_CELL = /^(?:--|UU|[0-9a-fA-F]{2})$/;
 
 /**
  * Parse `i2cdetect` output (Linux i2c-tools, also `i2cdetect -r`). Each row starts with the
@@ -425,21 +488,27 @@ export function parseI2cDetect(text) {
     if (!m) continue;
     rows++;
     const base = parseInt(m[1], 16);
-    if (base % 16 !== 0) continue;
-    const colon = rawLine.indexOf(':');
-    const tokens = rawLine.slice(colon + 1).trim().split(/\s+/);
+    const body = rawLine.slice(rawLine.indexOf(':') + 1).replace(/\s+$/, '');
+    const tokens = body.trim().split(/\s+/).filter((t) => I2CDETECT_CELL.test(t));
+    // Where each token sits: cells are " XX" (3 characters), blank when not probed.
+    let cells = [];
     for (let col = 0; col < 16; col++) {
-      let cell;
-      if (tokens.length === 16) {
-        cell = tokens[col];
-      } else {
-        // positional: each cell is " XX" (3 chars) after the colon
-        cell = rawLine.substr(colon + 1 + 3 * col, 3).trim();
-      }
-      const addr = base + col;
-      if (addr > 0x7F) continue;
-      if (cell === 'UU') found.set(addr, { address: addr, inUse: true });
-      else if (/^[0-9a-fA-F]{2}$/.test(cell)) found.set(addr, { address: addr, inUse: false });
+      const cell = body.substr(3 * col, 3).trim();
+      if (cell) cells.push([col, cell]);
+    }
+    // The first row never starts at column 0 unless all 16 were probed.
+    const squashed = base === 0 && tokens.length < 16 && cells[0]?.[0] === 0;
+    const aligned = !squashed && cells.length === tokens.length && cells.every(([, c]) => I2CDETECT_CELL.test(c));
+    // Re-wrapped text has lost the blanks: only the first row starts late, so right-align it.
+    if (!aligned) cells = tokens.map((t, i) => [(base === 0 ? 16 - tokens.length : 0) + i, t]);
+    // A printed address names itself; if it disagrees with its column, shift the row's UU cells too.
+    const anchor = cells.find(([, c]) => /^[0-9a-f]{2}$/i.test(c));
+    const shift = anchor ? parseInt(anchor[1], 16) - base - anchor[0] : 0;
+    for (const [col, cell] of cells) {
+      if (cell === '--') continue;
+      const addr = cell === 'UU' ? base + col + shift : parseInt(cell, 16);
+      if (addr < base || addr > base + 15) continue;
+      found.set(addr, { address: addr, inUse: cell === 'UU' });
     }
   }
   return {
@@ -450,29 +519,64 @@ export function parseI2cDetect(text) {
   };
 }
 
+const ARDUINO_FOUND = /I2C device found at address\s+0x([0-9a-fA-F]{1,2})\b|Found address:?\s*\d+\s*\(0x([0-9a-fA-F]{1,2})\)/i;
+
 /**
  * Parse Arduino I2C scanner sketch output, e.g.
+ *   "Found address: 60 (0x3C)"
  *   "I2C device found at address 0x3C  !"
  *   "Unknown error at address 0x42"
  */
 export function parseArduinoScan(text) {
   const found = new Map();
   const errors = [];
+  const invalid = [];
   for (const line of String(text || '').split(/\r?\n/)) {
-    const ok = /I2C device found at address\s+0x([0-9a-fA-F]{1,2})\b/i.exec(line);
+    const ok = ARDUINO_FOUND.exec(line);
     if (ok) {
-      const a = parseInt(ok[1], 16);
-      found.set(a, { address: a, inUse: false });
+      const a = parseInt(ok[1] || ok[2], 16);
+      if (a > 0x7F) invalid.push(`0x${ok[1] || ok[2]}`);
+      else found.set(a, { address: a, inUse: false });
       continue;
     }
     const err = /Unknown error at address\s+0x([0-9a-fA-F]{1,2})\b/i.exec(line);
-    if (err) errors.push(parseInt(err[1], 16));
+    if (err && parseInt(err[1], 16) <= 0x7F) errors.push(parseInt(err[1], 16));
   }
   return {
     format: 'arduino',
     found: [...found.values()].sort((a, b) => a.address - b.address),
     errors,
-    invalid: [],
+    invalid,
+  };
+}
+
+// A bracketed list ending a line, as printed by MicroPython / CircuitPython `i2c.scan()`.
+const PYTHON_LIST = /(?:^|[\s:=])\[([^\[\]]*)\][ \t]*$/gm;
+const PYTHON_ITEM = /^(['"]?)(0x[0-9a-f]+|\d+)\1$/i;
+
+function pythonLists(text) {
+  return [...String(text).replace(/\r/g, '').matchAll(PYTHON_LIST)]
+    .map((m) => m[1].split(',').map((x) => x.trim()).filter(Boolean))
+    .filter((items) => items.every((x) => PYTHON_ITEM.test(x)));
+}
+
+/**
+ * Parse `i2c.scan()` output. Plain numbers in such a list are DECIMAL (60 is 0x3C);
+ * items written with 0x are hex.
+ */
+export function parsePythonScan(text) {
+  const found = new Map();
+  const invalid = [];
+  for (const item of pythonLists(text).flat()) {
+    const token = item.replace(/['"]/g, '');
+    const a = Number(token);
+    if (a > 0x7F) invalid.push(token);
+    else found.set(a, { address: a, inUse: false });
+  }
+  return {
+    format: 'python-list',
+    found: [...found.values()].sort((a, b) => a.address - b.address),
+    invalid,
   };
 }
 
@@ -499,13 +603,15 @@ export function parseHexList(text) {
 
 /**
  * Detect the scan format and parse it. Arduino output is recognised by its "device found"
- * line, i2cdetect by its "NN:" row grid, anything else is read as a hex list.
+ * line, i2cdetect by its "NN:" row grid, `i2c.scan()` by its bracketed list; anything else
+ * is read as a hex list.
  */
 export function parseScanText(text) {
   const s = String(text || '');
   if (!s.trim()) return { format: 'empty', found: [], invalid: [] };
-  if (/I2C device found at address/i.test(s) || /Unknown error at address/i.test(s)) return parseArduinoScan(s);
-  if (s.split(/\r?\n/).some((l) => I2CDETECT_ROW.test(l) && /(?:--|UU|[0-9a-fA-F]{2})\s/.test(l))) return parseI2cDetect(s);
+  if (ARDUINO_FOUND.test(s) || /Unknown error at address|I2C device found at address/i.test(s)) return parseArduinoScan(s);
+  if (s.split(/\r?\n/).some((l) => I2CDETECT_ROW.test(l) && /:\s+(?:--|UU|[0-9a-fA-F]{2})(?:\s|$)/.test(l))) return parseI2cDetect(s);
+  if (pythonLists(s).length) return parsePythonScan(s);
   return parseHexList(s);
 }
 
@@ -532,6 +638,7 @@ export function analyzeScan(found) {
     if (reservedMeaning(address)) suggestion = `Reserved address: ${reservedMeaning(address)}. A device answering here is unusual; check the wiring and the bus.`;
     else if (candidates.length === 0) suggestion = 'Not in this database. Probe ID or status registers with the I2C & SPI Bus Explorer and check the datasheet.';
     else if (candidates.length === 1 && idChecks.length === 1) suggestion = `Likely ${candidates[0].part}. Confirm: read ${idChecks[0].regHex} and expect ${formatValue(idChecks[0].expect, idChecks[0].width)}.`;
+    else if (candidates.length === 1) suggestion = `Likely ${candidates[0].part}, the only part listed here. It has no ID register in this database.`;
     else if (idChecks.length > 0) suggestion = 'Several parts share this address. Read the ID register below to tell them apart.';
     else suggestion = 'Several parts share this address and none has a known ID register here. Check the part on the board or use its datasheet.';
     return {
@@ -550,4 +657,27 @@ export function analyzeScan(found) {
 export function formatValue(value, width = 1) {
   const digits = width === 2 ? 4 : 2;
   return `0x${value.toString(16).toUpperCase().padStart(digits, '0')}`;
+}
+
+/** Tab-separated table of an analysed scan, for the clipboard. */
+export function scanTable(analysis) {
+  return analysis
+    .map((a) => `${a.hex}\t${a.candidates.map((c) => c.part).join(' | ') || 'not in database'}\t${a.suggestion}`)
+    .join('\n');
+}
+
+/**
+ * Compare values read from ID registers with the candidates' expected ones. `reads` maps a
+ * register number to the text the user typed. Returns { [deviceId]: true | false } for the
+ * candidates whose register has a readable value.
+ */
+export function matchIdReads(devices, reads) {
+  const out = {};
+  for (const d of devices) {
+    if (!d.idCheck) continue;
+    const text = String(reads?.[d.idCheck.reg] ?? '').trim().replace(/^0x/i, '');
+    if (!/^[0-9a-f]{1,4}$/i.test(text)) continue;
+    out[d.id] = parseInt(text, 16) === d.idCheck.expect;
+  }
+  return out;
 }

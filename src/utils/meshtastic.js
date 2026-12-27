@@ -19,6 +19,8 @@ import {
 } from './meshtastic/enums.js';
 
 export { FrameParser, encodeFrame, toJsonSafe };
+/** Largest text payload the firmware carries in one packet (Constants.DATA_PAYLOAD_LEN). */
+export const TEXT_PAYLOAD_LIMIT = 233;
 
 export const MESHTASTIC_BAUD = 115200;
 export const BROADCAST_NUM = 0xffffffff;
@@ -26,6 +28,7 @@ export const DEFAULT_HOP_LIMIT = 3;
 export const HEARTBEAT_INTERVAL_MS = 60000;
 const MAX_MESSAGES = 500;
 const MAX_LOGS = 1000;
+const MAX_PACKETS = 1000;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
@@ -39,6 +42,10 @@ function reverse(table) {
 const HW_NAMES = reverse(HARDWARE_MODEL);
 const ROLE_NAMES = reverse(DEVICE_ROLE);
 const ROUTING_NAMES = reverse(ROUTING_ERROR);
+const PORT_NAMES = reverse(PORT_NUM);
+export function portName(value) {
+  return PORT_NAMES.get(value) || `PORT_${value}`;
+}
 
 export function hardwareModelName(value) {
   return HW_NAMES.get(value) || (value === undefined ? '' : `UNKNOWN_HW_${value}`);
@@ -147,6 +154,9 @@ export function createSession() {
     moduleConfig: {}, // variant name -> decoded section
     configUnknown: [],
     messages: [],
+    packets: [], // one row per received mesh packet, no payload bytes
+    packetSeq: 0,
+    priorNum: null, // my node number of the session this one replaced
     telemetry: new Map(), // num -> { time, metrics, receivedAt }
     logs: [],
     logTail: '', // unterminated console text
@@ -207,6 +217,12 @@ export function applyFromRadio(state, fr, nowMs = Date.now()) {
   if (fr.my_info) {
     state.myInfo = fr.my_info;
     state.myNum = fr.my_info.my_node_num >>> 0;
+    // History carried over a re-sync belongs to one device; drop it for another.
+    if (state.priorNum !== null && state.priorNum !== state.myNum) {
+      state.messages = [];
+      state.packets = [];
+    }
+    state.priorNum = null;
     ensureNode(state, state.myNum);
   }
   if (fr.metadata) state.metadata = fr.metadata;
@@ -274,32 +290,57 @@ function decodeText(payload) {
   return textDecoder.decode(payload);
 }
 
+/** Hops a packet travelled, when the sender's firmware reports hop_start. */
+function hopsTaken(pk) {
+  if (!pk.hop_start) return null;
+  const hops = pk.hop_start - (pk.hop_limit ?? 0);
+  return hops >= 0 ? hops : null;
+}
+
 function applyPacket(state, pk, nowMs) {
   state.counters.packets++;
   const heardSecs = pk.rx_time ? pk.rx_time : nowSeconds(nowMs);
-  if (!pk.decoded) {
-    state.counters.encrypted++;
-    if (pk.from !== undefined) {
-      const node = ensureNode(state, pk.from >>> 0);
-      node.lastHeard = Math.max(node.lastHeard, heardSecs);
-    }
-    return;
-  }
-  const data = pk.decoded;
   const from = (pk.from ?? 0) >>> 0;
-  const to = (pk.to ?? 0) >>> 0;
+  const hops = hopsTaken(pk);
+  const row = {
+    n: ++state.packetSeq,
+    time: nowMs,
+    id: (pk.id ?? 0) >>> 0,
+    from,
+    to: (pk.to ?? 0) >>> 0,
+    channel: pk.channel ?? 0,
+    port: pk.decoded ? portName(pk.decoded.portnum ?? 0) : 'ENCRYPTED',
+    snr: pk.rx_snr ?? null,
+    rssi: pk.rx_rssi ?? null,
+    hops,
+    viaMqtt: !!pk.via_mqtt,
+    bytes: pk.decoded ? pk.decoded.payload?.length ?? 0 : pk.encrypted?.length ?? 0,
+    info: pk.decoded ? '' : 'not decrypted by the device',
+  };
+  pushCapped(state.packets, row, MAX_PACKETS);
   if (from) {
     const node = ensureNode(state, from);
     node.lastHeard = Math.max(node.lastHeard, heardSecs);
-    if (pk.rx_snr !== undefined) node.snr = pk.rx_snr;
+    if (from !== state.myNum) {
+      if (pk.rx_snr !== undefined) node.snr = pk.rx_snr;
+      if (hops !== null) node.hopsAway = hops;
+      if (pk.via_mqtt !== undefined) node.viaMqtt = !!pk.via_mqtt;
+    }
   }
+  if (!pk.decoded) {
+    state.counters.encrypted++;
+    return;
+  }
+  const data = pk.decoded;
+  const to = row.to;
   switch (data.portnum) {
     case PORT_NUM.TEXT_MESSAGE_APP: {
       const outgoing = state.myNum !== null && from === state.myNum;
-      // Firmware may echo our own transmissions back; keep one copy per packet id.
-      if (outgoing && state.messages.some((m) => m.id === pk.id && m.direction === 'out')) return;
+      row.info = `text, ${row.bytes} bytes`;
+      // Our own echo, or the same packet heard twice (radio and MQTT): keep one copy.
+      if (row.id && state.messages.some((m) => m.id === row.id && (outgoing ? m.direction === 'out' : m.from === from))) return;
       pushCapped(state.messages, {
-        id: pk.id >>> 0,
+        id: row.id,
         from,
         to,
         channel: pk.channel ?? 0,
@@ -312,15 +353,16 @@ function applyPacket(state, pk, nowMs) {
         rssi: pk.rx_rssi ?? null,
         hopStart: pk.hop_start ?? null,
         hopLimit: pk.hop_limit ?? null,
-        time: nowMs,
+        unread: !outgoing,
+        time: pk.rx_time ? pk.rx_time * 1000 : nowMs,
       }, MAX_MESSAGES);
       return;
     }
     case PORT_NUM.POSITION_APP: {
       const pos = decodeInner(Position, data.payload, state, 'position');
-      const node = ensureNode(state, from);
       const fix = pos && positionFromProto(pos);
-      if (fix) node.position = fix;
+      row.info = fix ? `${fix.lat.toFixed(5)}, ${fix.lon.toFixed(5)}` : 'no fix';
+      if (fix && from) ensureNode(state, from).position = fix;
       return;
     }
     case PORT_NUM.NODEINFO_APP: {
@@ -330,6 +372,7 @@ function applyPacket(state, pk, nowMs) {
         node.user = user;
         node.role = user.role;
         node.hwModel = user.hw_model;
+        row.info = user.long_name || '';
       }
       return;
     }
@@ -337,11 +380,13 @@ function applyPacket(state, pk, nowMs) {
       const routing = decodeInner(Routing, data.payload, state, 'routing');
       const reqId = data.request_id >>> 0;
       if (!routing || !reqId || routing.error_reason === undefined) return;
+      row.info = routing.error_reason === ROUTING_ERROR.NONE ? 'ack' : routingErrorName(routing.error_reason);
       const msg = state.messages.find((m) => m.direction === 'out' && m.id === reqId);
       if (!msg) return;
       if (routing.error_reason === ROUTING_ERROR.NONE) {
         msg.status = 'acked';
         msg.error = null;
+        msg.ackFrom = from;
       } else {
         msg.status = 'failed';
         msg.error = routingErrorName(routing.error_reason);
@@ -354,6 +399,7 @@ function applyPacket(state, pk, nowMs) {
         const metrics = tel.device_metrics;
         state.telemetry.set(from, { time: tel.time ?? null, metrics, receivedAt: nowMs });
         ensureNode(state, from).deviceMetrics = metrics;
+        row.info = 'device metrics';
       }
       return;
     }
@@ -393,9 +439,20 @@ export function recordOutgoingText(state, { id, to, channel, text, nowMs = Date.
   }, MAX_MESSAGES);
 }
 
-/** Start a new session. Returns the state plus the want_config frame to transmit. */
-export function beginSync(rand = Math.random) {
+/**
+ * Start a new session. Returns the state plus the want_config frame to transmit.
+ * Pass the previous session to keep its message, packet and console history.
+ */
+export function beginSync(rand = Math.random, prev = null) {
   const state = createSession();
+  if (prev) {
+    state.messages = prev.messages;
+    state.packets = prev.packets;
+    state.packetSeq = prev.packetSeq;
+    state.logs = prev.logs;
+    state.logTail = prev.logTail;
+    state.priorNum = prev.myNum ?? prev.priorNum;
+  }
   state.phase = 'syncing';
   state.wantConfigId = randomU32(rand);
   return { state, frame: buildWantConfigFrame(state.wantConfigId) };
@@ -430,6 +487,7 @@ export function summarizeNodes(state, nowSecs = nowSeconds(Date.now())) {
       snr: node.snr,
       battery: node.deviceMetrics?.battery_level ?? null,
       voltage: node.deviceMetrics?.voltage ?? null,
+      deviceMetrics: node.deviceMetrics,
       position: node.position,
       hopsAway: node.hopsAway,
       viaMqtt: node.viaMqtt,
@@ -453,6 +511,8 @@ export function summarizeChannels(state) {
         pskBytes: s.psk ? s.psk.length : 0,
         uplink: !!s.uplink_enabled,
         downlink: !!s.downlink_enabled,
+        ...(s.module_settings?.position_precision !== undefined
+          ? { positionPrecision: s.module_settings.position_precision } : {}),
       };
     });
 }

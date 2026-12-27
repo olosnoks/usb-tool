@@ -237,8 +237,9 @@ export function revengString(m, name) {
     `xorout=${hex(bm.xorout)}`,
     `check=${hex(check)}`,
   ];
+  // RevEng's residue is the register before the final XOR; residueOf() returns it after.
   const residue = residueOf(CHECK_BYTES, bm);
-  if (residue !== null) parts.push(`residue=${hex(residue)}`);
+  if (residue !== null) parts.push(`residue=${hex(residue ^ bm.xorout)}`);
   if (name) parts.push(`name="${name}"`);
   return parts.join(' ');
 }
@@ -289,7 +290,7 @@ function candidateFromCatalogue(entry, order) {
  */
 export async function reverseCrc(samples, opts = {}) {
   const ctl = { onProgress: opts.onProgress, isCancelled: opts.isCancelled };
-  const orders = opts.orders?.length ? opts.orders : ['be'];
+  let orders = opts.orders?.length ? opts.orders : ['be'];
   const bruteWidths = opts.bruteWidths ?? [8, 16];
   const candidates = [];
   const notes = [];
@@ -299,6 +300,7 @@ export async function reverseCrc(samples, opts = {}) {
     return { candidates, notes: ['Checksum field must have the same length in every sample.'], cancelled: false };
   }
   const fieldBits = size * 8;
+  if (size === 1) orders = orders.slice(0, 1); // one byte has no byte order: do not report everything twice
   const seen = new Set();
   const push = (c) => {
     const key = `${c.byteOrder}|${c.source}|${c.name || ''}|${c.width}|${c.poly}|${c.init}|${c.refin}|${c.refout}|${c.xorout}`;
@@ -371,7 +373,8 @@ export async function reverseCrc(samples, opts = {}) {
 export async function locateCrc(frame, opts = {}) {
   const k = opts.k ?? 2;
   const ctl = { onProgress: opts.onProgress, isCancelled: opts.isCancelled };
-  const orders = opts.orders?.length ? opts.orders : ['be', 'le'];
+  let orders = opts.orders?.length ? opts.orders : ['be', 'le'];
+  if (k === 1) orders = orders.slice(0, 1);
   const L = frame.length;
   if (!(k >= 1 && k <= 8)) throw new Error('Checksum field must be 1 to 8 bytes.');
   if (L <= k) throw new Error(`Frame has ${L} byte(s); it must be longer than the ${k}-byte checksum.`);
@@ -393,10 +396,10 @@ export async function locateCrc(frame, opts = {}) {
     for (const order of orders) {
       const v = stored[order];
       for (const m of models) {
-        if (crcOf(payload, m) === v) matches.push({ source: 'catalogue', name: m.name, byteOrder: order, start: s, end });
+        if (crcOf(payload, m) === v) matches.push({ source: 'catalogue', name: m.name, width: m.width, byteOrder: order, start: s, end });
       }
       for (const sum of sums) {
-        if (BigInt(sum.fn(payload)) === v) matches.push({ source: 'sum', name: sum.name, byteOrder: order, start: s, end });
+        if (BigInt(sum.fn(payload)) === v) matches.push({ source: 'sum', name: sum.name, width: sum.width, byteOrder: order, start: s, end });
       }
     }
     if (s % 16 === 15 && (await checkpoint(ctl, 'locate', s + 1, end))) return { matches, cancelled: true };

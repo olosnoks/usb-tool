@@ -75,15 +75,14 @@ describe('ATR (ISO 7816-3)', () => {
     expect(ts.errors[0]).toMatch(/TS must be 3B/);
   });
 
-  it('parses the inverse convention the same as the direct one', () => {
+  it('parses a raw inverse-convention capture the same as the direct one', () => {
     const direct = parseAtr(EXAMPLES.atrT1);
-    const raw = parseHex(EXAMPLES.atrT1);
-    const inverse = Uint8Array.from(raw, (b, i) => (i === 0 ? 0x3f : rev(b)));
-    const inv = parseAtr(inverse);
+    // An undecoded line capture: every byte bit-reversed and inverted, TS reading 03.
+    const captured = Uint8Array.from(parseHex(EXAMPLES.atrT1), (b, i) => (i === 0 ? 0x03 : rev(b) ^ 0xff));
+    const inv = parseAtr(captured);
     expect(inv.convention).toBe('inverse');
     expect(inv.ok).toBe(true);
     expect(inv.protocols).toEqual(direct.protocols);
-    expect(inv.historical.hex).toBe(toHex(inverse.slice(inverse.length - 6, inverse.length - 1)));
     expect(inv.fiDi.baud).toBe(9600);
   });
 

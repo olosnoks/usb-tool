@@ -47,8 +47,8 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | MicroPython Files | MicroPython IDE: device files, editor, run and REPL, mip packages |
 | Improv Wi-Fi | Standard serial Wi-Fi provisioner |
 | AT Modem | AT console for SIMCom, Quectel and u-blox cellular modules: identify, signal, registration, APN, SMS, GNSS, raw console. |
-| G-code Sender | Stream G-code to Marlin 3D printers or GRBL 1.1 CNC: jog, home, temps, status, file streaming. |
-| Flight Controller | Betaflight/INAV flight controller over MSP at 115200: identify, status, live telemetry, read-only motors, CLI with diff/dump. |
+| G-code Sender | Preview, jog and stream G-code to Marlin printers and GRBL CNC, with readout, temperatures, console and Stop. |
+| Flight Controller | Betaflight/INAV over MSP: attitude, receiver, sensors, read-only motors, ports, CLI backups and compare. |
 | ELRS / CRSF | Decode ExpressLRS/Crossfire telemetry, link stats and RC channels; ping devices and read or write parameters. |
 
 ### Flash & Program
@@ -59,13 +59,13 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | WebUSB DFU Flasher | USB DFU 1.1 and ST DfuSe firmware download: STM32, nRF and others |
 | Hardware Programmers | CH341A SPI flash, CMSIS-DAP debugger (RTT, SWO, flash), JTAG / SVF and AVR ISP |
 | Silicon Memory Dump | ESP chip identity, eFuses, flash map and read-only dumps |
-| Arduino Bootloader Uploader | Upload a sketch through an Uno, Nano, Pro Mini, Leonardo, Micro or Pro Micro bootloader; verify and read flash back |
-| Picoboot (RP2040/RP2350) | Read, write and verify RP2040/RP2350 flash over PICOBOOT (WebUSB) in BOOTSEL mode; parses binary_info. |
-| FPGA Programmer (iCE40) | Program Lattice iCE40 FPGAs (iCEstick, iCEBreaker, UPduino, Alchitry Cu) over FTDI MPSSE via WebUSB |
-| Firmware Converter | Inspect firmware (BIN, HEX, S-record, UF2, ELF) and convert, relocate, split or merge it. Offline. |
+| Arduino Bootloader Uploader | Upload, verify or read back flash through an Arduino's serial bootloader (Uno, Nano, Pro Mini, Leonardo, Micro, Pro Micro) |
+| Picoboot (RP2040/RP2350) | Load, verify, save and erase RP2040/RP2350 flash in BOOTSEL mode (WebUSB); program info and pins; inspects UF2/BIN offline. |
+| FPGA Programmer (iCE40) | Program, verify, back up and erase Lattice iCE40 boards over FTDI MPSSE via WebUSB |
+| Firmware Converter | Hex-file utility: memory map, hex view, convert, relocate, fill, crop, split, merge and compare BIN, HEX, S-record, UF2 and ELF images. Offline. |
 | Firmware Analyzer | Binwalk-style offline firmware scan: signatures, header checks, entropy, strings, hex, carving, decompress |
 | ESP Partition & NVS Editor | Offline ESP32 partition table (CSV, flash map, MD5 binary) and NVS value editor for dumps and .bin files |
-| ELF / Map Size | Offline firmware size analyzer: FLASH/RAM totals, symbols, objects, treemap and build-to-build compare from ELF and GNU ld maps. |
+| ELF / Map Size | Offline firmware size profiler: FLASH/RAM budget bars, treemap, symbol and object tables and build-to-build diff from ELF and GNU ld maps. |
 | ESP Backtrace | Decode ESP32/ESP8266 crash text against the firmware ELF: function names and file:line, offline |
 
 ### USB Devices
@@ -83,7 +83,7 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | FIDO2 Security Key | Security key manager: model, options, PIN attempts and a WebAuthn lab (read-only on the key) |
 | BadUSB & Payload Studio | DuckyScript keystroke compiler, syntax validator and live simulator |
 | Smart Card Toolkit | Offline ATR, APDU, trace and TLV analysis for smart card data captured elsewhere. Cannot drive a reader. |
-| Keyboard Tester & VIA | Key event tester (rollover, chatter, event log) plus VIA keymap read/write and live matrix test over WebHID |
+| Keyboard Tester & VIA | Key test with rollover, chatter and timed event log, plus VIA keymap view/edit and switch-matrix test (WebHID) |
 | Gamepad & Mouse Tester | Test gamepad sticks, drift, circularity, triggers, rumble; mouse rate, clicks, chatter, wheel and DPI. |
 | MIDI Monitor | Web MIDI monitor and decoder, note/CC/SysEx sender, .syx dump library and loopback latency test |
 
@@ -111,7 +111,7 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Proxmark3 / PM5 Suite | RFID and NFC card reader bench: identify cards, inspect and compare dumps, decode NDEF, raw NG framing |
 | Flipper Zero Suite | Screen remote, SD card manager and backup, file preview, CLI, device info |
 | Bluetooth LE Explorer | Web Bluetooth GATT client: services, notify, typed writes, Nordic DFU updates |
-| RTL-SDR Receiver | RTL-SDR (RTL2832U + R820T) over WebUSB: spectrum, waterfall, WFM/NFM/AM audio, ADS-B 1090, .cu8 recording |
+| RTL-SDR Receiver | RTL-SDR receiver: spectrum/waterfall, WFM/NFM/AM audio, bookmarks, ADS-B and IQ recording. |
 | ISM Signal Decoder | Offline 433/868/915 MHz decoder for IQ files (.cu8/.cs8/.cs16/.cf32): pulse analyzer and sensor decodes. |
 | Web NFC Reader / Writer | Phone NFC (NDEF) read, write and lock via Web NFC, plus an offline NDEF parser and builder |
 | Meshtastic | Meshtastic client over serial: sync node DB, nodes map, channels, text messages, telemetry, read-only config |
@@ -147,7 +147,7 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Regex Tester | Live match highlighting, capture groups and replace preview, offline |
 | DB Browser (SQLite) | SQLite studio: browse, edit, query, import/export, combine, replay -wal files and find deleted rows, plus DB/REST endpoints |
 | Binary Payload Decoder | Offline schema-less decoder: protobuf, CBOR, MessagePack, BSON, COBS/COBS-R/SLIP/HDLC framing, JSON encode |
-| Bits & Numbers | Offline number, bit-field + C macro, IEEE float, Q-format, hex data inspector and bitwise converter. |
+| Bits & Numbers | Programmer's calculator: hex/dec/oct/bin, bit grid, register fields and C macros, IEEE float, Q format, data inspector, ALU flags. |
 | CRC Reverse | Calculate every RevEng CRC and common sum, recover a CRC model from sample frames, or locate a checksum's range. |
 
 ### Reference & Setup
@@ -158,7 +158,7 @@ Grouped as in the Start menu. Descriptions are taken from the app's tool registr
 | Pinouts Reference | Pin diagrams, connectors and wiring recipes |
 | Knowledge Base Wiki | Standalone documentation and firmware manual |
 | Session Log & Report | Timeline of devices, actions and errors, with notes and a Markdown / HTML / JSON report |
-| Electronics Calc | Offline calculators: UART baud error, I2C pull-ups, resistors and E-series, RC/RLC, battery life, PCB trace width, ADC LSB. |
+| Electronics Calc | Bench calculators with schematics: UART baud, I2C pull-ups, resistors and E-series, RC/RLC, 555 timer, battery life, Ohm's law, PCB trace width, ADC. |
 | I2C Address Reference | Offline I2C address map, ~190 common parts with ID registers, scan-output decoder, 7/8-bit converter, conflict checker |
 
 ## Browser requirements

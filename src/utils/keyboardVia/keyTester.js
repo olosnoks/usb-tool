@@ -48,12 +48,16 @@ const NUMPAD = [
   [k('Numpad0', '0', 2), k('NumpadDecimal', '.')]
 ];
 
+export const BOARD_SIZES = ['full', 'tkl', '60'];
+
 /**
- * Layout for the on-screen board. `tkl` drops the numpad (87 keys); `iso` swaps in the
+ * Layout for the on-screen board. `size` is 'full' (104 keys), 'tkl' (87, no numpad) or
+ * '60' (61: no function row, navigation cluster or numpad, Esc in the top-left corner).
+ * `tkl: true` is the same as size 'tkl'. `iso` swaps in the
  * ISO keys (IntlBackslash plus the ISO hash key). The ISO shape is simplified:
  * the codes are right, the Enter key is not drawn tall.
  */
-export function buildKeyboardLayout({ tkl = false, iso = false } = {}) {
+export function buildKeyboardLayout({ tkl = false, iso = false, size = tkl ? 'tkl' : 'full' } = {}) {
   let main = MAIN_ANSI.map((row) => row.slice());
   if (iso) {
     // ANSI backslash sits at the end of row 2 on ANSI; on ISO that key is the hash key after Quote.
@@ -61,11 +65,16 @@ export function buildKeyboardLayout({ tkl = false, iso = false } = {}) {
     main[3] = main[3].slice(0, -1).concat([k('Backslash', '#'), k('Enter', 'Enter', 1.25)]);
     main[4] = [k('ShiftLeft', 'Shift', 1.25), k('IntlBackslash', '\\', 1), ...main[4].slice(1)];
   }
+  if (size === '60') {
+    main = main.slice(1);
+    main[0] = [k('Escape', 'Esc'), ...main[0].slice(1)];
+    return { main, nav: null, numpad: null };
+  }
   const nav = NAV.map((row) => row.slice());
   return {
     main,
     nav,
-    numpad: tkl ? null : NUMPAD
+    numpad: size === 'tkl' ? null : NUMPAD
   };
 }
 
@@ -117,7 +126,9 @@ export function applyKeyEvent(state, evt) {
     repeat: !!evt.repeat,
     t,
     chatter: false,
-    gapMs: null
+    gapMs: null,
+    holdMs: null, // on 'up': how long the key was held
+    deltaMs: state.log.length ? Math.round((t - state.log[state.log.length - 1].t) * 10) / 10 : null
   };
 
   if (evt.type === 'down') {
@@ -137,6 +148,12 @@ export function applyKeyEvent(state, evt) {
     next.ever = { ...state.ever, [code]: true };
     next.maxSimultaneous = Math.max(state.maxSimultaneous, Object.keys(next.down).length);
   } else if (evt.type === 'up') {
+    if (state.down[code] !== undefined) entry.holdMs = Math.round((t - state.down[code]) * 10) / 10;
+    // Windows delivers only the release of PrintScreen, so that one release counts as a press.
+    else if (code === 'PrintScreen') {
+      next.counts = { ...state.counts, [code]: (state.counts[code] || 0) + 1 };
+      next.ever = { ...state.ever, [code]: true };
+    }
     const rest = { ...state.down };
     delete rest[code];
     next.down = rest;
@@ -163,4 +180,33 @@ export function rolloverVerdict(max) {
     level: 'nkro',
     text: `${max} keys registered together: more than 6KRO, consistent with NKRO.`
   };
+}
+
+/**
+ * Forget which keys are held. Used when the test area loses focus: the releases that
+ * follow go elsewhere, so the keys would otherwise stay "held" for good.
+ */
+export function releaseHeld(state) {
+  return Object.keys(state.down).length ? { ...state, down: {} } : state;
+}
+
+/** How much of the drawn board has been pressed: { total, tested, untested: [{c, l}], extra: [code] }. */
+export function keyCoverage(state, layout) {
+  const keys = layoutKeyCodes(layout);
+  const onBoard = new Set(keys.map((it) => it.c));
+  const untested = keys.filter((it) => !state.ever[it.c]);
+  return {
+    total: keys.length,
+    tested: keys.length - untested.length,
+    untested,
+    extra: Object.keys(state.ever).filter((c) => !onBoard.has(c))
+  };
+}
+
+/** A typed chatter window: an integer from 1 to 200 ms, or null while it is not one. */
+export function parseChatterMs(text) {
+  const t = String(text).trim();
+  if (!/^\d{1,3}$/.test(t)) return null;
+  const n = Number(t);
+  return n >= 1 && n <= 200 ? n : null;
 }

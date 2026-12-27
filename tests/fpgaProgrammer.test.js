@@ -539,3 +539,54 @@ describe('Ice40Programmer on a fake FT232H/FT2232H', () => {
     await expect(programmer.programFlash(makeBitstream(10000, 4))).rejects.toThrow(/Cancelled/);
   });
 });
+
+// --- Read, erase and the fixed bugs -------------------------------------------------
+
+describe('Ice40Programmer read, erase and recovery', () => {
+  const setup = async (opts) => {
+    const flash = new FakeSpiFlash(opts);
+    const transport = new FakeFtdiTransport({ flash, fpga: new FakeFpga() });
+    const programmer = new Ice40Programmer(transport, { sleep: sleepNone });
+    await programmer.connect();
+    return { flash, transport, programmer };
+  };
+
+  it('dumps a flash range and releases reset', async () => {
+    const { flash, transport, programmer } = await setup();
+    flash.mem.set([1, 2, 3, 4], 0x100);
+    const bytes = await programmer.dumpFlash({ offset: 0x100, length: 4 });
+    expect(Array.from(bytes)).toEqual([1, 2, 3, 4]);
+    expect(transport.low & PIN.CRESET).toBeTruthy();
+    expect(flash.ops).toEqual([]);
+  });
+
+  it('erases whole sectors around the range and blank-checks them', async () => {
+    const { flash, programmer } = await setup();
+    flash.mem.fill(0, 0, 0x3000);
+    expect(await programmer.eraseFlash({ offset: 0x1100, length: 16 })).toEqual({ start: 0x1000, end: 0x2000 });
+    expect(flash.mem[0x0fff]).toBe(0);
+    expect(flash.mem[0x1000]).toBe(0xff);
+    expect(flash.mem[0x2000]).toBe(0);
+  });
+
+  it('refuses a range that would wrap the 24-bit address', async () => {
+    const { flash, programmer } = await setup({ jedec: [0xef, 0x40, 0x19] });
+    await expect(programmer.eraseFlash({ offset: 0x1000000, length: 16 })).rejects.toThrow(/16 MB/);
+    await expect(programmer.programFlash(makeBitstream(10), { offset: 0x1000000 })).rejects.toThrow(/16 MB/);
+    expect(flash.ops).toEqual([]);
+  });
+
+  it('does not remember a flash that never answered', async () => {
+    const { flash, programmer } = await setup({ jedec: [0xff, 0xff, 0xff] });
+    await expect(programmer.detectFlash()).rejects.toThrow(/No SPI flash/);
+    await expect(programmer.programFlash(makeBitstream(10))).rejects.toThrow(/No SPI flash/);
+    expect(flash.ops).toEqual([]);
+  });
+
+  it('verifies again after an earlier Stop', async () => {
+    const { programmer } = await setup();
+    programmer.cancel();
+    const bits = makeBitstream(10);
+    await expect(programmer.verifyFlash(bits)).resolves.toMatchObject({ ok: false });
+  });
+});

@@ -202,7 +202,14 @@ const BASIC_NAMES = {
   0x59: 'KC_P1', 0x5a: 'KC_P2', 0x5b: 'KC_P3', 0x5c: 'KC_P4', 0x5d: 'KC_P5',
   0x5e: 'KC_P6', 0x5f: 'KC_P7', 0x60: 'KC_P8', 0x61: 'KC_P9', 0x62: 'KC_P0',
   0x63: 'KC_PDOT', 0x64: 'KC_NUBS', 0x65: 'KC_APP', 0x66: 'KC_KB_POWER', 0x67: 'KC_PEQL',
-  0x7f: 'KC_MUTE', 0x80: 'KC_VOLU', 0x81: 'KC_VOLD',
+  // 0x7F-0x81 are the HID keyboard-page volume keys; QMK's KC_MUTE/VOLU/VOLD are the
+  // media (consumer) codes at 0xA8-0xAA below.
+  0x7f: 'KC_KB_MUTE', 0x80: 'KC_KB_VOLUME_UP', 0x81: 'KC_KB_VOLUME_DOWN',
+  0xa5: 'KC_PWR', 0xa6: 'KC_SLEP', 0xa7: 'KC_WAKE', 0xa8: 'KC_MUTE', 0xa9: 'KC_VOLU', 0xaa: 'KC_VOLD',
+  0xab: 'KC_MNXT', 0xac: 'KC_MPRV', 0xad: 'KC_MSTP', 0xae: 'KC_MPLY', 0xaf: 'KC_MSEL', 0xb0: 'KC_EJCT',
+  0xb1: 'KC_MAIL', 0xb2: 'KC_CALC', 0xb3: 'KC_MYCM', 0xb4: 'KC_WSCH', 0xb5: 'KC_WHOM', 0xb6: 'KC_WBAK',
+  0xb7: 'KC_WFWD', 0xb8: 'KC_WSTP', 0xb9: 'KC_WREF', 0xba: 'KC_WFAV', 0xbb: 'KC_MFFD', 0xbc: 'KC_MRWD',
+  0xbd: 'KC_BRIU', 0xbe: 'KC_BRID',
   0xe0: 'KC_LCTL', 0xe1: 'KC_LSFT', 0xe2: 'KC_LALT', 0xe3: 'KC_LGUI',
   0xe4: 'KC_RCTL', 0xe5: 'KC_RSFT', 0xe6: 'KC_RALT', 0xe7: 'KC_RGUI'
 };
@@ -221,6 +228,20 @@ export function modBitsLabel(bits) {
     if (bits & (1 << i)) parts.push(`${bits & 0x10 ? 'R' : 'L'}${MOD_NAMES[i]}`);
   }
   return parts.length ? parts.join('|') : '0';
+}
+
+/** 'LCTL|LSFT' -> 0x03, 'RALT' -> 0x14. Left and right cannot be mixed. null if not valid. */
+function parseModBits(text) {
+  let bits = 0;
+  const sides = new Set();
+  for (const part of text.split('|')) {
+    const i = MOD_NAMES.indexOf(part.slice(1));
+    if (i < 0 || !/^[LR]/.test(part)) return null;
+    sides.add(part[0]);
+    bits |= 1 << i;
+  }
+  if (sides.size !== 1) return null;
+  return sides.has('R') ? bits | 0x10 : bits;
 }
 
 const hex4 = (n) => `0x${n.toString(16).toUpperCase().padStart(4, '0')}`;
@@ -257,6 +278,7 @@ export function decodeKeycode(code) {
     return { code: c, hex, kind: 'layer-tap', label: `LT(${layer}, ${base || hex})`, layer };
   }
   const layerRanges = [
+    [0x5200, 0x521f, 'TO'],
     [0x5220, 0x523f, 'MO'],
     [0x5240, 0x525f, 'DF'],
     [0x5260, 0x527f, 'TG'],
@@ -274,7 +296,9 @@ export function decodeKeycode(code) {
 
 /**
  * Parse a keycode typed by the user: hex (0x0004), decimal, a QMK basic name (KC_A),
- * or a layer key MO(n) / DF(n) / TG(n) / OSL(n) / TT(n). Returns a number or null.
+ * a layer key MO(n) / TO(n) / DF(n) / TG(n) / OSL(n) / TT(n), LT(n, KC_X),
+ * MT(LSFT, KC_X) or a modified key such as LCTL(KC_C), so every label the decoder
+ * prints can be typed back. Returns a number or null.
  */
 export function parseKeycodeText(text) {
   const t = String(text || '').trim();
@@ -283,11 +307,25 @@ export function parseKeycodeText(text) {
   if (/^\d{1,5}$/.test(t)) { const n = Number(t); return n <= 0xffff ? n : null; }
   const upper = t.toUpperCase();
   if (Object.prototype.hasOwnProperty.call(NAME_TO_BASIC, upper)) return NAME_TO_BASIC[upper];
-  const m = /^(MO|DF|TG|OSL|TT)\((\d{1,2})\)$/.exec(upper);
+  const lt = /^LT\((\d{1,2}),\s*(KC_\w+)\)$/.exec(upper);
+  if (lt) {
+    const n = Number(lt[1]);
+    const base = NAME_TO_BASIC[lt[2]];
+    return n <= 0xf && base !== undefined ? 0x4000 | (n << 8) | base : null;
+  }
+  const mt = /^MT\(([LR][A-Z|]+),\s*(KC_\w+)\)$/.exec(upper);
+  const mod = mt || /^([LR](?:CTL|SFT|ALT|GUI)(?:\|[LR](?:CTL|SFT|ALT|GUI))*)\((KC_\w+)\)$/.exec(upper);
+  if (mod) {
+    const bits = parseModBits(mod[1]);
+    const base = NAME_TO_BASIC[mod[2]];
+    if (bits === null || base === undefined) return null;
+    return (mt ? 0x2000 : 0) | (bits << 8) | base;
+  }
+  const m = /^(MO|TO|DF|TG|OSL|TT)\((\d{1,2})\)$/.exec(upper);
   if (m) {
     const n = Number(m[2]);
     if (n > 0x1f) return null;
-    const base = { MO: 0x5220, DF: 0x5240, TG: 0x5260, OSL: 0x5280, TT: 0x52c0 }[m[1]];
+    const base = { TO: 0x5200, MO: 0x5220, DF: 0x5240, TG: 0x5260, OSL: 0x5280, TT: 0x52c0 }[m[1]];
     return base + n;
   }
   return null;
@@ -326,9 +364,18 @@ export class ViaClient {
     return true;
   }
 
+  /** Stop the client: the request in flight and every queued one fail at once. */
+  close() {
+    this.closed = true;
+    const p = this.pending;
+    this.pending = null;
+    if (p) p.reject(new Error('Keyboard closed.'));
+  }
+
   request(header) {
     const packet = buildViaPacket(header);
     const run = () => new Promise((resolve, reject) => {
+      if (this.closed) { reject(new Error('Keyboard closed.')); return; }
       const timer = setTimeout(() => {
         this.pending = null;
         reject(new Error('No VIA reply (timeout). Check the keyboard uses VIA raw HID and that this browser has access to it.'));

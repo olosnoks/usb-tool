@@ -285,7 +285,7 @@ function parseGzip(b, s, n) {
     const name = cstr(b, p, 256);
     fields.push(['Original name', name]);
   }
-  return { name: 'gzip stream', size: null, fields, notes: ['Decompress from the Decompress tab (uses the browser DecompressionStream).'] };
+  return { name: 'gzip stream', size: null, fields, notes: ['Deflate data: the Decompress action unpacks it in the browser.'] };
 }
 
 function parseXz(b, s, n) {
@@ -968,16 +968,18 @@ export async function scanSignatures(bytes, opts = {}) {
 
 /**
  * For a hit, the range to carve: the parsed size when known, otherwise up to
- * the next hit, otherwise to the end of the file. `basis` says which applied.
+ * the next hit (heuristic matches do not count for a verified one), otherwise to the end of the file. `basis` says which applied.
  */
 export function carveRangeForHit(hit, hits, fileSize) {
   const idx = hits.indexOf(hit);
   let next = null;
   for (let i = idx + 1; i < hits.length; i++) {
-    if (hits[i].offset > hit.offset) { next = hits[i]; break; }
+    // A two-byte heuristic match inside compressed data must not cut a real region short.
+    if (hits[i].offset > hit.offset && (hit.heuristic || !hits[i].heuristic)) { next = hits[i]; break; }
   }
   if (hit.size) {
-    return { start: hit.offset, end: Math.min(fileSize, hit.offset + hit.size), basis: 'parsed size' };
+    const end = hit.offset + hit.size;
+    return { start: hit.offset, end: Math.min(fileSize, end), basis: end > fileSize ? 'parsed size, cut at end of file' : 'parsed size' };
   }
   if (next) return { start: hit.offset, end: Math.min(fileSize, next.offset), basis: 'next hit' };
   return { start: hit.offset, end: fileSize, basis: 'end of file' };
@@ -1010,9 +1012,13 @@ export function shannonEntropy(bytes, start = 0, end = bytes.length) {
   return h;
 }
 
-/** Block size giving roughly 2048 blocks, a power of two from 256 to 65536. */
+/**
+ * Block size giving at most about 2048 blocks, a power of two from 1024 to
+ * 65536. Below 1024 bytes a block cannot measure near 8 bits per byte (256
+ * random bytes come out around 7.2), so encrypted data would never show as high.
+ */
 export function autoBlockSize(length) {
-  let bs = 256;
+  let bs = 1024;
   while (bs < 65536 && length / bs > 2048) bs *= 2;
   return bs;
 }
@@ -1109,8 +1115,9 @@ export async function extractStrings(bytes, opts = {}) {
   if (ascii) passes.push('ascii');
   if (utf16) passes.push('utf16le');
 
-  for (let pi = 0; pi < passes.length && !truncated; pi++) {
+  for (let pi = 0; pi < passes.length; pi++) {
     const mode = passes[pi];
+    let found = 0;
     let i = 0;
     let nextYield = CH;
     while (i < n) {
@@ -1125,7 +1132,8 @@ export async function extractStrings(bytes, opts = {}) {
         let j = i;
         while (j < n && isPrint(bytes[j])) j++;
         if (j - i >= min) {
-          if (out.length >= maxResults) { truncated = true; break; }
+          if (found >= maxResults) { truncated = true; break; }
+          found++;
           out.push({ offset: i, encoding: 'ascii', text: asciiOf(bytes.subarray(i, Math.min(j, i + 4096))) });
         }
         i = j;
@@ -1138,7 +1146,8 @@ export async function extractStrings(bytes, opts = {}) {
           j += 2;
         }
         if (chars.length >= min) {
-          if (out.length >= maxResults) { truncated = true; break; }
+          if (found >= maxResults) { truncated = true; break; }
+          found++;
           out.push({ offset: i, encoding: 'utf16le', text: chars });
         }
         i = j > i ? j : i + 1;
@@ -1146,6 +1155,8 @@ export async function extractStrings(bytes, opts = {}) {
     }
   }
   out.sort((a, b) => a.offset - b.offset);
+  // Each encoding was collected up to the cap; keep the earliest `maxResults` overall.
+  if (out.length > maxResults) { truncated = true; out.length = maxResults; }
   return { strings: out, truncated };
 }
 
@@ -1179,21 +1190,30 @@ export const DECOMPRESS_FORMATS = {
   'deflate-raw': 'raw deflate (RFC 1951)'
 };
 
-/**
- * Decompress from `bytes` (pass a slice starting at the stream). Returns the
- * output produced so far even when the stream is damaged or has trailing data:
- * `complete` is false and `error` says why.
- */
-export async function decompressStream(bytes, format = 'gzip', opts = {}) {
-  const { maxOutput = 64 * 1024 * 1024 } = opts;
-  if (typeof DecompressionStream !== 'function') {
-    throw new Error('DecompressionStream is not available in this browser. Use a current Chromium, Firefox or Safari.');
-  }
+const PIECE = 4096;
+
+async function inflate(bytes, format, maxOutput, fineFrom) {
   const chunks = [];
   let total = 0;
+  let at = 0;
   let error = null;
+  let failedNear = null;
+  let writer = null;
   try {
-    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
+    // Written in small pieces and read at the same time, so output decoded
+    // before a damaged or trailing part is out when the stream errors.
+    const stream = new DecompressionStream(format);
+    writer = stream.writable.getWriter();
+    const reader = stream.readable.getReader();
+    const feed = (async () => {
+      while (at < bytes.length) {
+        const step = at >= fineFrom ? 1 : Math.min(PIECE, fineFrom - at);
+        const piece = bytes.slice(at, at + step);
+        at += step;
+        await writer.write(piece);
+      }
+      await writer.close();
+    })().catch(() => {}); // the same fault is reported by the reader
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -1205,9 +1225,33 @@ export async function decompressStream(bytes, format = 'gzip', opts = {}) {
         break;
       }
     }
+    await feed;
   } catch (e) {
-    error = e?.message || String(e);
+    error = e?.message || e?.code || 'The stream is damaged, or other data follows it';
+    failedNear = at;
   }
+  return { chunks, total, error, failedNear };
+}
+
+/**
+ * Decompress from `bytes` (pass a slice starting at the stream). Returns the
+ * output produced so far even when the stream is damaged or has trailing data:
+ * `complete` is false and `error` says why.
+ */
+export async function decompressStream(bytes, format = 'gzip', opts = {}) {
+  const { maxOutput = 64 * 1024 * 1024 } = opts;
+  if (typeof DecompressionStream !== 'function') {
+    throw new Error('DecompressionStream is not available in this browser. Use a current Chromium, Firefox or Safari.');
+  }
+  let pass = await inflate(bytes, format, maxOutput, Infinity);
+  // A damaged end or trailing data errors the stream while the last piece is
+  // still inside it. Run again, one byte at a time from that piece on, so
+  // everything decoded before the fault is read out.
+  if (pass.error && pass.failedNear !== null) {
+    const fine = await inflate(bytes, format, maxOutput, Math.max(0, pass.failedNear - 16 * PIECE));
+    if (fine.total > pass.total) pass = fine;
+  }
+  const { chunks, total, error } = pass;
   const size = Math.min(total, maxOutput);
   const data = new Uint8Array(size);
   let o = 0;
@@ -1291,3 +1335,112 @@ export function reportToMarkdown(report) {
 
 /** Hex string for display, e.g. "0x0000A0". */
 export const formatOffset = (n) => `0x${n.toString(16).toUpperCase()}`;
+
+// ---------------------------------------------------------------------------
+// Offsets, confidence, overview map
+// ---------------------------------------------------------------------------
+
+/** "0x1F" or decimal, nothing else. Returns null when it is not a valid offset. */
+export function parseOffset(text) {
+  const t = String(text ?? '').trim();
+  if (/^0x[0-9a-f]+$/i.test(t)) return parseInt(t.slice(2), 16);
+  return /^\d+$/.test(t) ? parseInt(t, 10) : null;
+}
+
+const CHECKSUMMED = new Set(['uimage', 'xz', '7z', 'tar', 'intel-hex']);
+
+/**
+ * How much a hit can be trusted. 'low': heuristic pattern, or a stored checksum
+ * that does not match. 'high': a checksum or CRC was verified. 'medium': the
+ * header parses and its fields are plausible, but nothing was verified.
+ */
+export function confidenceOf(hit) {
+  if (hit.heuristic || hit.fields.some(([, v]) => v === 'MISMATCH')) return 'low';
+  if (CHECKSUMMED.has(hit.id)) return 'high';
+  return hit.fields.some(([, v]) => v === 'valid') ? 'high' : 'medium';
+}
+
+/** One-line description of a hit, from its parsed header fields. */
+export function describeHit(hit) {
+  return hit.fields.slice(0, 4).map(([k, v]) => `${k}: ${v}`).join(', ');
+}
+
+/**
+ * Regions for the to-scale file map: each hit from its offset to its carve end,
+ * stacked into at most `lanes` rows so nested structures stay visible. Low
+ * confidence hits are left out unless nothing else exists; very dense images are
+ * thinned to `max` regions.
+ */
+export function overviewSegments(hits, fileSize, { lanes = 3, max = 400 } = {}) {
+  const solid = hits.filter((h) => confidenceOf(h) !== 'low');
+  const list = solid.length ? solid : hits;
+  const step = Math.max(1, Math.ceil(list.length / max));
+  const laneEnd = new Array(lanes).fill(0);
+  const out = [];
+  for (let i = 0; i < list.length; i += step) {
+    const hit = list[i];
+    const { end } = carveRangeForHit(hit, hits, fileSize);
+    let lane = laneEnd.findIndex((e) => e <= hit.offset);
+    if (lane < 0) lane = lanes - 1;
+    laneEnd[lane] = end;
+    out.push({ hit, start: hit.offset, end, lane });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Byte / text search
+// ---------------------------------------------------------------------------
+
+/**
+ * Turn a search box entry into a pattern of byte values (null = any byte).
+ * mode 'hex': pairs such as "1f 8b ?? 00"; mode 'text': the characters as
+ * UTF-8. Returns { pattern } or { error }.
+ */
+export function parseSearchPattern(input, mode = 'text') {
+  if (mode === 'text') {
+    const pattern = Array.from(new TextEncoder().encode(String(input)));
+    return pattern.length ? { pattern } : { error: 'Type something to search for.' };
+  }
+  const clean = String(input).replace(/0x/gi, '').replace(/[\s,:]/g, '');
+  if (!clean) return { error: 'Type hex bytes, for example 1f 8b 08.' };
+  if (!/^([0-9a-f]{2}|\?\?)+$/i.test(clean)) return { error: 'Use pairs of hex digits, with ?? for any byte.' };
+  const pattern = clean.match(/../g).map((p) => (p === '??' ? null : parseInt(p, 16)));
+  return pattern.some((v) => v !== null) ? { pattern } : { error: 'At least one byte must be fixed.' };
+}
+
+/** Offsets where `pattern` occurs, up to `limit`. */
+export function findAll(bytes, pattern, { limit = 1000 } = {}) {
+  const offsets = [];
+  const len = pattern.length;
+  const anchor = pattern.findIndex((v) => v !== null);
+  if (!len || anchor < 0) return { offsets, truncated: false };
+  let pos = anchor;
+  while ((pos = bytes.indexOf(pattern[anchor], pos)) >= 0) {
+    const start = pos - anchor;
+    pos++;
+    if (start + len > bytes.length) break;
+    let k = 0;
+    while (k < len && (pattern[k] === null || bytes[start + k] === pattern[k])) k++;
+    if (k < len) continue;
+    if (offsets.length >= limit) return { offsets, truncated: true };
+    offsets.push(start);
+  }
+  return { offsets, truncated: false };
+}
+
+// ---------------------------------------------------------------------------
+// String categories (display filter only: matches are never logged)
+// ---------------------------------------------------------------------------
+
+export const STRING_KINDS = [
+  ['credential', 'Credentials', /(passw(or)?d|passwd|\bpwd\s*[=:]|secret|token|api[_-]?key|\bpsk\b|passphrase|private key|^[a-z_][\w-]*:\$[0-9a-z]+\$)/i],
+  ['url', 'URLs', /\b(https?|ftps?|mqtts?|tftp|rtsp|wss?):\/\/\S+/i],
+  ['ip', 'IP addresses', /(?<![\d.])((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])/],
+  ['path', 'Paths', /(^|[\s="':])\/(bin|sbin|etc|usr|var|dev|proc|sys|tmp|lib|home|root|mnt|opt|www)\//]
+];
+
+/** Ids of the categories a string falls in (may be empty). */
+export function classifyString(text) {
+  return STRING_KINDS.filter(([, , re]) => re.test(text)).map(([id]) => id);
+}

@@ -218,3 +218,11 @@ describe('bit rate, sensitivity, link budget, duty cycle', () => {
     expect(d.minOffTimeMs).toBeCloseTo(56.576 * 99, 3);
   });
 });
+
+describe('KissDecoder sync', () => {
+  it('ignores bytes before the first FEND (joined mid-frame, or boot text)', () => {
+    const dec = new KissDecoder();
+    const frames = dec.push(bytesOf(0x00, 0x41, 0x42, FEND, ...kissFrame(CMD.READY, [])));
+    expect(frames.map((f) => f.cmd)).toEqual([CMD.READY]);
+  });
+});

@@ -101,31 +101,79 @@ export function explainCause(name) {
 /** Cause name table lookup helper (exported for tests / the UI). */
 export const CAUSE_TABLES = { xtensa: XTENSA_EXCCAUSE, esp8266: ESP8266_EXCCAUSE, riscv: RISCV_MCAUSE };
 
-const START_RE = /Guru Meditation Error|abort\(\) was called|Stack smashing protect failure|Fatal exception \(\d+\)|^Exception \(\d+\)|assert failed:|^stack>>>|register dump|^Backtrace:/gm;
+/**
+ * Strip what serial monitors add around the chip's own output: CR line ends, ANSI colour
+ * codes (idf.py monitor) and "12:34:56.789 -> " time prefixes (Arduino IDE, PlatformIO).
+ */
+export function normalizeCrashText(input) {
+  return String(input || '')
+    .replace(/\r\n?/g, '\n')
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-9;]*m/g, '')
+    .replace(/^[ \t]*\[?\d{1,2}:\d\d:\d\d(?:\.\d+)?\]?[ \t]*(?:->|>)?[ \t]?/gm, '');
+}
+
+const HEADER_RE = /Guru Meditation Error|abort\(\) was called|Stack smashing protect failure|Fatal exception \(\d+\)|^Exception \(\d+\)|assert failed:/;
+const DUMP_RE = /register dump:|^Backtrace:|^stack>>>|^epc1=|^\s*(?:PC|MEPC)\s*:\s*0x/;
+const BOOT_RE = /^\s*(?:ets [A-Z]|ESP-ROM:|rst:0x)/;
 
 /**
- * Pull the most recent panic block out of a serial text buffer. The block runs from the
- * first panic marker after the previous "Rebooting..." to the next "Rebooting..." (or the
- * end of the buffer).
+ * Split a log into one block per crash. A block ends after "Rebooting...", or where a new
+ * crash header or boot banner follows a block that already has its register dump.
+ * Lines with no crash marker stay with the crash that follows them (boot reason), or with
+ * the last crash at the end of the log. Returns [] when there is no crash at all.
+ */
+export function splitPanics(input) {
+  const blocks = [];
+  let lines = [];
+  let marked = false;
+  let dumped = false;
+  const close = () => {
+    blocks.push(lines.join('\n').trim());
+    lines = []; marked = false; dumped = false;
+  };
+  for (const line of normalizeCrashText(input).split('\n')) {
+    if (dumped && (HEADER_RE.test(line) || BOOT_RE.test(line))) close();
+    lines.push(line);
+    if (DUMP_RE.test(line)) { dumped = true; marked = true; }
+    if (HEADER_RE.test(line)) marked = true;
+    if (marked && /^Rebooting/.test(line.trim())) close();
+  }
+  const rest = lines.join('\n').trim();
+  if (marked) blocks.push(rest);
+  else if (rest && blocks.length) blocks[blocks.length - 1] += `\n${rest}`;
+  return blocks;
+}
+
+/**
+ * Split one crash block that carries a register dump per core (interrupt watchdog, dual
+ * core panics). Each entry holds the shared banner plus that core's dump and backtrace.
+ */
+export function splitCores(block) {
+  const lines = String(block || '').split('\n');
+  const starts = [];
+  lines.forEach((l, i) => {
+    const m = /^\s*Core\s+(\d+)\s+register dump:/.exec(l);
+    if (m) starts.push({ i, core: Number(m[1]) });
+  });
+  if (starts.length < 2) return [{ core: null, text: String(block || '') }];
+  const head = lines.slice(0, starts[0].i);
+  return starts.map((s, n) => ({
+    core: s.core,
+    text: [...head, ...lines.slice(s.i, starts[n + 1]?.i ?? lines.length)].join('\n'),
+  }));
+}
+
+/**
+ * Pull the most recent panic block out of a serial text buffer.
  * @returns {{found:boolean, text:string}}
  */
 export function extractLatestPanic(buffer) {
-  const text = String(buffer || '').replace(/\r\n?/g, '\n');
-  let last = -1;
-  START_RE.lastIndex = 0;
-  for (let m; (m = START_RE.exec(text)) !== null;) last = m.index;
-  if (last < 0) return { found: false, text: '' };
-  const prevReboot = text.lastIndexOf('Rebooting', last);
-  START_RE.lastIndex = 0;
-  let start = -1;
-  for (let m; (m = START_RE.exec(text)) !== null;) {
-    if (m.index > prevReboot) { start = m.index; break; }
-  }
-  if (start < 0) start = last;
-  const reboot = text.indexOf('Rebooting', last);
-  const end = reboot >= 0 ? reboot + 'Rebooting'.length : text.length;
-  // Include the reset/boot banner lines directly after the panic, if any.
-  return { found: true, text: text.slice(start, end).trim() };
+  const blocks = splitPanics(buffer);
+  if (!blocks.length) return { found: false, text: '' };
+  const text = blocks[blocks.length - 1];
+  const reboot = text.lastIndexOf('Rebooting');
+  return { found: true, text: reboot >= 0 ? text.slice(0, reboot + 'Rebooting'.length) : text };
 }
 
 const hexToNum = (h) => parseInt(h, 16) >>> 0;
@@ -139,9 +187,11 @@ function parseRegisters(text) {
     seen.add(key);
     regs.push({ name: key, value });
   };
-  // ESP-IDF style: "PC      : 0x400d1234  PS      : 0x00060030 ..." (also MEPC, MTVAL ...)
-  const re = /\b([A-Z][A-Z0-9]{0,9})\s*:\s*0x([0-9a-fA-F]{1,8})\b/g;
-  for (let m; (m = re.exec(text)) !== null;) add(m[1], hexToNum(m[2]));
+  // ESP-IDF style: "PC      : 0x400d1234  PS      : 0x00060030 ..." (also MEPC, S0/FP ...).
+  // Only dump lines, which start with a register name: the boot banner has "SPIWP:0xee".
+  const re = /\b([A-Z][A-Z0-9]{0,9}(?:\/[A-Z0-9]+)?)\s*:\s*0x([0-9a-fA-F]{1,8})\b/g;
+  const dumpLines = text.split('\n').filter((l) => /^\s*[A-Z][A-Z0-9/]{0,12}\s*:\s*0x/.test(l)).join('\n');
+  for (let m; (m = re.exec(dumpLines)) !== null;) add(m[1], hexToNum(m[2]));
   // ESP8266 style: "epc1=0x40201234 epc2=0x00000000 excvaddr=0x00000000 depc=0x00000000"
   const re8 = /\b(epc[1-3]|excvaddr|depc)=0x([0-9a-fA-F]{1,8})\b/gi;
   for (let m; (m = re8.exec(text)) !== null;) add(m[1].toUpperCase(), hexToNum(m[2]));
@@ -149,7 +199,8 @@ function parseRegisters(text) {
 }
 
 function parseBacktrace(text) {
-  const m = /^Backtrace:(.*)$/m.exec(text);
+  // Long backtraces get wrapped by some terminals: take following lines of PC:SP pairs too.
+  const m = /^Backtrace:(.*(?:\n[ \t]*(?:0x[0-9a-fA-F]{1,8}:0x[0-9a-fA-F]{1,8}[ \t]*)+(?:\|<-\w+)?[ \t]*$)*)/m.exec(text);
   if (!m) return { frames: [], corrupted: false, present: false };
   const pairs = [];
   const re = /0x([0-9a-fA-F]{1,8}):0x([0-9a-fA-F]{1,8})/g;
@@ -199,7 +250,7 @@ function stackDumpWords(text) {
  * @param {string} input
  */
 export function parsePanic(input) {
-  const text = String(input || '').replace(/\r\n?/g, '\n');
+  const text = normalizeCrashText(input);
   const warnings = [];
   const registers = parseRegisters(text);
   const regByName = Object.fromEntries(registers.map((r) => [r.name, r.value]));

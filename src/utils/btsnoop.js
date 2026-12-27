@@ -115,6 +115,16 @@ const COMMAND_NAMES = {
   0x0402: 'Inquiry Cancel',
   0x0405: 'Create Connection',
   0x0406: 'Disconnect',
+  0x040b: 'Link Key Request Reply',
+  0x040c: 'Link Key Request Negative Reply',
+  0x040d: 'PIN Code Request Reply',
+  0x042c: 'User Confirmation Request Reply',
+  0x042e: 'User Passkey Request Reply',
+  0x0430: 'Remote OOB Data Request Reply',
+  0x0445: 'Remote OOB Extended Data Request Reply',
+  0x0c11: 'Write Stored Link Key',
+  0x0c57: 'Read Local OOB Data',
+  0x0c7d: 'Read Local OOB Extended Data',
   0x0408: 'Create Connection Cancel',
   0x0419: 'Remote Name Request',
   0x041d: 'Read Remote Version Information',
@@ -163,6 +173,10 @@ const COMMAND_NAMES = {
   0x2022: 'LE Set Data Length',
   0x2023: 'LE Read Suggested Default Data Length',
   0x2024: 'LE Write Suggested Default Data Length',
+  0x2027: 'LE Add Device To Resolving List',
+  0x2041: 'LE Set Extended Scan Parameters',
+  0x2042: 'LE Set Extended Scan Enable',
+  0x2043: 'LE Extended Create Connection',
 };
 
 const EVENT_NAMES = {
@@ -177,6 +191,15 @@ const EVENT_NAMES = {
   0x0f: 'Command Status',
   0x10: 'Hardware Error',
   0x13: 'Number Of Completed Packets',
+  0x15: 'Return Link Keys',
+  0x16: 'PIN Code Request',
+  0x17: 'Link Key Request',
+  0x18: 'Link Key Notification',
+  0x31: 'IO Capability Request',
+  0x32: 'IO Capability Response',
+  0x33: 'User Confirmation Request',
+  0x36: 'Simple Pairing Complete',
+  0x3b: 'User Passkey Notification',
   0x1a: 'Data Buffer Overflow',
   0x3e: 'LE Meta Event',
   0xff: 'Vendor Specific',
@@ -470,6 +493,83 @@ function roleName(r) {
   return ROLE_NAMES[r] || 'n/a';
 }
 const dash = (v, f = (x) => String(x)) => (v === null || v === undefined ? 'n/a' : f(v));
+
+// ---------------------------------------------------------------------------
+// Link keys and pairing secrets
+// ---------------------------------------------------------------------------
+// Byte ranges (offsets into the H4 packet, indicator = 0) that hold key material.
+// Decoded fields, summaries, CSV and btsnoop exports never contain these bytes;
+// only the viewer's explicit "Reveal keys" switch reads them from the packet.
+
+export const SECRET_MASK = '•••• masked';
+
+// opcode -> [first secret byte, label]. Command parameters start at byte 4.
+const SECRET_COMMANDS = {
+  0x040b: [10, 'Link key'],
+  0x040d: [10, 'PIN code'],
+  0x042e: [10, 'Passkey'],
+  0x0430: [10, 'OOB pairing data'],
+  0x0445: [10, 'OOB pairing data'],
+  0x0c11: [5, 'Stored link keys'],
+  0x2017: [4, 'AES key and plaintext'],
+  0x2019: [16, 'Long term key'],
+  0x201a: [6, 'Long term key'],
+  0x2027: [11, 'Identity resolving keys'],
+};
+// Event code -> [first secret byte, label]. Event parameters start at byte 3.
+const SECRET_EVENTS = {
+  0x15: [4, 'Returned link keys'],
+  0x18: [9, 'Link key'],
+  0x33: [9, 'Numeric comparison value'],
+  0x3b: [9, 'Passkey'],
+};
+// Command Complete return parameters after the status byte (offset 7).
+const SECRET_RETURNS = {
+  0x0c57: 'Local OOB pairing data',
+  0x0c7d: 'Local OOB pairing data',
+  0x2017: 'AES output',
+  0x2018: 'Random number (key material)',
+};
+// SMP opcodes whose parameters are key material or feed key derivation.
+const SECRET_SMP = {
+  0x03: 'Pairing confirm value',
+  0x04: 'Pairing random value',
+  0x06: 'Long term key (LTK)',
+  0x07: 'LTK identifier (EDIV, Rand)',
+  0x08: 'Identity resolving key (IRK)',
+  0x0a: 'Signing key (CSRK)',
+  0x0d: 'DHKey check value',
+};
+
+function hciSecrets(h4) {
+  let found = null;
+  if (h4[0] === 0x01) found = SECRET_COMMANDS[h4[1] | (h4[2] << 8)];
+  else if (h4[0] === 0x04) {
+    if (h4[1] === 0x0e) {
+      const label = SECRET_RETURNS[h4[4] | (h4[5] << 8)];
+      if (label) found = [7, label];
+    } else if (h4[1] === 0x3e) {
+      if (h4[3] === 0x09) found = [5, 'Diffie-Hellman key'];
+    } else found = SECRET_EVENTS[h4[1]];
+  }
+  return found && h4.length > found[0] ? [{ start: found[0], end: h4.length, label: found[1] }] : [];
+}
+
+/** Hex of bytes[from..] with the bytes inside any secret range replaced by "**". */
+export function maskedHex(bytes, secrets = [], from = 0, sep = ' ') {
+  const out = [];
+  for (let i = from; i < bytes.length; i++) {
+    out.push(secrets.some((r) => i >= r.start && i < r.end) ? '**' : hb(bytes[i]));
+  }
+  return out.join(sep);
+}
+
+/** Copy of the packet bytes with every secret range zeroed (for file export). */
+export function scrubBytes(bytes, secrets = []) {
+  const out = Uint8Array.from(bytes);
+  for (const r of secrets) out.fill(0, r.start, Math.min(r.end, out.length));
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Container parsing
@@ -896,6 +996,12 @@ function commandParams(opcode, p) {
         ['Supervision timeout', fmtTimeout(u16(p, 8))],
       );
       break;
+    case 0x2019: // LE Start Encryption
+    case 0x201a: // LE Long Term Key Request Reply
+      handle = u16(p, 0);
+      f.push(['Handle', dash(handle, hex16)]);
+      raw();
+      break;
     case 0x2005: // LE Set Random Address
       f.push(['Random address', dash(bdAddr(p, 0))]);
       break;
@@ -961,6 +1067,7 @@ function decodeEvent(p) {
       const reason = params[3];
       fields.push(['Status', statusText(status)], ['Handle', dash(handle, hex16)], ['Reason', reason === undefined ? 'n/a' : statusText(reason)]);
       out.handle = handle;
+      // A non-zero status means the disconnect failed and the link is still up.
       out.conn = { kind: 'disconnect', handle, status, reason };
       out.summary = `Disconnection Complete ${dash(handle, hex16)} reason ${reason === undefined ? 'n/a' : statusText(reason)}`;
       break;
@@ -969,6 +1076,7 @@ function decodeEvent(p) {
       const handle = u16(params, 1);
       fields.push(['Status', statusText(params[0])], ['Handle', dash(handle, hex16)], ['Encryption', params[3] ? 'enabled' : 'disabled']);
       out.handle = handle;
+      if (params[0] === 0) out.encrypted = !!params[3];
       out.summary = `Encryption Change ${dash(handle, hex16)} ${params[3] ? 'enabled' : 'disabled'}`;
       break;
     }
@@ -995,6 +1103,7 @@ function decodeEvent(p) {
       out.handle = r.handle;
       out.conn = r.conn;
       out.adv = r.adv;
+      out.update = r.update;
       out.sub = r.sub;
       fields.push(...r.fields);
       break;
@@ -1004,6 +1113,23 @@ function decodeEvent(p) {
   }
   out.fields = fields;
   return out;
+}
+
+function advReport(evType, evTypeName, addrType, addr, rssi, data) {
+  const ad = parseAdStructures(data);
+  const nameItem = ad.find((x) => x.type === 0x08 || x.type === 0x09);
+  return { evType, evTypeName, addrType, addr, rssi, data, ad, localName: nameItem ? nameItem.value : null };
+}
+
+function advResult(r, title, reports) {
+  const first = reports[0];
+  r.adv = reports;
+  r.summary = `${title}: ${reports.length} report(s)${first ? ` - ${first.addr} ${first.rssi} dBm${first.localName ? ` "${first.localName}"` : ''}` : ''}`;
+  r.sub = reports.map((x) => ({
+    title: `${x.evTypeName} from ${x.addr} (${addrTypeName(x.addrType)}), RSSI ${x.rssi} dBm${x.localName ? ` "${x.localName}"` : ''}`,
+    fields: [['Event type', x.evTypeName], ['Address', x.addr], ['Address type', addrTypeName(x.addrType)], ['RSSI', `${x.rssi} dBm`]],
+    sub: x.ad.map(adNode),
+  }));
 }
 
 function decodeLeMeta(sub, p) {
@@ -1038,6 +1164,30 @@ function decodeLeMeta(sub, p) {
     r.summary = status === 0
       ? `${name} ${dash(handle, hex16)} ${roleName(role)} peer ${pa}`
       : `${name} failed: ${statusText(status)}`;
+  } else if (sub === 0x0d) {
+    const n = p[0] ?? 0;
+    let o = 1;
+    const reports = [];
+    for (let i = 0; i < n; i++) {
+      // 24 fixed bytes, then the advertising data.
+      if (o + 24 > p.length || o + 24 + p[o + 23] > p.length) {
+        r.fields.push(['Warning', 'extended advertising report truncated']);
+        break;
+      }
+      const evType = p[o] | (p[o + 1] << 8);
+      const data = p.subarray(o + 24, o + 24 + p[o + 23]);
+      const kinds = [[0x01, 'connectable'], [0x02, 'scannable'], [0x04, 'directed'], [0x08, 'scan response'], [0x10, 'legacy PDU']];
+      reports.push(advReport(
+        evType,
+        `Extended (${kinds.filter(([bit]) => evType & bit).map(([, k]) => k).join(', ') || 'non-connectable'})`,
+        p[o + 2],
+        bdAddr(p, o + 3),
+        (p[o + 13] << 24) >> 24,
+        data,
+      ));
+      o += 24 + p[o + 23];
+    }
+    advResult(r, 'LE Extended Advertising Report', reports);
   } else if (sub === 0x02) {
     const n = p[0] ?? 0;
     let o = 1;
@@ -1055,30 +1205,14 @@ function decodeLeMeta(sub, p) {
       }
       const data = p.subarray(o + 9, o + 9 + dl);
       const rssi = (p[o + 9 + dl] << 24) >> 24;
-      const ad = parseAdStructures(data);
-      const nameItem = ad.find((x) => x.type === 0x08 || x.type === 0x09);
-      reports.push({
-        evType,
-        evTypeName: ADV_EVENT_NAMES[evType] || `Event type ${evType}`,
-        addrType: p[o + 1],
-        addr: bdAddr(p, o + 2),
-        rssi,
-        data,
-        ad,
-        localName: nameItem ? nameItem.value : null,
-      });
+      reports.push(advReport(evType, ADV_EVENT_NAMES[evType] || `Event type ${evType}`, p[o + 1], bdAddr(p, o + 2), rssi, data));
       o += 10 + dl;
     }
-    r.adv = reports;
-    r.summary = `LE Advertising Report: ${reports.length} report(s)${reports[0] ? ` - ${reports[0].addr} ${reports[0].rssi} dBm${reports[0].localName ? ` "${reports[0].localName}"` : ''}` : ''}`;
-    r.sub = reports.map((x) => ({
-      title: `${x.evTypeName} from ${x.addr} (${addrTypeName(x.addrType)}), RSSI ${x.rssi} dBm${x.localName ? ` "${x.localName}"` : ''}`,
-      fields: [['Event type', x.evTypeName], ['Address', x.addr], ['Address type', addrTypeName(x.addrType)], ['RSSI', `${x.rssi} dBm`]],
-      sub: x.ad.map(adNode),
-    }));
+    advResult(r, 'LE Advertising Report', reports);
   } else if (sub === 0x03) {
     const handle = u16(p, 1);
     r.handle = handle;
+    if (p[0] === 0) r.update = { interval: u16(p, 3), latency: u16(p, 5), timeout: u16(p, 7) };
     r.fields.push(
       ['Status', statusText(p[0])],
       ['Handle', dash(handle, hex16)],
@@ -1171,6 +1305,18 @@ function decodeIso(p) {
  * type is one of 'cmd', 'acl', 'sco', 'evt', 'iso', 'unknown'.
  */
 export function decodeH4(h4) {
+  const dec = decodeH4Raw(h4);
+  const secrets = h4 && h4.length ? hciSecrets(h4) : [];
+  if (secrets.length) {
+    const from = h4[0] === 0x01 ? 4 : 3;
+    dec.fields = dec.fields.map(([k, v]) => (k === 'Parameters' ? [k, maskedHex(h4, secrets, from)] : [k, v]));
+    for (const r of secrets) dec.fields.push([r.label, SECRET_MASK]);
+  }
+  dec.secrets = secrets;
+  return dec;
+}
+
+function decodeH4Raw(h4) {
   if (!h4 || h4.length === 0) {
     return { type: 'unknown', name: 'Empty record', summary: 'Empty record', fields: [], sub: [], handle: null };
   }
@@ -1234,6 +1380,8 @@ export function decodeSmp(p) {
     );
   } else if (op === 0x05 && p.length >= 2) {
     fields.push(['Reason', `${hex8(p[1])} ${SMP_FAILED_NAMES[p[1]] || 'Unknown'}`]);
+  } else if (SECRET_SMP[op] && p.length > 1) {
+    fields.push([SECRET_SMP[op], SECRET_MASK]);
   } else if (p.length > 1) {
     fields.push(['Data', toHex(p.subarray(1))]);
   }
@@ -1309,7 +1457,8 @@ export function decodeAtt(p) {
     }
     case 0x09: { // Read By Type Response
       const len = p[1] ?? 0;
-      r.entries = entriesOf(2, len, (o) => ({ handle: u16(p, o), value: p.subarray(o + 2, o + len) }));
+      // An entry shorter than its handle is malformed (length 0 would never advance).
+      r.entries = entriesOf(2, len >= 2 ? len : L, (o) => ({ handle: u16(p, o), value: p.subarray(o + 2, o + len) }));
       r.fields.push(['Entry length', String(len)], ['Entries', String(r.entries.length)]);
       r.summary = `Read By Type Response: ${r.entries.length} entr${r.entries.length === 1 ? 'y' : 'ies'}`;
       break;
@@ -1339,7 +1488,7 @@ export function decodeAtt(p) {
     }
     case 0x11: { // Read By Group Type Response
       const len = p[1] ?? 0;
-      r.entries = entriesOf(2, len, (o) => ({ handle: u16(p, o), endHandle: u16(p, o + 2), value: p.subarray(o + 4, o + len) }));
+      r.entries = entriesOf(2, len >= 4 ? len : L, (o) => ({ handle: u16(p, o), endHandle: u16(p, o + 2), value: p.subarray(o + 4, o + len) }));
       r.fields.push(['Entry length', String(len)], ['Entries', String(r.entries.length)]);
       r.summary = `Read By Group Type Response: ${r.entries.length} entr${r.entries.length === 1 ? 'y' : 'ies'}`;
       break;
@@ -1391,7 +1540,7 @@ export function decodeAtt(p) {
 
 function makeGattState() {
   return {
-    pending: null,
+    pending: {}, // one outstanding request per direction (both ends may be servers)
     events: [],
     services: [],
     chars: [],
@@ -1420,7 +1569,7 @@ function attStep(conn, att, pk) {
     return;
   }
   if (ATT_REQUEST_OPS.has(op)) {
-    g.pending = {
+    g.pending[dir] = {
       op,
       no,
       startHandle: att.startHandle,
@@ -1429,7 +1578,7 @@ function attStep(conn, att, pk) {
       handle: att.handle,
       writeEvent: null,
     };
-    if (op === 0x12) g.pending.writeEvent = access('write', att.handle, att.value, { status: 'pending' });
+    if (op === 0x12) g.pending[dir].writeEvent = access('write', att.handle, att.value, { status: 'pending' });
     return;
   }
   if (op === 0x1b) {
@@ -1442,8 +1591,10 @@ function attStep(conn, att, pk) {
   }
   if (op === 0x1e) return;
 
-  const p = g.pending;
-  g.pending = null;
+  // A response answers the request that travelled the other way.
+  const asked = dir === 'sent' ? 'received' : 'sent';
+  const p = g.pending[asked];
+  delete g.pending[asked];
   switch (op) {
     case 0x01:
       if (p && p.writeEvent) p.writeEvent.status = `error: ${att.errorName}`;
@@ -1504,6 +1655,9 @@ function finishSdu(pk, conn, cid, payload, firstNo, lastNo, fragments, handle) {
   const sdu = { cid, cidName: CID_NAMES[cid] || 'Dynamic channel', length: payload.length, firstNo, lastNo, fragments };
   pk.l2cap = sdu;
   pk.l2capPayload = payload;
+  if ((cid === 0x0006 || cid === 0x0007) && SECRET_SMP[payload[0]] && payload.length > 1) {
+    pk.sduSecrets = [{ start: 1, end: payload.length, label: SECRET_SMP[payload[0]] }];
+  }
   conn.sdus++;
   let detail = '';
   if (cid === 0x0004) {
@@ -1553,6 +1707,7 @@ export function analyzeCapture(capture) {
       startNo: o.startNo,
       endNo: null,
       reason: null,
+      encrypted: false,
       packets: 0,
       attOps: 0,
       sdus: 0,
@@ -1568,6 +1723,46 @@ export function analyzeCapture(capture) {
       active.set(handle, c);
     }
     return c;
+  };
+
+  const maskFrom = (pk, start, label) => {
+    if (pk.h4.length > start) pk.secrets = [{ start, end: pk.h4.length, label }];
+  };
+  const isSmp = (cid) => cid === 0x0006 || cid === 0x0007;
+  // Mask a security-manager fragment: data starts at byte 5, after the 4 + 1 header bytes in the first.
+  const maskSmp = (frag, first, label) => maskFrom(frag, first ? 10 : 5, label);
+  const dropPartial = (h) => {
+    const st = reasm.get(h);
+    if (st && isSmp(st.cid)) st.frags.forEach((f, i) => maskSmp(f, i === 0, 'Incomplete SMP PDU'));
+    reasm.delete(h);
+  };
+  // Add one ACL fragment to an L2CAP SDU; the header itself may be split.
+  const feed = (st, pk, conn, h, data, baseSummary) => {
+    st.parts.push(data);
+    st.got += data.length;
+    st.frags.push(pk);
+    if (st.first === undefined) st.first = pk.no;
+    const all = st.parts.length === 1 ? data : concat(st.parts);
+    if (all.length < 4) {
+      reasm.set(h, st);
+      pk.fragment = { state: 'partial', got: all.length, total: null };
+      pk.summary = `${baseSummary} (L2CAP header split, waiting for continuation)`;
+      return;
+    }
+    st.total = u16(all, 0) + 4;
+    st.cid = u16(all, 2);
+    if (all.length < st.total) {
+      reasm.set(h, st);
+      pk.fragment = { state: 'partial', got: st.got, total: st.total };
+      pk.summary = `ACL ${hex16(h)} L2CAP ${st.got}/${st.total} bytes, waiting for continuation`;
+      return;
+    }
+    reasm.delete(h);
+    finishSdu(pk, conn, st.cid, all.subarray(4, st.total), st.first, pk.no, st.frags.length, h);
+    if (isSmp(st.cid) && (pk.sduSecrets.length || all.length > st.total)) {
+      const label = pk.sduSecrets[0]?.label || 'Trailing SMP bytes';
+      st.frags.forEach((f, i) => maskSmp(f, i === 0, label));
+    }
   };
 
   const packets = capture.records.map((rec, i) => {
@@ -1594,6 +1789,9 @@ export function analyzeCapture(capture) {
       smp: null,
       sig: null,
       h4: rec.h4,
+      secrets: dec.secrets,
+      sduSecrets: [],
+      adv: dec.adv || null,
     };
 
     if (dec.type === 'evt' && dec.conn) {
@@ -1614,7 +1812,7 @@ export function analyzeCapture(capture) {
           c.reason = statusText(cc.status);
           pk.connId = c.id;
         }
-      } else if (cc.kind === 'disconnect') {
+      } else if (cc.kind === 'disconnect' && cc.status === 0) {
         const c = active.get(cc.handle);
         if (c) {
           c.endNo = no;
@@ -1622,7 +1820,17 @@ export function analyzeCapture(capture) {
           active.delete(cc.handle);
           pk.connId = c.id;
         }
-        reasm.delete(cc.handle);
+        dropPartial(cc.handle);
+      }
+    }
+
+    // Commands and events that name a live handle belong to that connection.
+    if (pk.connId === null && pk.handle !== null && dec.type !== 'acl') {
+      const c = active.get(pk.handle);
+      if (c) {
+        pk.connId = c.id;
+        if (dec.encrypted !== undefined) c.encrypted = dec.encrypted;
+        if (dec.update) Object.assign(c, dec.update);
       }
     }
 
@@ -1636,53 +1844,29 @@ export function analyzeCapture(capture) {
       if (dec.pb === 0 || dec.pb === 2) {
         if (reasm.has(h)) {
           warnings.push(`#${no}: new L2CAP start on ${hex16(h)} while an earlier SDU was incomplete; discarded it`);
-          reasm.delete(h);
+          dropPartial(h);
         }
-        if (data.length < 4) {
-          pk.summary = `${baseSummary} (too short for an L2CAP header)`;
-        } else {
-          const len = u16(data, 0);
-          const cid = u16(data, 2);
-          const total = len + 4;
-          if (data.length >= total) {
-            finishSdu(pk, c, cid, data.subarray(4, total), no, no, 1, h);
-          } else {
-            reasm.set(h, { cid, total, parts: [data], got: data.length, first: no, count: 1 });
-            pk.fragment = { state: 'partial', got: data.length, total };
-            pk.summary = `ACL ${hex16(h)} L2CAP ${data.length}/${total} bytes, waiting for continuation`;
-          }
-        }
+        feed({ parts: [], got: 0, frags: [] }, pk, c, h, data, baseSummary);
       } else if (dec.pb === 1) {
         const st = reasm.get(h);
         if (!st) {
           pk.fragment = { state: 'orphan' };
           pk.summary = `ACL ${hex16(h)} continuation without a start fragment (dropped)`;
           warnings.push(`#${no}: continuation fragment on ${hex16(h)} with no start fragment`);
+          // Its channel is unknown, and a short one could be the rest of a key PDU.
+          if (data.length <= 70) maskFrom(pk, 5, 'Unattributed fragment (may hold key bytes)');
         } else {
-          st.parts.push(data);
-          st.got += data.length;
-          st.count++;
-          if (st.got >= st.total) {
-            reasm.delete(h);
-            const all = concat(st.parts);
-            finishSdu(pk, c, st.cid, all.subarray(4, st.total), st.first, no, st.count, h);
-          } else {
-            pk.fragment = { state: 'partial', got: st.got, total: st.total };
-            pk.summary = `ACL ${hex16(h)} L2CAP ${st.got}/${st.total} bytes, waiting for continuation`;
-          }
+          feed(st, pk, c, h, data, baseSummary);
         }
       } else {
         pk.fragment = { state: 'reserved' };
+        maskFrom(pk, 5, 'Reserved fragment (may hold key bytes)');
       }
     }
     return pk;
   });
 
-  for (const c of conns) {
-    if (c.status === 0 && c.endNo === null && c.transport !== 'unknown') {
-      // still connected at end of capture
-    }
-  }
+  for (const h of [...reasm.keys()]) dropPartial(h);
 
   return {
     packets,
@@ -1742,7 +1926,12 @@ export function buildGattModel(conn) {
     else if (ev.kind === 'indicate') e.indications++;
     e.values.push({ no: ev.no, dir: ev.dir, kind: ev.kind, value: ev.value, status: ev.status || null });
   }
-  for (const er of g.errors) if (er.handle !== null && er.handle !== undefined) entry(er.handle).errors++;
+  // "Attribute Not Found" is how a discovery walk ends; it is not an access to a handle.
+  const discovery = new Set([0x04, 0x06, 0x08, 0x10]);
+  for (const er of g.errors) {
+    if (er.handle === null || er.handle === undefined || (er.code === 0x0a && discovery.has(er.reqOp))) continue;
+    entry(er.handle).errors++;
+  }
   const handles = [...byHandle.values()].sort((a, b) => a.handle - b.handle);
   for (const e of handles) {
     e.name = nameOf.get(e.handle) || (g.handleUuid.has(e.handle) ? `Attribute: ${uuidName(g.handleUuid.get(e.handle)) || g.handleUuid.get(e.handle)}` : null);
@@ -1768,13 +1957,16 @@ export function filterPackets(packets, { type = 'all', handle = null, text = '' 
 export function parseHandle(s) {
   const t = String(s || '').trim();
   if (!t) return null;
-  const v = parseInt(t.replace(/^0x/i, ''), 16);
+  const digits = t.replace(/^0x/i, '');
+  if (!/^[0-9a-f]+$/i.test(digits)) return null;
+  const v = parseInt(digits, 16);
   return Number.isFinite(v) && v >= 0 && v <= 0xffff ? v : null;
 }
 
 function wallIso(p) {
   if (p.unixUs === null || p.unixUs === undefined) return '';
-  return new Date(Number(p.unixUs / 1000n)).toISOString();
+  const d = new Date(Number(p.unixUs / 1000n));
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
 }
 
 /** CSV of packets (already filtered by the caller). RFC 4180 quoting, CRLF line ends. */
@@ -1799,6 +1991,68 @@ export function packetsToCsv(packets) {
   return [cols, ...rows].map((r) => r.map(esc).join(',')).join('\r\n') + '\r\n';
 }
 
+/** btsnoop (H4) copy of the given decoded packets, with every secret byte zeroed. */
+export function exportBtsnoop(packets) {
+  return buildBtsnoopFile(packets.map((p) => ({
+    direction: p.direction,
+    unixUs: p.unixUs ?? BigInt(p.relUs),
+    origLen: p.origLen,
+    h4: scrubBytes(p.h4, p.secrets),
+  })));
+}
+
+/**
+ * One row per peer address seen in advertising reports or connections:
+ * name, address type, manufacturer, services, RSSI range and connections.
+ */
+export function summarizeDevices(analysis) {
+  const map = new Map();
+  const get = (addr, addrType, no) => {
+    if (!map.has(addr)) {
+      map.set(addr, {
+        addr, addrType: addrType ?? null, name: null, company: null, services: [],
+        adverts: 0, rssiMin: null, rssiMax: null, rssiLast: null, connections: [], firstNo: no, lastNo: no,
+      });
+    }
+    const d = map.get(addr);
+    d.lastNo = Math.max(d.lastNo, no);
+    if (d.addrType === null) d.addrType = addrType ?? null;
+    return d;
+  };
+  for (const pk of analysis.packets) {
+    for (const r of pk.adv || []) {
+      if (!r.addr) continue;
+      const d = get(r.addr, r.addrType, pk.no);
+      d.adverts++;
+      d.name = r.localName || d.name;
+      // 127 means "RSSI not available".
+      if (r.rssi !== 127) {
+        d.rssiLast = r.rssi;
+        d.rssiMin = d.rssiMin === null ? r.rssi : Math.min(d.rssiMin, r.rssi);
+        d.rssiMax = d.rssiMax === null ? r.rssi : Math.max(d.rssiMax, r.rssi);
+      }
+      for (const ad of r.ad) {
+        const company = ad.fields.find(([k]) => k === 'Company ID');
+        if (company) d.company = company[1].replace(/^0x[0-9a-f]+ /, '');
+        if ((ad.type === 0x02 || ad.type === 0x03 || ad.type === 0x06 || ad.type === 0x07) && ad.value) {
+          for (const s of ad.value.split(', ')) if (!d.services.includes(s)) d.services.push(s);
+        }
+      }
+    }
+  }
+  for (const c of analysis.connections) {
+    if (!c.peerAddr) continue;
+    const d = get(c.peerAddr, c.peerAddrType, c.startNo);
+    d.connections.push(c.id);
+    if (c.endNo) d.lastNo = Math.max(d.lastNo, c.endNo);
+    // A Device Name the peer sent us (0x2A00) names it when it did not advertise one.
+    const name = buildGattModel(c).handles.find((h) => h.name === 'Value: Device Name');
+    const read = name?.values.filter((v) => v.dir === 'received' && v.value?.length).pop();
+    if (read && !d.name) d.name = utf8Preview(read.value) || null;
+  }
+  return [...map.values()].sort((a, b) => a.firstNo - b.firstNo);
+}
+
 // ---------------------------------------------------------------------------
 // Writing a btsnoop file (used for the built-in example and for tests)
 // ---------------------------------------------------------------------------
@@ -1819,7 +2073,7 @@ export function buildBtsnoopFile(records) {
     us += 1000n;
     const rec = new Uint8Array(24);
     const dv = new DataView(rec.buffer);
-    dv.setUint32(0, h4.length);
+    dv.setUint32(0, Math.max(r.origLen || 0, h4.length));
     dv.setUint32(4, h4.length);
     dv.setUint32(8, flags);
     dv.setUint32(12, 0);

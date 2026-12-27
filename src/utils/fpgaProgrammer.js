@@ -80,6 +80,27 @@ export const FLASH_CMD = {
 /** iCE40 bitstream sync word (the bytes after the leader). */
 export const ICE40_SYNC = Uint8Array.of(0x7e, 0xaa, 0x99, 0x7e);
 const SYNC_SEARCH_LIMIT = 8192;
+/** The read, erase and program commands carry a 24-bit address. */
+export const ADDRESS_LIMIT = 0x1000000;
+
+/** Strict byte address / length: decimal or 0x hex, empty = 0, anything else is NaN. */
+export function parseAddress(text) {
+  const t = String(text).trim();
+  if (t === '') return 0;
+  if (/^0x[0-9a-f]+$/i.test(t)) return parseInt(t.slice(2), 16);
+  return /^[0-9]+$/.test(t) ? Number(t) : NaN;
+}
+
+/** Why [offset, offset + length) cannot be used on this flash, or '' when it can. */
+export function rangeProblem(offset, length, capacityBytes = 0) {
+  if (!Number.isInteger(offset) || offset < 0) return 'The flash offset is not a number.';
+  if (!Number.isInteger(length) || length < 1) return 'The length must be at least 1 byte.';
+  if (offset + length > ADDRESS_LIMIT) return 'The range passes 16 MB, the limit of 3-byte flash addressing.';
+  if (capacityBytes && offset + length > capacityBytes) {
+    return `${length} bytes at offset ${offset} does not fit a ${capacityBytes / 1024} KB flash.`;
+  }
+  return '';
+}
 
 export class FpgaProgrammerError extends Error {
   constructor(message) {
@@ -215,13 +236,99 @@ export function clockDivisorFor(hz) {
 
 // --- Bitstream and flash planning ---------------------------------------------------
 
+/** Die families by configuration RAM size, as icepack identifies them. */
+export const DIE_NAMES = {
+  '182x80': { die: '384', name: 'LP384' },
+  '332x144': { die: '1k', name: 'HX1K / LP1K' },
+  '656x176': { die: 'lm4k', name: 'LM4K' },
+  '692x176': { die: 'u4k', name: 'iCE5LP4K (Ultra)' },
+  '692x336': { die: '5k', name: 'UP5K' },
+  '872x272': { die: '8k', name: 'HX8K / LP8K' }
+};
+const OSC_RANGES = ['low', 'medium', 'high'];
+
+/**
+ * Walk the configuration commands after the sync word. A command byte is
+ * (opcode << 4 | payload length). Stops quietly on anything it does not know.
+ */
+export function parseBitstreamHeader(bytes, syncOffset) {
+  const data = toBytes(bytes);
+  const header = {
+    comment: [], die: null, device: '', cramWidth: 0, cramHeight: 0, bramBytes: 0,
+    oscillator: '', warmboot: null, crc: false, bootAddresses: [], complete: false
+  };
+  if (data[0] === 0xff && data[1] === 0x00) {
+    let text = '';
+    for (let i = 2; i < syncOffset; i++) {
+      const c = data[i];
+      if (c >= 0x20 && c < 0x7f) text += String.fromCharCode(c);
+      else {
+        if (text.trim()) header.comment.push(text.trim());
+        text = '';
+      }
+    }
+    if (text.trim()) header.comment.push(text.trim());
+  }
+
+  let i = syncOffset + ICE40_SYNC.length;
+  let width = 0;
+  let height = 0;
+  let offset = 0;
+  let boot = null;
+  while (i < data.length) {
+    const op = data[i] >> 4;
+    const n = data[i] & 0x0f;
+    i += 1;
+    if (n > 4 || i + n > data.length) break;
+    let value = 0;
+    for (let k = 0; k < n; k++) value = value * 256 + data[i + k];
+    i += n;
+    if (op === 0) {
+      if (value === 1 || value === 3) {
+        const size = Math.ceil((width * height) / 8);
+        if (value === 1) {
+          header.cramWidth = Math.max(header.cramWidth, width);
+          header.cramHeight = Math.max(header.cramHeight, offset + height);
+        } else header.bramBytes += size;
+        if (i + size + 2 > data.length) break;
+        i += size + 2; // data plus two zero bytes
+      } else if (value === 6) {
+        header.complete = true;
+        break;
+      } else if (value === 8) {
+        // Multi-boot image (icemulti): five 32-byte headers that each jump to an image.
+        for (let at = 0; at + 32 <= Math.min(data.length, 160); at += 32) {
+          const h = data.subarray(at, at + 32);
+          if (h[0] === 0x7e && h[1] === 0xaa && h[7] === 0x44) header.bootAddresses.push((h[9] << 16) | (h[10] << 8) | h[11]);
+        }
+        if (!header.bootAddresses.length && boot !== null) header.bootAddresses.push(boot);
+        header.complete = true;
+        break;
+      } else if (value !== 5) break;
+    } else if (op === 2) header.crc = true;
+    else if (op === 4) boot = value & 0xffffff;
+    else if (op === 5) header.oscillator = OSC_RANGES[value] || '';
+    else if (op === 6) width = value + 1;
+    else if (op === 7) height = value;
+    else if (op === 8) offset = value;
+    else if (op === 9) header.warmboot = (value & 0x20) !== 0;
+    else if (op !== 1) break;
+  }
+  const match = DIE_NAMES[`${header.cramWidth}x${header.cramHeight}`];
+  if (match) {
+    header.die = match.die;
+    header.device = match.name;
+  }
+  return header;
+}
+
 /**
  * Check an iCE40 .bin bitstream. The sync word 7E AA 99 7E must appear near the start
  * (icepack output has a short 0xFF/0x00 leader before it). A missing leader is only a warning.
  */
 export function inspectBitstream(bytes) {
   const data = toBytes(bytes);
-  const result = { size: data.length, syncOffset: -1, hasLeader: false, ok: false, warnings: [], reason: '' };
+  const result = { size: data.length, syncOffset: -1, hasLeader: false, ok: false, warnings: [], reason: '', header: null };
   if (data.length === 0) {
     result.reason = 'The file is empty.';
     return result;
@@ -236,11 +343,16 @@ export function inspectBitstream(bytes) {
     if (match) { result.syncOffset = i; break; }
   }
   if (result.syncOffset < 0) {
-    result.reason = 'No iCE40 sync word (7E AA 99 7E) in the first 8 KB. This is not an iCE40 .bin bitstream.';
+    const head = String.fromCharCode(...data.subarray(0, 64));
+    let hint = 'This is not an iCE40 .bin bitstream.';
+    if (/^\s*\.(comment|device|logic_tile|io_tile)/.test(head)) hint = 'This looks like an IceStorm .asc file: convert it with icepack first.';
+    else if (/^[0-9a-fA-F\s]+$/.test(head)) hint = 'This looks like a text hex file: use the binary .bin from icepack.';
+    result.reason = `No iCE40 sync word (7E AA 99 7E) in the first 8 KB. ${hint}`;
     return result;
   }
   if (!result.hasLeader) result.warnings.push('No 0xFF 0x00 leader at the start; accepted because the sync word is present.');
   result.ok = true;
+  result.header = parseBitstreamHeader(data, result.syncOffset);
   return result;
 }
 
@@ -317,24 +429,28 @@ export function decodeJedec(bytes) {
 export const BOARD_PRESETS = [
   {
     id: 'icestick',
+    die: '1k',
     name: 'iCEstick (HX1K)',
     chip: 'FT2232H',
     notes: 'FT2232H channel A (interface 0) drives the FPGA SPI and flash; channel B is the UART and is not touched.'
   },
   {
     id: 'icebreaker',
+    die: '5k',
     name: 'iCEBreaker (UP5K)',
     chip: 'FT2232H',
     notes: 'FT2232H channel A (interface 0) drives the FPGA SPI and flash; channel B is the UART and is not touched.'
   },
   {
     id: 'upduino3',
+    die: '5k',
     name: 'UPduino v3 (UP5K)',
     chip: 'FT232H',
     notes: 'Single-channel FT232H. The pin mapping is assumed to be the iceprog default; check your board schematic before programming.'
   },
   {
     id: 'alchitry-cu',
+    die: '8k',
     name: 'Alchitry Cu (HX8K)',
     chip: 'FT232H',
     notes: 'Single-channel FT232H. The pin mapping is assumed to be the iceprog default; check your board schematic before programming.'
@@ -576,7 +692,7 @@ export class Ice40Programmer {
       await m.exchange(m.pinsCmd({ cs: true, creset: true }));
     }
     const info = decodeJedec(id);
-    this.flash = info;
+    this.flash = info?.answered ? info : null;
     if (!info.answered) {
       throw new FpgaProgrammerError(
         `No SPI flash answered (JEDEC ${info.id}). Check the flash is powered, the ADBUS wiring and the board preset.`
@@ -630,24 +746,27 @@ export class Ice40Programmer {
     await this.mpsse.spi(Uint8Array.of(FLASH_CMD.WRITE_ENABLE), 0);
   }
 
-  /**
-   * Erase, program, verify and release reset. `offset` is the flash address for byte 0.
-   * Returns { bytes, verified: true } on success; throws on a mismatch.
-   */
-  async programFlash(bitstream, { offset = 0, clockHz } = {}) {
-    const bits = requireBitstream(bitstream);
-    this.begin();
-    await this.setClock(clockHz);
+  /** Read the flash ID if needed, hold the FPGA in reset and check the range fits. */
+  async holdForFlash(offset, length) {
+    const early = rangeProblem(offset, length);
+    if (early) throw new FpgaProgrammerError(early);
     // detectFlash releases reset when it finishes, so read the ID first and hold reset afterwards.
     const info = this.flash || (await this.detectFlash());
-    const m = this.mpsse;
-    await m.exchange(m.pinsCmd({ cs: true, creset: false }));
-    if (info.capacityBytes && offset + bits.length > info.capacityBytes) {
-      throw new FpgaProgrammerError(`Bitstream (${bits.length} bytes at offset ${offset}) does not fit a ${info.capacityBytes / 1024} KB flash.`);
-    }
-    if (!info.capacityBytes) this.log('Flash capacity is unknown; the bitstream was not checked against it.');
+    const problem = rangeProblem(offset, length, info.capacityBytes);
+    if (problem) throw new FpgaProgrammerError(problem);
+    await this.mpsse.exchange(this.mpsse.pinsCmd({ cs: true, creset: false }));
+    if (!info.capacityBytes) this.log('Flash capacity is unknown; the range was not checked against it.');
+    return info;
+  }
 
-    const erase = planErase(offset, bits.length);
+  async releaseReset() {
+    await this.mpsse.exchange(this.mpsse.pinsCmd({ cs: true, creset: true }));
+  }
+
+  /** Erase the sectors and blocks covering the range. The FPGA must already be in reset. */
+  async erasePlanned(offset, length) {
+    const m = this.mpsse;
+    const erase = planErase(offset, length);
     this.log(`Erasing ${erase.length} block(s).`);
     for (let i = 0; i < erase.length; i++) {
       this.checkCancel();
@@ -657,6 +776,61 @@ export class Ice40Programmer {
       await this.waitIdle();
       this.progress('Erasing flash', (i + 1) / erase.length);
     }
+    return erase;
+  }
+
+  /**
+   * Erase the range (rounded out to 4 KB sectors) and check it reads back blank.
+   * The FPGA stays in reset if anything fails.
+   */
+  async eraseFlash({ offset = 0, length, clockHz } = {}) {
+    this.begin();
+    await this.setClock(clockHz);
+    await this.holdForFlash(offset, length);
+    const erase = await this.erasePlanned(offset, length);
+    const start = erase[0].addr;
+    const end = erase[erase.length - 1].addr + erase[erase.length - 1].size;
+    const back = await this.mpsse.readFlash(start, end - start, {
+      onChunk: (got) => this.progress('Blank check', got / (end - start)),
+      checkCancel: () => this.checkCancel()
+    });
+    const at = back.findIndex((b) => b !== 0xff);
+    if (at >= 0) {
+      throw new FpgaProgrammerError(`Erase failed: address 0x${(start + at).toString(16)} is not blank. Is the flash write protected?`);
+    }
+    await this.releaseReset();
+    this.log(`Erased and blank-checked 0x${start.toString(16)} to 0x${(end - 1).toString(16)}.`);
+    return { start, end };
+  }
+
+  /** Read a flash range into memory. Does not change the flash. */
+  async dumpFlash({ offset = 0, length, clockHz } = {}) {
+    this.begin();
+    await this.setClock(clockHz);
+    await this.holdForFlash(offset, length);
+    try {
+      const bytes = await this.mpsse.readFlash(offset, length, {
+        onChunk: (got) => this.progress('Reading back', got / length),
+        checkCancel: () => this.checkCancel()
+      });
+      this.log(`Read ${length} bytes from 0x${offset.toString(16)}.`);
+      return bytes;
+    } finally {
+      await this.releaseReset();
+    }
+  }
+
+  /**
+   * Erase, program, verify and release reset. `offset` is the flash address for byte 0.
+   * Returns { bytes, verified: true } on success; throws on a mismatch.
+   */
+  async programFlash(bitstream, { offset = 0, clockHz } = {}) {
+    const bits = requireBitstream(bitstream);
+    this.begin();
+    await this.setClock(clockHz);
+    await this.holdForFlash(offset, bits.length);
+    const m = this.mpsse;
+    await this.erasePlanned(offset, bits.length);
 
     const pages = planPages(offset, bits);
     for (let i = 0; i < pages.length; i++) {
@@ -685,6 +859,9 @@ export class Ice40Programmer {
    */
   async verifyFlash(bitstream, { offset = 0, keepReset = false } = {}) {
     const bits = toBytes(bitstream);
+    const problem = rangeProblem(offset, bits.length);
+    if (problem) throw new FpgaProgrammerError(problem);
+    if (!keepReset) this.begin(); // a new job: a Stop pressed earlier must not cancel it
     const m = this.mpsse;
     await m.exchange(m.pinsCmd({ cs: true, creset: false }));
     try {

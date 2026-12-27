@@ -122,6 +122,7 @@ export class KissDecoder {
     this.buf = [];
     this.escaped = false;
     this.overflow = false;
+    this.synced = false; // bytes before the first FEND are a partial frame or boot text
   }
 
   push(bytes) {
@@ -135,8 +136,10 @@ export class KissDecoder {
         this.buf = [];
         this.escaped = false;
         this.overflow = false;
+        this.synced = true;
         continue;
       }
+      if (!this.synced) continue;
       if (this.escaped) {
         this.escaped = false;
         if (b === TFEND) this.add(FEND);

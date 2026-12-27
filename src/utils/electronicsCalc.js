@@ -22,7 +22,11 @@ const SI_SCALE = { p: 1e-12, n: 1e-9, u: 1e-6, 'µ': 1e-6, m: 1e-3, k: 1e3, K: 1
  */
 export function parseSI(input) {
   if (typeof input === 'number') return Number.isFinite(input) ? input : NaN;
-  const s = String(input ?? '').trim().replace(/\s+/g, '');
+  // SPICE-style "meg" (a lone m is milli), Greek mu (U+03BC) as micro, and R47 = 0.47.
+  const s = String(input ?? '').trim().replace(/\s+/g, '')
+    .replace(/\u03bc/g, 'u')
+    .replace(/^([+-]?[\d.]+)meg/i, '$1M')
+    .replace(/^[Rr](\d+)$/, '0.$1');
   if (!s) return NaN;
   // 4k7 / 4R7 / 2M2 notation (the prefix sits where the decimal point would be)
   const mid = s.match(/^(\d+)([pnuµmkKMGRr])(\d+)$/);
@@ -40,13 +44,43 @@ const FORMAT_PREFIXES = [['G', 1e9], ['M', 1e6], ['k', 1e3], ['', 1], ['m', 1e-3
 export function formatSI(x, unit = '') {
   if (!Number.isFinite(x)) return '—';
   if (x === 0) return `0 ${unit}`.trim();
-  const a = Math.abs(x);
+  const a = Math.abs(Number(x.toPrecision(4))); // pick the prefix after rounding: 999.96 -> 1 k
   for (const [prefix, scale] of FORMAT_PREFIXES) {
     if (a >= scale * 0.9999995) {
       return `${Number((x / scale).toPrecision(4))} ${prefix}${unit}`.trim();
     }
   }
   return `${x.toExponential(3)} ${unit}`.trim();
+}
+
+/** True when the typed text carries its own SI prefix ("4.7k", "2M2"), which beats a unit picker. */
+export function hasSIPrefix(text) {
+  const s = String(text ?? '').replace(/\s+/g, '');
+  return /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?(meg|[pnuµ\u03bcmkKMG])/i.test(s) || /^\d*[Rr]\d+$/.test(s);
+}
+
+/** A typed value next to a unit picker: null when blank, else base units. */
+export function quantity(text, scale = 1) {
+  if (String(text ?? '').trim() === '') return null;
+  const v = parseSI(text);
+  return hasSIPrefix(text) ? v : v * scale;
+}
+
+/** Battery capacity in mAh. "1000mAh" is 1000 (not 1 milli-something), "2.5Ah" is 2500. */
+export function parseCapacityMah(text, scale = 1) {
+  const s = String(text ?? '').trim().replace(/\s+/g, '');
+  const m = s.match(/^(.*?)(mAh|Ah)$/i);
+  if (m) return parseSI(m[1]) * (m[2].toLowerCase() === 'ah' ? 1000 : 1);
+  return quantity(s, scale);
+}
+
+/** Trace width in mm. "0.3mm" is 0.3 (not 0.3 milli), "12mil" is 0.3048. */
+export function parseWidthMm(text, scale = 1) {
+  const s = String(text ?? '').trim().replace(/\s+/g, '');
+  const m = s.match(/^(\d*\.?\d+)(mm|mil)?$/i);
+  if (!m) return s === '' ? null : NaN;
+  const unit = m[2] ? (m[2].toLowerCase() === 'mil' ? 0.0254 : 1) : scale;
+  return Number(m[1]) * unit;
 }
 
 /** Human duration from seconds: "1.23 ms", "4.5 s", "3.2 h", "17 d". */
@@ -139,14 +173,14 @@ export function uartGeneric({ fclk, baud, oversample = 16 }) {
 }
 
 /** Rows of standard bauds with every supported method side by side (null cell = not reachable). */
-export function uartBaudTable({ fcpu, esp32Clock = 80e6, bauds = STD_BAUDS }) {
+export function uartBaudTable({ fcpu, esp32Clock = 80e6, bauds = STD_BAUDS, oversample = 16 }) {
   return bauds.map((baud) => {
     const cell = (r) => (r.ok ? { errorPct: r.errorPct, status: r.status } : null);
     return {
       baud,
       avrNormal: cell(uartAvr({ fosc: fcpu, baud })),
       avrU2x: cell(uartAvr({ fosc: fcpu, baud, u2x: true })),
-      stm32: cell(uartStm32({ fck: fcpu, baud })),
+      stm32: cell(uartStm32({ fck: fcpu, baud, oversample })),
       esp32: cell(uartEsp32({ clockHz: esp32Clock, baud })),
     };
   });
@@ -168,7 +202,8 @@ function generatedSeries(n) {
   const out = [];
   for (let i = 0; i < n; i++) {
     const v = Number((10 ** (i / n)).toPrecision(3));
-    if (v < 10) out.push(v);
+    // IEC 60063 lists 9.20 in E192 where the geometric rule gives 9.19.
+    if (v < 10) out.push(n === 192 && v === 9.19 ? 9.2 : v);
   }
   return out;
 }
@@ -217,17 +252,23 @@ function lowerBound(arr, x) {
  */
 export function nearestESeries(x, name = 'E24', mode = 'nearest') {
   if (!(x > 0) || !Number.isFinite(x)) return null;
-  const vals = eSeriesValues(name);
+  // Search the decades around x, so picofarads work as well as megohms.
+  const d = Math.floor(Math.log10(x));
+  const vals = eSeriesValues(name, { minDecade: d - 1, maxDecade: d + 1 });
+  // A tiny tolerance: (3.6 - 3.3) / 0.001 = 300.0000000000003 must still "round up" to 300.
+  const same = vals.find((c) => Math.abs(c / x - 1) < 1e-9);
   const i = lowerBound(vals, x);
-  let v;
-  if (mode === 'up') v = vals[i] ?? null;
-  else if (mode === 'down') v = vals[i] === x ? vals[i] : (vals[i - 1] ?? null);
-  else {
-    const cands = [vals[i - 1], vals[i]].filter((c) => c !== undefined);
-    v = cands.reduce((best, c) => (Math.abs(c / x - 1) < Math.abs(best / x - 1) ? c : best));
+  let v = same;
+  if (v === undefined) {
+    if (mode === 'up') v = vals[i];
+    else if (mode === 'down') v = vals[i - 1];
+    else {
+      v = [vals[i - 1], vals[i]].filter((c) => c !== undefined)
+        .reduce((best, c) => (Math.abs(c / x - 1) < Math.abs(best / x - 1) ? c : best));
+    }
   }
   if (v == null) return null;
-  return { value: v, errorPct: ((v - x) / x) * 100 };
+  return { value: v, errorPct: same === undefined ? ((v - x) / x) * 100 : 0 };
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +291,8 @@ export function i2cPullup({ vdd, cb, mode = '400k', series = 'E24', vol, iol }) 
   if (!m) throw new Error(`Unknown I2C mode ${mode}`);
   const v = vol ?? m.vol;
   const i = iol ?? m.iol;
+  if (!(vdd > v)) throw new Error(`Vdd must be above VOL (${v} V).`);
+  if (!(i > 0 && cb > 0)) throw new Error('IOL and Cb must be positive.');
   const rpMin = (vdd - v) / i;
   const rpMax = m.tr / (0.8473 * cb);
   const feasible = Number.isFinite(rpMin) && Number.isFinite(rpMax) && rpMin <= rpMax;
@@ -318,7 +361,10 @@ export function dividerPairs({ vin, vout, series = 'E24', count = 8, rMin = 10, 
       out.push({ r1, r2, vout: vo, errorPct: ((vo - vout) / vout) * 100 });
     }
   }
-  out.sort((a, b) => Math.abs(a.errorPct) - Math.abs(b.errorPct) || (a.r1 + a.r2) - (b.r1 + b.r2));
+  // Same ratio in every decade: prefer a total near 10 kΩ, which neither wastes current nor floats.
+  const err = (p) => Math.round(Math.abs(p.errorPct) * 1e6);
+  const fit = (p) => Math.abs(Math.log((p.r1 + p.r2) / 10e3));
+  out.sort((a, b) => err(a) - err(b) || fit(a) - fit(b));
   return out.slice(0, count);
 }
 
@@ -355,6 +401,8 @@ const COLOURS = [
 ];
 const COLOUR_BY_NAME = Object.fromEntries(COLOURS.map((c) => [c.name, c]));
 export const RESISTOR_COLOURS = COLOURS.map((c) => c.name);
+export const TOLERANCE_COLOURS = COLOURS.filter((c) => c.tol !== null).map((c) => c.name);
+export const TEMPCO_COLOURS = COLOURS.filter((c) => c.tempco !== null).map((c) => c.name);
 
 /**
  * Decode resistor bands (array of colour names, left to right as printed).
@@ -376,9 +424,11 @@ export function decodeResistor(bands) {
   const tcC = n === 6 ? cs[5] : null;
   const digitStr = digits.map((c) => c.digit).join('');
   const ohms = Number(digitStr) * 10 ** multC.mult;
+  if (tolC.tol === null) throw new Error(`${tolC.name} is not a tolerance band colour.`);
+  if (tcC && tcC.tempco === null) throw new Error(`${tcC.name} is not a tempco band colour.`);
   return {
     ohms,
-    tolerancePct: tolC.tol ?? 20,
+    tolerancePct: tolC.tol,
     tempco: tcC ? tcC.tempco : null,
     text: formatSI(ohms, 'Ω'),
   };
@@ -491,6 +541,7 @@ export function batteryLife({ capacityMah, activeA, sleepA = 0, dutyPct, derateP
   const d = dutyPct / 100;
   const derate = deratePct / 100;
   if (!(capacityMah > 0)) throw new Error('Capacity must be positive.');
+  if (!(activeA >= 0 && sleepA >= 0)) throw new Error('Currents cannot be negative.');
   if (!(d >= 0 && d <= 1)) throw new Error('Duty cycle must be 0..100 %.');
   if (!(derate >= 0 && derate < 1)) throw new Error('Derating must be 0..100 %.');
   const avgA = d * activeA + (1 - d) * sleepA;
@@ -578,7 +629,7 @@ export function adcLsb({ bits, vref }) {
 /** Ideal truncating ADC: code = floor(V / LSB), clamped to 0..2^N-1. */
 export function voltageToCode({ voltage, bits, vref }) {
   const { lsb, maxCode } = adcLsb({ bits, vref });
-  const raw = Math.floor(voltage / lsb);
+  const raw = Math.floor(voltage / lsb + 1e-9); // 3 * LSB must not fall into bin 2
   const code = Math.min(maxCode, Math.max(0, raw));
   return { code, clipped: raw < 0 || raw > maxCode, lsb };
 }
@@ -598,4 +649,36 @@ export function dividerAdcVoltage({ vin, r1, r2 }) {
 /** Input voltage that makes the ADC pin reach Vref (full-scale input through the divider). */
 export function dividerFullScaleInput({ vref, r1, r2 }) {
   return vref * (r1 + r2) / r2;
+}
+
+// ---------------------------------------------------------------------------
+// Divider tolerance and 555 timer
+// ---------------------------------------------------------------------------
+
+/** Worst-case divider output when both resistors sit at opposite ends of their tolerance. */
+export function dividerTolerance({ vin, r1, r2, tolerancePct }) {
+  if (!(vin > 0 && r1 > 0 && r2 > 0 && tolerancePct >= 0 && tolerancePct < 100)) {
+    throw new Error('Need positive Vin, R1, R2 and a tolerance from 0 to under 100 %.');
+  }
+  const t = tolerancePct / 100;
+  const out = (a, b) => vin * b / (a + b);
+  const nominal = out(r1, r2);
+  const min = out(r1 * (1 + t), r2 * (1 - t));
+  const max = out(r1 * (1 - t), r2 * (1 + t));
+  return { nominal, min, max, minPct: (min / nominal - 1) * 100, maxPct: (max / nominal - 1) * 100 };
+}
+
+/** NE555 astable: R1 from Vcc to DISCH, R2 from DISCH to THRES/TRIG, C to ground. */
+export function timer555Astable({ r1, r2, c }) {
+  if (!(r1 > 0 && r2 > 0 && c > 0)) throw new Error('R1, R2 and C must be positive.');
+  const tHigh = Math.LN2 * (r1 + r2) * c;
+  const tLow = Math.LN2 * r2 * c;
+  const period = tHigh + tLow;
+  return { tHigh, tLow, period, freq: 1 / period, dutyPct: (tHigh / period) * 100 };
+}
+
+/** NE555 monostable pulse width: t = ln(3) * R * C (the "1.1 RC" of the datasheet). */
+export function timer555Mono({ r, c }) {
+  if (!(r > 0 && c > 0)) throw new Error('R and C must be positive.');
+  return { width: Math.log(3) * r * c };
 }

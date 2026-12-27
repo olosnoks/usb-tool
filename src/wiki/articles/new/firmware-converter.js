@@ -2,100 +2,150 @@ export default {
   id: 'firmware-converter',
   toolId: 'firmware-converter',
   category: 'core',
-  title: 'Firmware File Converter & Inspector — BIN, HEX, S-record, UF2 and ELF',
-  summary: 'Open a firmware file, see its segment map, gaps, CRC-32, SHA-256 and start address, then convert it between raw binary, Intel HEX, Motorola S-record and UF2, relocate, split or merge it. Fully offline; nothing is uploaded.',
-  tags: ['firmware', 'converter', 'UF2', 'Intel HEX', 'S-record', 'SREC', 'srec', 'S19', 'ELF', 'bin', 'hex', 'CRC32', 'SHA256', 'family ID', 'RP2040', 'segment map', 'offline'],
-  readTime: '8 min read',
+  title: 'Firmware File Converter: BIN, HEX, S-record, UF2 and ELF',
+  summary: 'A hex-file utility in the browser: memory map, hex view, CRC-32 and SHA-256, convert, relocate, fill, crop, split, merge and compare firmware images. Fully offline; nothing is uploaded.',
+  tags: ['firmware', 'converter', 'UF2', 'Intel HEX', 'S-record', 'SREC', 'srec', 'S19', 'ELF', 'bin', 'hex', 'CRC32', 'SHA256', 'family ID', 'RP2040', 'memory map', 'compare', 'merge', 'crop', 'offline'],
+  readTime: '9 min read',
   content: `
-# Firmware File Converter & Inspector
+# Firmware File Converter
 
-The **Firmware File Converter** opens a firmware image, shows what is in it, and writes it back out in another format. Every step runs in your browser. The file is never uploaded, and no hardware is needed. It does not flash anything; use the Firmware Flasher for that.
+The **Firmware File Converter** (HEX-CONV) does the job of a desktop hex-file utility: it opens a firmware image, draws where its data sits in the address space, lets you change it, and writes it out in another format. Everything runs in your browser. It does not flash anything; use the Firmware Flasher for that.
+
+## What you need
+
+- Any current browser. No driver, cable or permission is needed.
+- A firmware file, or **Load example**, which makes three small made-up files so you can try every panel. While they are loaded the lamp reads **SAMPLE** and a banner says the data is simulated. Opening your own file removes them.
+
+![The empty tool](/wiki/shots/firmware-converter-start.png)
 
 ## Supported formats
 
 | Format | Read | Write | Notes |
 |---|---|---|---|
-| **Raw binary (.bin)** | yes | yes | Has no addresses. You supply the base address on input. Gaps are filled with the fill byte on output. |
-| **Intel HEX (.hex, .ihx)** | yes | yes | Reads record types 00 to 05. Writes 00, 01, 04 (upper address) and 05 (start address). |
-| **Motorola S-record (.srec, .s19, .s28, .s37, .mot)** | yes | yes | Reads S0 to S9. Writes S1, S2 or S3 data records (chosen from the highest address) and the matching S9, S8 or S7 entry record. S5 and S6 counts are checked but not written. |
-| **UF2 (.uf2)** | yes | yes | 512-byte blocks with the family ID flag. Writes blocks of 32 to 476 payload bytes (256 is typical). |
-| **ELF32 / ELF64 (.elf, .axf, .out)** | yes | no | Reads every PT_LOAD segment into a memory image at its physical load address. ELF is input only. |
+| Raw binary (.bin) | yes | yes | Holds no addresses. You give the base address on input. |
+| Intel HEX (.hex, .ihx) | yes | yes | Reads record types 00 to 05. Writes 00, 01, 04 and 05. |
+| Motorola S-record (.srec, .s19, .s28, .s37, .mot) | yes | yes | Reads S0 to S9. Writes S1, S2 or S3 with the matching S9, S8 or S7 entry record. S5 and S6 counts are checked but not written. |
+| UF2 (.uf2) | yes | yes | 512-byte blocks with optional family ID. 32 to 476 payload bytes per block. |
+| ELF32 / ELF64 (.elf, .axf, .out) | yes | no | PT_LOAD segments at their physical load address. Input only. |
 
-Input format is detected from the content (UF2 and ELF magic numbers, then a leading colon for HEX or S0 to S9 for S-records). If detection is wrong, pick the format in the **Input format** box.
+## How to inspect a file
 
-## Step by step
+1. Press **Open** (or **Choose file(s)**), or drop files onto the tool. To try it first, press **Load example**. The list on the left shows each file's detected format and address range. The lamp reads **Loaded** for your own files.
 
-1. **Load.** Drop one or more files onto the drop zone, or click **Choose file(s)**. For a raw .bin, set the **base address** first (decimal or 0x hex). The base applies only to raw binary.
-2. **Read the inspector.** The inspector shows the format, data bytes, address range, number of segments and gaps, the start address, the CRC-32 and SHA-256, any UF2 family IDs, and the warnings.
-3. **Relocate (optional).** Enter an **offset**. It is added to every address in the view and in every output. Negative offsets are allowed as long as no address goes below zero.
-4. **Choose the output.** Pick the output format and its options (below), an optional split, and press **Build output**.
-5. **Check and download.** Each output is re-read and compared with the source. Only a file that matches gets a **Download** button. If the comparison fails, the badge says which check failed.
+![Example files loaded](/wiki/shots/firmware-converter-loaded.png)
 
-## Inspector panels
+2. Read the summary and the **Memory map**. The tall **Result** lane is what you would write out; thin lanes show each loaded file on the same axis. Hatched areas are gaps. The map is to scale; tick **Squeeze gaps** when a huge gap (for example flash and RAM) makes segments too thin to see. Click a segment to jump the hex view to it.
 
-- **KPI strip.** Format, data bytes, address range, segment and gap counts, gap bytes, and start address (with its kind: EIP, CS:IP or entry).
-- **Digests.** CRC-32 and SHA-256 over the flattened image, with gaps counted as 0xFF, which is what a default .bin would contain. If the address span is too large to expand (over 64 MiB), the digests are over the data bytes only and the panel says so.
-- **Segment map.** Each contiguous run with its start, end (exclusive), size and the gap that follows it.
-- **UF2 blocks.** For UF2 input, one row per block: target address, payload size, flags, family ID, and block number out of the block count.
-- **Warnings.** Overlaps (bytes written more than once; the last write wins), misaligned UF2 blocks (target or payload not a multiple of 4), mixed UF2 families, UF2 blocks without a family flag, NotMainFlash blocks, numBlocks or blockNo values that do not match the file, a missing EOF record, data after EOF, and zero-fill (.bss) in ELF segments.
+3. Open **Segments** for the start, end, size, following gap and CRC-32 of every segment.
 
-Checksum errors, malformed lines, bad magic numbers and truncated ELF headers are errors, not warnings. The file is rejected and the message gives the line number or block offset.
+![Segment table](/wiki/shots/firmware-converter-segments.png)
 
-## Output options
+4. In **Hex view**, type an address and press **Go**, or search for bytes or text with **Find**. Press Find again for the next match; it wraps at the end. Matches do not span a gap.
 
-- **Fill byte for gaps.** Hex from 00 to FF, default FF. Raw .bin always writes the full span with this byte in the gaps. For HEX, S-record and UF2, gaps are left out unless **Fill gaps** is ticked, which writes one contiguous run.
-- **Bytes per record** (HEX and S-record): 8, 16, 32 or 64.
-- **S0 header text** (S-record, optional): stored in the S0 record.
-- **UF2 payload per block:** 32, 64, 128, 256 or 476 bytes.
-- **UF2 family ID:**
-  - *Keep source family* writes the family only when the source has exactly one.
-  - *No family ID* clears the flag.
-  - A list of common families (RP2040, the three RP2350 variants, nRF52840, SAMD21, SAMD51, ESP32-S2, ESP32-S3, STM32F4) is provided, and *Custom hex* accepts any 32-bit value. The list was hand-entered; check it against the upstream UF2 family table before relying on it for a flash.
-- **Start address.** Intel HEX writes it as a type 05 record. S-record writes it as the entry record. Raw .bin and UF2 have no start address field, so it is not written.
+![A byte search with the match highlighted](/wiki/shots/firmware-converter-find.png)
 
-## Split and merge
+5. Check the **Warnings** tab. The **Checksums** panel on the left has CRC-32 and SHA-256 with copy buttons.
 
-- **Merge.** Load several files and choose **Merge all**. Files are combined in load order, and a later file wins on overlap. The first start address found is kept. A warning is shown if the merged files carry different UF2 family IDs; in that case no family is written unless you choose one.
-- **Split at an address.** Produces two files: everything below the address, and everything at or above it. A start address goes with the side that contains it.
-- **One file per segment.** Produces one output per contiguous run. A start address goes with the segment that contains it.
+## How to load a raw .bin
 
-## Verification
+1. Open the .bin file.
+2. Type its **Base address** under the file list (decimal or 0x hex). Each file has its own base and its own **Read as** format, so two binaries can be placed at different addresses and merged.
 
-After a build, each output is parsed again and checked against the source:
+![A raw binary placed at 0x08000000](/wiki/shots/firmware-converter-raw-bin.png)
 
-- the data (compared segment by segment, or flattened with the same fill byte when gaps are filled or the format is raw .bin),
-- the base address,
-- the start address (HEX and S-record),
-- the UF2 family ID.
+## How to relocate
 
-A failed check blocks the download. A check shown as n/a could not be run, usually because the span is too large to expand.
+1. Choose **Relocate** in the toolbar.
+2. Type an **Offset**, such as 0x4000 or -0x100. It is added to every address and to the start address. No address may go below zero.
 
-## Browser requirements
+![Relocate strip with an offset](/wiki/shots/firmware-converter-relocate.png)
 
-Any modern browser: Chrome, Edge, Firefox or Safari. No USB, serial or Bluetooth permission is needed. Very large images (tens of megabytes) work but use memory and take a moment to digest.
+## How to crop
 
-## What it does NOT do
+1. Choose **Crop**.
+2. Type **Keep from** and/or **Up to**. The end address is not included, and both are source addresses (before relocation). A start address outside the kept range is dropped.
+
+![Cropped to the second segment](/wiki/shots/firmware-converter-crop.png)
+
+## How to fill gaps
+
+1. Choose **Fill**.
+2. Set the **Fill byte** (00 to FF, default FF) and tick **Fill gaps** to write one contiguous run in HEX, S-record or UF2. Raw .bin always fills gaps.
+
+![Fill settings](/wiki/shots/firmware-converter-fill.png)
+
+## How to merge files
+
+1. Load the files. Tick the ones to merge (the example ticks the application and the settings block, not the second build).
+2. Choose **Merge**, then **Merge ticked files**. Files combine in list order and a later file wins where they overlap; the overlap is reported under Warnings. If a ticked file cannot be read, the merge stops with its error instead of leaving it out.
+
+![Application and settings merged](/wiki/shots/firmware-converter-merge.png)
+
+## How to convert and download
+
+1. Choose **Convert** and pick the **Output format**. Options depend on it: bytes per record (HEX, S-record), the S0 header (kept from an S-record source unless you type one), or UF2 payload size and family ID.
+
+![UF2 options with a custom family](/wiki/shots/firmware-converter-convert.png)
+
+2. Press **Build output**. Each file is parsed again and compared with the source (data, base address, start address, UF2 family). Only a matching file can be downloaded with **Download**.
+
+![A verified S-record output](/wiki/shots/firmware-converter-built.png)
+
+3. Click the output name, or open **Output file**, to read what was written before you download it.
+
+![Preview of the written file](/wiki/shots/firmware-converter-output-preview.png)
+
+## How to split
+
+1. Choose **Split**, then **At an address** (two files) or **One file per segment**.
+2. Press **Build outputs**, then **Download** each file or **Download all**.
+
+![One output per segment](/wiki/shots/firmware-converter-split.png)
+
+## How to compare two images
+
+1. Load both files and select the first one.
+2. Choose **Compare** and pick the other in **Compare the result with**. The **Differences** tab lists changed bytes and bytes present on one side only. Click an address to see it in the hex view, where differences are tinted.
+
+![Differences between two builds](/wiki/shots/firmware-converter-compare.png)
+
+## When a file is rejected
+
+A bad checksum, a malformed line, wrong UF2 magic or a truncated ELF header stops the file, with the line number or block offset. The lamp reads **Check input**.
+
+![A damaged HEX file](/wiki/shots/firmware-converter-error.png)
+
+## Controls
+
+| Control | What it does |
+|---|---|
+| Open / Load example / Clear | Add files, load the made-up files, or empty the tool |
+| Tick box on a file | Include it in a merge |
+| Read as, Base address | How the selected file is read |
+| Convert, Relocate, Fill, Crop, Split, Merge, Compare | Choose which settings strip is shown. A dot marks an operation that is switched on, even when its strip is hidden |
+| Build output | Write and verify the files. Changing any setting discards earlier outputs |
+
+In a narrow window the panes stack and you scroll.
+
+![Narrow window](/wiki/shots/firmware-converter-narrow.png)
+
+## Limits
 
 - It does not flash, erase or write to any device.
-- It does not check a UF2 MD5 extension or decode UF2 extension tags. Their presence is reported as a warning.
-- It does not unpack UF2 file containers.
-- It does not write ELF, Intel HEX type 03 start records, or S5 and S6 count records.
-- It does not sign, encrypt, decrypt or compress images, and it does not know bootloader or partition layouts (ESP32 partition tables are handled by the ESP partition tools).
-- It does not preserve the raw .bin base address; a .bin file has nowhere to store one. Note the base shown in the inspector.
-- It does not expand address spans larger than 64 MiB. The segment map and data-only digests still work.
-- ELF input uses the physical load address (p_paddr). Hosted programs that set p_paddr to zero will be placed at address zero.
+- UF2 MD5 and extension tags are not decoded, and file containers are not unpacked; each is reported as a warning.
+- It cannot write ELF, Intel HEX type 03 records or S5 and S6 records. A CS:IP start address from HEX is written back as a type 05 record.
+- It does not sign, encrypt or compress, and does not know partition or bootloader layouts.
+- Spans above 64 MiB are not flattened: no .bin output or gap filling, and the digests cover data bytes only (the panel says so).
+- ELF input uses the physical load address (p_paddr).
+- The UF2 family list was typed in by hand. Check an ID against the upstream UF2 family table before relying on it.
 
 ## Troubleshooting
 
-- **"checksum mismatch" on a HEX or S-record file.** The file is corrupt or was edited by hand. The line number is given. Re-export the image from the build tool.
-- **"bad magic numbers" on UF2.** The file is not UF2 or is truncated. Its length must be a multiple of 512.
-- **"Mixed families" warning.** The file contains blocks for more than one chip. Pick a family in the output options if you need one, or split the file by segment and convert each part.
-- **Verification failed.** Report it with the file; a failed round trip means a bug in the converter or an input it does not handle.
-
-## Related tools
-
-- **Firmware Flasher** (Core Operations) writes firmware to ESP32 and ESP8266 devices. Use it after converting a file into the format your flasher expects.
-- **ESP partition tools** show partition tables and offsets.
-- **Hash & HMAC Calculator** computes SHA-256 and other digests over any file, for checking a converted image against a published checksum.
+- **A .hex file shows as Raw binary.** Its content did not start with a record (the warning says so). Set **Read as** to the right format to see the exact error.
+- **checksum mismatch.** The file is corrupt or was edited by hand. Export it again from your build tool.
+- **bad magic numbers.** Not a UF2 file, or truncated. Its length must be a multiple of 512.
+- **Note about blocks not a multiple of 4.** Many UF2 bootloaders reject them. Fill the gaps or relocate to an aligned address.
+- **Mixed families.** The blocks are for more than one chip. Pick a family before building.
+- **Verification failed.** A failed round trip means an input the converter does not handle; do not use that output.
 `,
 };

@@ -2,80 +2,136 @@ export default {
   id: 'power-profiler',
   toolId: 'power-profiler',
   category: 'programmers',
-  title: 'Power Profiler (PPK2) — source meter, ampere meter and live current capture',
-  summary: 'Drive a Nordic Power Profiler Kit II over its own Web Serial port: supply a DUT as a source meter or measure current as an ampere meter, watch a live min/max current envelope with D0–D7 logic lanes, get charge and energy stats for any selected range, and export CSV.',
-  tags: ['PPK2', 'Power Profiler Kit II', 'Nordic', 'nRF', 'current measurement', 'power analysis', 'source meter', 'ampere meter', 'energy', 'battery life', 'Web Serial'],
-  readTime: '6 min read',
+  title: 'Power Profiler (PPK2): measure sleep current, radio bursts and battery life',
+  summary: 'Step by step: power a board from a Nordic PPK2 or measure it in series, read the current trace on a log or linear axis, select a range for average, peak and charge, estimate battery life and export CSV.',
+  tags: ['PPK2', 'Power Profiler Kit II', 'Nordic', 'nRF', 'current measurement', 'power analysis', 'source meter', 'ampere meter', 'sleep current', 'energy', 'battery life', 'Web Serial'],
+  readTime: '8 min read',
   content: `
 # Power Profiler (PPK2)
 
-The **Power Profiler** tool talks to a **Nordic Semiconductor Power Profiler Kit II (PPK2)** directly from the browser. It uses its own serial port, separate from the shared serial port the rest of the app uses, because the PPK2 streams binary samples at 100 000 per second.
+The **Power Profiler** tool drives a **Nordic Semiconductor Power Profiler Kit II (PPK2)** from the browser. It does the job of a power profiler desktop app: it powers or meters a board, draws current against time at 100 000 samples per second, shows eight logic inputs under the trace and totals the charge for any range.
 
-The protocol follows the open-source [ppk2-api-python](https://github.com/IRNAS/ppk2-api-python) library, which matches the nRF Connect Power Profiler app. The tool does not contain any simulated data. Every number on screen comes from the PPK2 you connected.
+The protocol follows the open-source [ppk2-api-python](https://github.com/IRNAS/ppk2-api-python) library. The only invented data in the tool is the **sample device**, which is labelled the whole time it is loaded.
 
-## Supported hardware
+![The Power Profiler before a PPK2 is connected](/wiki/shots/power-profiler-start.png)
 
-- **Nordic PPK2** (USB vendor ID 0x1915, product ID 0xC00A). The PPK2 appears to the computer as a USB serial device.
-- The original PPK1 and other Nordic boards are not supported.
+## What you need
 
-## Browser requirements
+- A **Nordic PPK2** (USB vendor ID 0x1915, product ID 0xC00A) and a data-capable USB cable. The PPK1 and other boards are not supported.
+- **Chrome or Edge on desktop**, over https or localhost. Firefox and Safari have no Web Serial.
+- No other program holding the PPK2's port (close the vendor's profiler app first).
+- The board under test, wired to **VOUT** and **GND**. For ampere meter mode your own supply also goes to **VIN**.
 
-- **Chrome or Edge on desktop** (Chromium). Web Serial is not available in Firefox or Safari.
-- The page must be served from a secure context (https or localhost), which is the case for the hosted app.
-- Connecting requires a click, because the browser asks you to pick the PPK2 in its port chooser.
-- If the port chooser does not list the PPK2, check the cable (it must carry data, not only power) and that no other program, such as the nRF Connect app, has the port open.
+## Try it without hardware
 
-## Step by step
+1. Press **Sample device**. The lamp reads **SAMPLE**, a yellow banner says the data is simulated, and an 8 second capture of an invented sensor node appears. Controls that would talk to a PPK2 are disabled.
 
-1. **Connect PPK2.** Pick the PPK2 in the port chooser. The tool reads the factory calibration from the device before it enables anything. If the calibration is incomplete, the tool says which keys are missing, hides the currents and keeps Start disabled.
-2. **Choose a mode.**
-   - **Source meter** supplies the target (DUT) at the voltage you enter, from 800 to 5000 mV. Enter the value and press **Apply** if you change it while connected. Use **DUT power** to switch the supply on or off.
-   - **Ampere meter** measures current flowing into the PPK2 from an external supply. DUT power is switched off in this mode.
-   - Change modes only while not measuring. Stop first.
-3. **Start.** The tool sends the mode and voltage to the PPK2, then starts averaging. Each Start clears the previous capture.
-4. **Read the chart.** The top line is the current. The chart shows, for every pixel column, the minimum and maximum current in that slice of time as a cyan band, and the average as a green line. The window selector sets 1, 2, 5, 10, 30 or 60 seconds of history.
-5. **Use the digital lanes.** The PPK2 samples eight digital inputs (D0 to D7) along with the current. They are drawn as amber lanes under the chart. A solid high or low line means the input was constant in that slice. A filled block means it toggled inside that slice.
-6. **Select a range.** Drag across the chart to select a time range. The Selection card then shows its stats. A single click clears the selection.
-7. **Pause view** freezes the chart and the window stats so you can read them. Capture continues in the background, so **Resume view** jumps back to live.
-8. **Stop** ends averaging. The capture remains on screen so you can select and export it.
+![The sample device loaded, with the trace, digital strips and statistics](/wiki/shots/power-profiler-sample.png)
 
-## Panels and stats
+2. Press **Exit sample** to discard it and go back to hardware.
 
-- **Current readout.** The mean of the last 2 ms of samples.
-- **Last N s.** Average, minimum and maximum current, total charge, energy and duration for the visible window.
-- **Selection.** The same figures for the range you dragged.
-- **Charge** is the integral of current over time. Each sample is 10 µs, so the total in µC is the sum of the samples in µA multiplied by 10 µs. 1 mAh is 3.6 × 10⁶ µC.
-- **Energy** is the charge multiplied by the supply voltage. The voltage comes from the mV field. In ampere mode, set this field to your real supply voltage. The tool does not read it from the device.
-- **Device** shows the hardware revision, the VDD value from the metadata, the device's own mode and whether the calibration is complete.
+## Power a board and measure it (source meter)
 
-## CSV export
+1. Leave **Mode** on **Source meter** and press **Connect PPK2**. Pick the PPK2 in the browser's port chooser. The tool reads the factory calibration, switches the output **off** and takes the supply voltage from the device. The lamp reads **CONNECTED**.
 
-**CSV** saves one row per sample: time in seconds from the start of the capture, the current in µA, and D0 to D7 as 0 or 1. If you have a selection, the export covers only that selection. Otherwise it covers the whole capture, which holds up to the last 60 seconds. Sixty seconds is 6 million rows and a large file, so use a selection when you can.
+![Before connecting: Connect PPK2 is the main button](/wiki/shots/power-profiler-start.png)
+
+2. Type the voltage in millivolts (800 to 5000), or click a preset such as **3.3**, then press **Set**. Raising the voltage asks you to confirm and names both the old and new values. Lowering it does not. The large figure shows the voltage that is actually set. (The screenshot shows the sample, where these controls are read-only.)
+
+![The supply voltage panel with the set value in large figures](/wiki/shots/power-profiler-sample.png)
+
+3. Click the **Output OFF** switch. A confirmation names the voltage. Accept it to power the board. Switching the output off again is a single click with no question.
+4. Press **Start**. The trace follows the newest samples. Each Start begins a new capture.
+5. Press **Stop** when you have what you need. The capture stays on screen. Stop does not switch the output off; use the switch, or **Disconnect**, which switches it off for you.
+
+## Measure a board with its own supply (ampere meter)
+
+1. Choose **Ampere meter**. Changing mode switches the output off. Wire your supply to **VIN**, the board to **VOUT**, and join the grounds.
+
+![Ampere meter mode with the external supply field](/wiki/shots/power-profiler-ampere.png)
+
+2. In **Your supply, mV**, enter the voltage of your supply. It is used for energy and in the calibration formula. It does not change your supply.
+3. Connect the PPK2, then switch the **Output** on and confirm. In this mode the switch passes your supply through to the board. While it is off, no current reaches the board and the reading stays near zero.
+
+![The output switch sits under the supply field](/wiki/shots/power-profiler-ampere.png)
+
+4. Press **Start**, and **Stop** when done.
+
+## Read the trace
+
+1. Pick a **Window** from 10 ms to 60 s. The toolbar buttons zoom in and out and move earlier or later, and the mouse wheel zooms around the pointer. The **buffer** strip shows everything held; click it to move the view there.
+
+![A 5 second window with the buffer strip below](/wiki/shots/power-profiler-sample.png)
+
+2. **Drag across the chart** to select a range. The **Selection** column shows its average, maximum, minimum, time, charge and energy, next to the same figures for the visible **Window** and the **Whole capture**. A single click on the chart, or the **Selection (clear)** heading, removes it.
+
+![One wake-up selected, with its figures in the Selection column](/wiki/shots/power-profiler-select.png)
+
+3. Press **To selection** to fill the chart with it. The D0 to D7 strips line up with the current, so you can see which part of your firmware drew each step.
+
+![Zoomed in on one wake-up: sensor read and three radio bursts](/wiki/shots/power-profiler-zoom.png)
+
+4. Switch between **Log** and **Linear**. Log shows microamp sleep and milliamp bursts together. Linear shows the true height of the peaks.
+
+![The same range on a linear axis](/wiki/shots/power-profiler-linear.png)
+
+5. While capturing, **Pause view** (or moving back in time) holds the picture still; capture continues. **Latest** follows the newest samples again.
+
+## Estimate battery life
+
+1. Enter the cell's capacity in mAh and the share of it you expect to use (80 % is the starting value).
+2. Read the result. It divides the usable capacity by the average current of the **selection** if there is one, otherwise of the **whole capture**. The line underneath says which.
+
+![A 1000 mAh cell against the whole-capture average](/wiki/shots/power-profiler-battery.png)
+
+For an honest estimate, average a whole number of your device's cycles. Averaging only a wake-up gives a far shorter life than the device will have. Self-discharge, temperature, ageing and regulator losses are not modelled.
+
+## Export CSV
+
+1. Select a range if you only want part of the capture, and hide digital strips you do not need with the **D0 to D7** buttons (hiding a strip does not remove its column from the file).
+2. Press **Export CSV**. The footer shows how many rows it will write. Each row is time in seconds since Start, current in µA and D0 to D7 as 0 or 1.
+
+![A selection ready to export; the footer counts the rows](/wiki/shots/power-profiler-export.png)
+
+A full 60 s buffer is 6 million rows and a very large file, so prefer a selection.
+
+## Panels
+
+| Part | What it does |
+| --- | --- |
+| Status lamp | DISCONNECTED, CONNECTING, CONNECTED, MEASURING, DEVICE LOST or SAMPLE |
+| Mode | Source meter or ampere meter; locked while measuring |
+| Supply | The set voltage, presets and the output switch |
+| Reading above the chart | Mean of the 2 ms before the right edge of the view |
+| Statistics table | Window, selection and whole capture |
+| Device | Hardware revision, voltage at connect and calibration state |
+
+Charge is the sum of the samples in µA times 10 µs, giving µC (1 mAh is 3.6 million µC). Energy is charge times the supply voltage.
+
+The window also narrows to a single column:
+
+![The tool in a narrow window](/wiki/shots/power-profiler-narrow.png)
 
 ## Limits
 
-- The capture buffer holds **60 seconds** of raw samples. Older samples are overwritten.
-- The chart and stats are computed in the browser. The chart is decimated, so very short spikes are visible in the envelope but are not reported one by one.
-- The **spike filter** and rolling average that ppk2-api-python applies on top of the calibration formula are **not** implemented. Currents here are the raw calibrated values.
-- The **counter bits** in each sample (bits 17 to 23) are not decoded. ppk2-api-python does not use them either.
-- In ampere mode the calibration includes a voltage term, which uses the voltage field. If the device's calibration needs a different value there, the reading will be off by that term.
-- Calibration values are only as good as the device's stored metadata. A missing or zero value is reported in the Device panel.
-- The PPK2 is not reset when you disconnect. Stop capture before disconnecting.
+- The buffer holds the last **60 seconds**. Whole-capture figures still include older samples, but they can no longer be viewed, selected or exported.
+- Energy uses one voltage for the whole capture. If you change the voltage while measuring, energy figures mix the two.
+- The spike filter and rolling average of ppk2-api-python are not applied; currents are the raw calibrated values.
+- The counter bits in each sample are not decoded, so a lost sample cannot be detected from the data itself.
+- There is no trigger mode and no saving or reloading of a capture, only CSV export.
+- A browser cannot guarantee that the output is switched off if the tab or computer crashes. Unplug the PPK2 to be sure.
 
 ## Troubleshooting
 
-- **No calibration metadata.** The PPK2 did not answer the metadata request within 3 seconds. Unplug and replug it, then connect again. Make sure no other tool holds the port.
-- **Calibration incomplete.** Some per-range calibration keys were missing from the device, so currents are not shown. The calibration has to come from the device; this tool cannot repair it.
-- **Rate well below 100 kS/s.** The browser or the USB hub may be too slow for the stream. Connect the PPK2 directly to the computer and close other heavy tabs.
-- **Port does not appear.** Check the cable (use a data cable, not a charge-only one) and the PPK2 power LED.
-
-## Related tools
-
-- The PPK2 runs on its own serial port, so it does not share the app's serial connection with other tools.
-- The **Logic Analyzer** tool is a separate capture path for digital signals and is not linked to this tool.
+- **No calibration metadata.** The PPK2 did not answer within 3 seconds. Replug it and close any other program using it.
+- **Calibration incomplete.** Some calibration keys are missing on the device, so measuring is disabled.
+- **Samples were lost, capture stopped.** The computer could not keep up. Close heavy tabs, connect the PPK2 directly to the computer and press Start again.
+- **DEVICE LOST.** The cable came out or the port failed. The capture is kept. Plug in and connect again.
+- **Reading near zero.** Check that the output switch is on and that the board is wired to VOUT and GND.
+- **Port does not appear.** Use a data cable, not a charge-only one, and check the PPK2's power LED.
 
 ## Verification status
 
-The protocol is taken from the ppk2-api-python source. The decoding and calibration math are covered by unit tests with fixed byte vectors. This build has not yet been checked against a physical PPK2, so treat the first measurements as something to cross-check with the official nRF Connect Power Profiler app.
+The protocol comes from the ppk2-api-python source, and decoding, calibration and port handling are covered by unit tests with fixed bytes and a stand-in serial port. This build has **not been checked against a physical PPK2**. Cross-check your first measurements with the vendor's own app, and check the output voltage with a meter before connecting anything sensitive.
 `,
 };

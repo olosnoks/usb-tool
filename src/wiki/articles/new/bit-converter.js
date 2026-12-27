@@ -2,128 +2,153 @@ export default {
   id: 'bit-converter',
   toolId: 'bit-converter',
   category: 'analysis',
-  title: 'Bits & Numbers Converter — radix, two\'s complement, bit fields, IEEE floats, Q format, data inspector',
-  summary: 'An offline calculator for firmware and register work: convert numbers between hex, decimal, octal and binary at 8/16/32/64 bits, toggle bits, define named bitfields and generate C macros, decode IEEE half/bfloat16/single/double floats, convert Q-format fixed-point, inspect bytes like a hex editor, and run bitwise and rotate operations.',
-  tags: ['Bits', 'Binary', 'Hex', 'Two\'s complement', 'Bitfield', 'Register', 'C macro', 'Float', 'IEEE 754', 'bfloat16', 'Fixed-point', 'Q15', 'Bitwise', 'Rotate', 'Data inspector', 'Endianness', 'Unix timestamp'],
-  readTime: '8 min read',
+  title: 'Bits & Numbers: a programmer\'s calculator for registers, floats and raw bytes',
+  summary: 'Step-by-step how-to for the offline programmer\'s calculator: hex, decimal, octal and binary at once, C-style expressions, a clickable bit grid, named bit fields and C macros, IEEE floats, Q format, a byte inspector and arithmetic with carry and overflow flags.',
+  tags: ['Bits', 'Binary', 'Hex', 'Programmer calculator', 'Two\'s complement', 'Bitfield', 'Register', 'C macro', 'Float', 'IEEE 754', 'bfloat16', 'Fixed-point', 'Q15', 'Bitwise', 'Carry', 'Overflow', 'Data inspector', 'Endianness', 'Unix timestamp'],
+  readTime: '9 min read',
   content: `
-# Bits & Numbers Converter
+# Bits & Numbers
 
-The **Bits & Numbers Converter** is a set of small tools for the arithmetic you do while reading datasheets, register maps and firmware dumps. It runs entirely in your browser. Nothing you type is uploaded, and it does not need a device connected.
+**Bits & Numbers** (model plate PROG-CALC) stands in for the programmer's calculator you keep beside a datasheet: a large readout in four radixes, a bit grid, word-size and sign switches, and views that explain the same value as bit fields, floats, fixed-point or bytes.
 
-Every result is computed from your input. There are no sample readings and no connection state, so the page is useful without any hardware attached.
+## What you need
 
-## Width selector
+- A current web browser. No hardware, driver or permission prompt.
+- Nothing is uploaded or saved. Reloading the page or closing the tool starts over.
 
-The **Width** control at the top (8, 16, 32 or 64 bits) applies to the Number, Bits & fields and Bitwise tabs. Values are two's complement at that width. The Float, Fixed-point and Data view tabs have their own width rules.
+## The screen
 
-## Tabs
+![The calculator when it opens](/wiki/shots/bit-converter-start.png)
 
-### 1. Number
+| Area | What it does |
+|---|---|
+| Header | Status lamp and **Copy hex**, which copies the display value |
+| Toolbar | **Word** size (8, 16, 32, 64 bits), **Sign** (Unsigned or Signed), **Load example**, **Reset** |
+| Display | Entry line, then HEX, DEC, OCT and BIN of one value, each with a copy button |
+| Bit grid | One button per bit, 16 to a row, most significant first |
+| Keys | NOT, NEG, << 1, >> 1, ROL, ROR, +1, -1, SWAP (byte order), << 8, SET, CLR |
+| Right side | Tabs: Number, Bits & fields, Float, Fixed-point, Data view, Calculate |
 
-Type one number. Accepted forms:
+Drag the divider between the two halves to resize them. In a narrow window the tabs move below the calculator; scroll down to reach them.
 
-- \`0x\` hex, \`0b\` binary and \`0o\` octal prefixes, in either case.
-- Plain decimal, with an optional leading \`-\` for negatives.
-- Single underscores between digits, for example \`0xDEAD_BEEF\` or \`1_000_000\`.
+| Lamp | Meaning |
+|---|---|
+| READY | The entry is valid |
+| BAD ENTRY | The entry cannot be read; the readouts show dashes and the keys are disabled |
+| TRUNCATED | The value does not fit the word size; only the low bits are shown |
+| SAMPLE | The made-up example is loaded. It stays until you press **Reset** |
 
-The value must fit the 64-bit range from −2^63 to 2^64 − 1. Anything else is rejected with a message.
+## Convert a number or work out an expression
 
-The tab then shows:
+1. Click the **Entry** line and type a number or an expression. The display follows as you type. Here \`(1<<20) | (0x1B << 8) | 0x17\` gives 0x00101B17.
 
-- **Radix** at the chosen width: hex, unsigned decimal, signed decimal, octal and binary.
-- **Interpretations** at 8, 16, 32 and 64 bits, each as unsigned, signed and hex.
-- **Byte order**: the big-endian and little-endian byte arrays, the byte-swapped value, and an ASCII view (non-printable bytes show as dots).
-- **Bit counts**: population count (ones), bit length, leading zeros, trailing zeros, and the next power of two. The next power of two is flagged when it does not fit the width.
+![An expression in the entry line](/wiki/shots/bit-converter-expression.png)
 
-If the value does not fit the width, the tab warns you and shows the low bits.
+Numbers can be \`0x\` hex, \`0b\` binary, \`0o\` octal or plain decimal, with single underscores between digits (\`0xDEAD_BEEF\`). Expressions accept \`| ^ & << >> + - * / % ~\` and parentheses with C precedence. The sum is computed exactly and only then cut to the word size. \`/\` and \`%\` truncate toward zero, shift counts go from 0 to 64, and the result must lie between -2^63 and 2^64-1.
 
-### 2. Bits & fields
+2. Pick the **Word** size and switch **Sign** to **Signed** to read DEC as two's complement. Below, -40 at 16 bits is 0xFFD8. The **Number** tab lists the same value at all four widths, both byte orders, the byte-swapped value, an ASCII view, the number of ones, leading and trailing zeros and the next power of two.
 
-- **Bit grid**: click any bit to flip it. Bits are grouped by nibble and labelled with their index. The register value updates live in hex, decimal and signed decimal. **Clear** and **Set all** are provided.
-- **Register value**: type a hex or decimal value to set the whole register.
-- **Bitfields**: paste a C-style register description such as \`EN[0] MODE[3:1] DIV[11:4]\`. Each field can be written as \`NAME[bit]\`, \`NAME[msb:lsb]\` or \`NAME[msb..lsb]\`. Spaces and commas can separate the items.
-  - The parser reports invalid tokens, a msb below lsb, a bit outside the width, duplicate names and overlapping fields. Valid fields are still shown.
-  - Each field shows its bit range, its mask, its value and its hex value. Edit a field value to insert it into the register. The other bits are left alone.
-- **C macros**: for every field the tab writes \`_MASK\`, \`_SHIFT\`, \`_SET(v)\` and \`_GET(r)\`. You can add a name prefix such as \`UART\`. Registers up to 32 bits use \`uint32_t\` and \`U\` suffixes. 64-bit registers use \`uint64_t\` and \`ULL\`. Include \`<stdint.h>\` in your C code.
+![A negative number at 16 bits, signed](/wiki/shots/bit-converter-signed.png)
 
-### 3. Float
+## Set bits by hand
 
-Choose one of four formats:
+1. Press **CLR** (or type 0), then click bits in the grid. Each click flips one bit and updates every view. Here bits 31, 4 and 0 are set.
 
-| Format | Sign | Exponent | Mantissa | Bias |
-|---|---|---|---|---|
-| IEEE 754 half (float16) | 1 | 5 | 10 | 15 |
-| bfloat16 | 1 | 8 | 7 | 127 |
-| IEEE 754 single (float32) | 1 | 8 | 23 | 127 |
-| IEEE 754 double (float64) | 1 | 11 | 52 | 1023 |
+![Three bits set in the grid](/wiki/shots/bit-converter-toggled.png)
 
-There are three inputs: a decimal value, a bit pattern in hex, and a list of bytes with a little-endian or big-endian switch. Edit whichever one you want. That field drives the result.
+2. Use the keys for whole-register changes. **>> 1** shifts arithmetically when **Sign** is Signed and logically when it is Unsigned. +1 and -1 wrap around.
 
-- A **decimal** is encoded to the nearest representable value, rounding to nearest with ties to even. The tab shows the stored value, whether it is exact, and the error as value minus input and as a relative error.
-- A **bit pattern** or **byte list** is decoded exactly. The breakdown shows the sign, the exponent field with its unbiased value, the mantissa field, and the class: zero, subnormal, normal, infinity or NaN (quiet or signaling).
-- The **Specials** buttons load the bit patterns of +0, −0, ±1, ±infinity, NaN, the largest finite value, the smallest normal and the smallest subnormal.
+## Decode a register into named fields
 
-Decimal input is read as a JavaScript double first. For half and bfloat16 that is exact for all practical inputs. Halfway cases can in principle round differently from direct decimal-to-float conversion.
+1. Press **Load example** to try it with a made-up UART control register. A banner says the data is simulated. The **Bits & fields** tab opens.
 
-### 4. Fixed-point
+![The example register split into fields](/wiki/shots/bit-converter-example.png)
 
-Enter a format as \`Qm.n\` or \`UQm.n\`:
+2. For your own register, edit the description box: \`NAME[bit]\`, \`NAME[msb:lsb]\` or \`NAME[msb..lsb]\`, separated by spaces, commas or semicolons. The layout strip draws each field with its bits and current value, unused ranges are dashed, and the bit grid takes the field colours. Then type your register value in the Entry line.
 
-- **Qm.n** is signed. m counts integer bits including the sign bit, and n counts fraction bits. Q1.15 is the 16-bit Q15 format used in DSP work. Q16.16 is 32 bits.
-- **UQm.n** is unsigned with no sign bit.
-- **Qn** alone means Q1.n.
+3. Change a value in the **Value (edit)** column to insert it into the register without touching other bits. Below, BAUDDIV is set to 651. A value too large for the field is marked red and ignored.
 
-The tab shows the total width, the range and the resolution (one LSB). Convert in either direction:
+![Editing one field value](/wiki/shots/bit-converter-field-edit.png)
 
-- **Real value to raw**: rounding is nearest (ties to even) or truncate toward zero. Overflow is saturate or wrap. The result shows the raw integer in hex and decimal, and the error.
-- **Raw to real value**: type the raw bit pattern in hex or decimal. For signed formats it is read as two's complement.
+4. Scroll to **C macros**, set a prefix and press the copy button. Each field gets \`_MASK\`, \`_SHIFT\`, \`_SET(v)\` and \`_GET(r)\`. Registers up to 32 bits use \`uint32_t\`; 64-bit registers use \`uint64_t\`. Include \`<stdint.h>\`.
 
-Worked examples in Q1.15: 0.5 is \`0x4000\`, −0.5 is \`0xC000\`, −1 is \`0x8000\`, and 1.0 saturates to \`0x7FFF\`.
+![Generated C macros](/wiki/shots/bit-converter-macros.png)
 
-### 5. Data view
+## Encode or decode a floating-point number
 
-Paste hex bytes. Spaces, commas, colons, dashes, underscores and \`0x\` prefixes are ignored. Set an offset in decimal or hex. The tab then shows the bytes at that offset interpreted as:
+1. Open **Float** and choose a format. Type a decimal in the **Decimal** box. You see the value actually stored, its sign, exponent and mantissa bits, its exact decimal expansion, and the error against what you typed. 0.1 is not exact in any of the formats.
 
-- int8 and uint8.
-- int16, uint16, int32, uint32, int64 and uint64, each in little-endian and big-endian order.
-- float16, bfloat16, float32 and float64, each in both byte orders.
-- UTF-8 text and UTF-16 text (LE and BE). Text stops at the first NUL byte.
-- Unix time: 32-bit and 64-bit values, each in seconds or milliseconds and in both byte orders, shown as UTC dates. Values outside the JavaScript date range show "out of range".
+![0.1 as a float32](/wiki/shots/bit-converter-float.png)
 
-When there are not enough bytes left for a type, the row says how many it needs.
+2. To decode instead, use the **Bit pattern** box, or paste **Bytes** and pick little-endian or big-endian. The box with the violet border is the one in use.
 
-### 6. Bitwise
+![Four little-endian bytes decoded](/wiki/shots/bit-converter-float-bytes.png)
 
-Choose an operation and two operands. Operands are reduced to the chosen width.
+**From display** decodes the low bits of the calculator value; **To display** sends the pattern back and sets the word size to match. **Specials** loads zeros, ones, infinities, NaN and the format limits.
 
-- **AND, OR, XOR** operate on A and B.
-- **NOT A** inverts A within the width.
-- **SHL** and **SHR** are logical left and right shifts. **SAR** is an arithmetic right shift that keeps the sign.
-- **ROL** and **ROR** rotate A left or right by B bits, modulo the width.
+| Format | Exponent bits | Mantissa bits | Bias |
+|---|---|---|---|
+| IEEE 754 half (float16) | 5 | 10 | 15 |
+| bfloat16 | 8 | 7 | 127 |
+| IEEE 754 single (float32) | 8 | 23 | 127 |
+| IEEE 754 double (float64) | 11 | 52 | 1023 |
 
-For shifts and rotates, B is the count and must not be negative. A shift of the full width or more gives 0 (or all sign bits for SAR). Rotates wrap, so rotating an 8-bit value by 9 is the same as rotating it by 1.
+## Convert fixed-point (Q format)
 
-## Limits and what it does not do
+1. Open **Fixed-point** and enter the format: \`Qm.n\` is signed (m counts the sign bit), \`UQm.n\` is unsigned, and \`Qn\` means Q1.n. Type a real value, or switch **Convert** to "raw to real value" and type the raw pattern. Rounding is nearest (ties to even) or truncate; overflow saturates or wraps. In Q1.15, -0.375 is 0xD000.
 
-- It does not read or write hardware registers. It only converts numbers you type or paste.
-- Integers are limited to 64 bits. Larger values are rejected.
-- Fixed-point values are shown as JavaScript numbers. Formats with more than about 53 significant bits can lose precision in the displayed real value, though the raw integer stays exact.
-- Floating-point input is parsed as a JavaScript number, so a decimal with more digits than a double can hold is first rounded to a double.
-- There are no arithmetic operations beyond the bitwise set above. Use the Electronics Calculators tool or your own tooling for general arithmetic.
+![A real value converted to Q1.15](/wiki/shots/bit-converter-fixed.png)
+
+## Read raw bytes
+
+1. Open **Data view** and paste hex bytes, or press **From display**. Separate groups with spaces, commas, colons, semicolons, dashes or underscores. Each group needs two digits per byte, except that a \`0x\` group may have one (\`0xA\` is 0A). The table reads from the offset as integers, floats, text and Unix time in both byte orders.
+
+![Example bytes read from offset 0](/wiki/shots/bit-converter-data.png)
+
+2. Click any byte to move the offset there. At offset 9 the example holds a 32-bit Unix time.
+
+![Reading from offset 9](/wiki/shots/bit-converter-data-offset.png)
+
+Text stops at the first zero byte. The list shows the first 256 bytes; type a larger offset to inspect further in.
+
+## Calculate with CPU flags
+
+1. Open **Calculate**, enter A and B and pick an operation: add, subtract, multiply, divide, remainder, AND, OR, XOR, NOT, the three shifts or the two rotates. **A = display** copies the calculator value into A and **Result to display** sends the answer back. Operands are cut to the word size.
+
+![An addition that overflows a signed 32-bit number](/wiki/shots/bit-converter-calculate.png)
+
+| Flag | Set when |
+|---|---|
+| CF | Add carries out, subtract borrows, the unsigned product does not fit, or a shift pushes a 1 out last |
+| OF | The signed result does not fit (add, subtract, multiply, signed divide) |
+| ZF | The result is zero |
+| SF | The top bit of the result is set |
+
+A dash means the operation does not define that flag. Real processors differ on some flags (multiply and shifts especially), so check your core's reference manual before relying on them.
+
+## On a narrow screen
+
+![The calculator on a phone-width window](/wiki/shots/bit-converter-narrow.png)
+
+## Limits
+
+- It never reads or writes hardware registers. It only works on what you type.
+- Integers are limited to 64 bits.
+- Decimal float input is first read as a double, so a half or single value very close to a halfway point can round differently from a direct conversion. The exact and error lines compare against your typed text.
+- Fixed-point real values are doubles: formats with more than about 53 significant bits lose precision in the real value, though the raw integer stays exact.
+- There is no undo, history or stored memory register.
 
 ## Troubleshooting
 
-- **"Not a valid hex number"**: check the prefix. \`0x\` is hex, \`0b\` is binary and \`0o\` is octal. A bare \`0\` followed by digits is decimal, not octal.
-- **A value is shown truncated**: it is wider than the selected width. Switch the width to 32 or 64 bits.
-- **A field is rejected**: the value must fit the field width. For example a 3-bit MODE field takes 0 to 7.
-- **Bitfield errors**: check for overlapping ranges and for bits at or beyond the register width. Parsing uses the current width, so narrowing the width can invalidate fields.
-- **The clipboard button does nothing**: the browser blocked clipboard access. Select the text and copy it manually.
+- **"FF" is not a number**: hex needs the \`0x\` prefix. A leading 0 on its own is decimal, not octal.
+- **The lamp says TRUNCATED**: pick a larger word size.
+- **A field is rejected**: check for overlapping ranges and bits at or above the word size. A narrower word can invalidate fields that worked before.
+- **"Odd number of hex digits"**: write each byte as two digits, so \`0A 0B\`, not \`A B\`.
+- **A copy button does nothing**: the browser blocked clipboard access. Select the text and copy it yourself.
 
 ## Related tools in this app
 
 - **Electronics Calculators** for resistor, UART baud and pull-up sums.
 - **Hash & HMAC Calculator** for digests of the same bytes.
-- **ELF Size** for section sizes of firmware images. Copy the bytes you want to inspect here.
 `,
 };

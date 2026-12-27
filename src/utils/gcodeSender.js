@@ -22,6 +22,11 @@ export const REALTIME = Object.freeze({
   CYCLE_START: 0x7e, // '~'  cycle start / resume
   SOFT_RESET: 0x18,  // Ctrl-X soft reset
   JOG_CANCEL: 0x85,  // jog cancel
+  FEED_OV_RESET: 0x90,   // feed override 100%
+  FEED_OV_PLUS10: 0x91,
+  FEED_OV_MINUS10: 0x92,
+  FEED_OV_PLUS1: 0x93,
+  FEED_OV_MINUS1: 0x94,
 });
 
 /** UTF-8 byte length of a string (GRBL counts bytes, not characters). */
@@ -336,7 +341,8 @@ export function zeroLines(firmware, axes) {
 }
 
 function bounded(value, min, max, what) {
-  const v = Number(value);
+  // Number('') is 0: an emptied field must not turn into a real "set to 0" command.
+  const v = String(value ?? '').trim() === '' ? NaN : Number(value);
   if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${what} must be between ${min} and ${max}`);
   return v;
 }
@@ -375,6 +381,50 @@ export function extrudeLines(mm, feed) {
 /** Validate and trim a manual console line. Returns '' if nothing should be sent. */
 export function normalizeConsoleLine(text) {
   return String(text ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+/** Marlin feed-rate override in percent (M220). */
+export function feedOverrideLines(percent) {
+  return [`M220 S${Math.round(bounded(percent, 10, 300, 'Feed override'))}`];
+}
+
+/** Position from a Marlin M114 reply (`X:10.00 Y:0.00 Z:5.00 E:0.00 Count ...`), or null. */
+export function parsePosition(line) {
+  const m = /^\s*(?:ok\s+)?(?:C:\s*)?X:\s*(-?\d+(?:\.\d+)?)\s+Y:\s*(-?\d+(?:\.\d+)?)\s+Z:\s*(-?\d+(?:\.\d+)?)/.exec(String(line ?? ''));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/**
+ * Fold a new GRBL status report into the previous view. GRBL sends WCO and Ov only
+ * every few reports, so the last values seen are kept until the next ones arrive.
+ */
+export function mergeGrblStatus(prev, status) {
+  const r = resolveCoordinates(status, prev?.wco ?? null);
+  return { ...status, ...r, overrides: status.overrides ?? prev?.overrides ?? null };
+}
+
+/**
+ * The bytes the global STOP sends. GRBL: feed hold. Marlin: M410 (quickstop).
+ * Unknown firmware: both, with a newline after '!' so Marlin does not glue it to M410.
+ */
+export function stopCommand(firmware) {
+  if (firmware === 'grbl') return '!';
+  if (firmware === 'marlin') return 'M410\n';
+  return '!\nM410\n';
+}
+
+/** Why a file cannot be started right now, or '' when it can. */
+export function startBlocker({ connected, firmware, count, streaming, machineState, heldLines }) {
+  if (!connected) return 'Connect the machine first.';
+  if (!firmware) return 'Detect or choose the firmware first.';
+  if (!count) return 'Load a G-code file first.';
+  if (streaming) return 'A job is already running.';
+  if (firmware === 'grbl') {
+    if (machineState === 'Alarm') return 'The controller is in Alarm. Clear the cause, then Unlock or Home.';
+    if (heldLines) return 'The controller still holds lines from the stopped job. Resume to run them out, or Soft reset to discard them.';
+    if (machineState && machineState !== 'Idle' && machineState !== 'Check') return `The machine is in ${machineState}, not Idle.`;
+  }
+  return '';
 }
 
 // --- Temperature history ----------------------------------------------------------------

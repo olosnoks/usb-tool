@@ -10,6 +10,7 @@ import {
   RUIDENG_FRAME_LEN,
   FNIRSI_DEVICES,
   parseRuiDengDump,
+  extractRuiDengFrames,
   fnirsiCommand,
   decodeFnirsiPacket,
   fnirsiSamples,
@@ -29,10 +30,11 @@ export function webSerialAvailable() {
 }
 
 /** Ask the user for the meter's serial port (must run from a click) and open it at 9600 baud. */
-export async function connectRuiDengPort() {
+export async function connectRuiDengPort({ onRelease } = {}) {
   if (!webSerialAvailable()) throw new Error('Web Serial needs Chrome or Edge over HTTPS.');
   return SerialLink.request(
-    { name: 'USB Power Meter (RuiDeng)' },
+    // `release` lets another tool take the port over after this one has stopped polling.
+    { name: 'USB Power Meter (RuiDeng)', release: onRelease },
     { baudRate: RUIDENG_BAUD, dataBits: 8, stopBits: 1, parity: 'none' },
   );
 }
@@ -42,8 +44,9 @@ export async function connectRuiDengPort() {
  * Stale bytes are drained before each request so the dump stays aligned.
  */
 export class RuiDengPoller {
-  constructor(link, { onDump, onError, pollMs = RUIDENG_POLL_MS } = {}) {
+  constructor(link, { onDump, onError, onLost, pollMs = RUIDENG_POLL_MS } = {}) {
     this.link = link;
+    this.onLost = onLost || (() => {});
     this.onDump = onDump || (() => {});
     this.onError = onError || (() => {});
     this.pollMs = pollMs;
@@ -63,12 +66,23 @@ export class RuiDengPoller {
       try {
         await this.link.drain(40);
         await this.link.write(Uint8Array.of(RUIDENG_REQUEST));
-        const bytes = await this.link.read(RUIDENG_FRAME_LEN, 1500, 'a RuiDeng 130-byte dump');
+        // Skip any stray byte in front of the dump (the 0xFF sent at power-on).
+        const bytes = await this.link.readUntil(
+          (b) => b.length >= RUIDENG_FRAME_LEN && extractRuiDengFrames(b).frames.length > 0,
+          1500,
+          'a RuiDeng 130-byte dump',
+        );
         if (!this.running) break;
-        const dump = parseRuiDengDump(bytes);
+        const dump = parseRuiDengDump(extractRuiDengFrames(bytes).frames[0]);
         this.onDump(dump, Date.now());
       } catch (e) {
         if (!this.running) break;
+        // A port with no readable stream has gone: stop asking it.
+        if (this.link.port && !this.link.port.readable) {
+          this.running = false;
+          this.onLost(e);
+          break;
+        }
         this.onError(e);
       }
       const wait = this.pollMs - (Date.now() - t0);
@@ -80,6 +94,17 @@ export class RuiDengPoller {
     this.running = false;
     try { await this.loop; } catch (e) { /* loop reports its own errors */ }
   }
+}
+
+/**
+ * Call `onLost` when the browser reports that this serial port or HID device was
+ * unplugged. `api` is navigator.serial or navigator.hid. Returns an unsubscribe.
+ */
+export function watchUnplug(api, device, onLost) {
+  if (!api?.addEventListener) return () => {};
+  const handler = (ev) => { if ((ev.device || ev.port || ev.target) === device) onLost(); };
+  api.addEventListener('disconnect', handler);
+  return () => api.removeEventListener('disconnect', handler);
 }
 
 // ---------------------------------------------------------------------------
@@ -119,6 +144,12 @@ export class FnirsiStream {
     this.rejected = 0;
     this.pollTimer = null;
     this.handler = null;
+    this.lastSampleMs = null;
+  }
+
+  resetStats() {
+    this.packets = 0;
+    this.rejected = 0;
   }
 
   async start() {
@@ -150,7 +181,9 @@ export class FnirsiStream {
       return;
     }
     this.packets++;
-    this.onSamples(fnirsiSamples(result.samples, Date.now()));
+    const samples = fnirsiSamples(result.samples, Date.now(), this.lastSampleMs);
+    this.lastSampleMs = samples[samples.length - 1].tMs;
+    this.onSamples(samples);
     this.onStats({ packets: this.packets, rejected: this.rejected });
   }
 

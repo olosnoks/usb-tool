@@ -289,6 +289,9 @@ const decodePrologue = (bits) => {
   const tempC = (v >> 4) * 0.1;
   const humidity = (n[7] << 4) | n[8];
   const type = n[0];
+  // As in rtl_433, another type nibble means this is not a Prologue frame at all. Without
+  // this, every Nexus packet also sliced here into an all-zero row and was listed as failed.
+  if (type !== 0x9 && type !== 0x5) return [];
   const checks = [
     { name: 'type nibble 0x9 or 0x5', pass: type === 0x9 || type === 0x5, detail: `0x${type.toString(16)}` },
     { name: 'humidity 0..100 or 0xCC', pass: humidity <= 100 || humidity === 0xcc, detail: humidity === 0xcc ? 'no sensor' : `${humidity}` },

@@ -158,6 +158,13 @@ export function halfToNumber(h) {
   return sign * (1 + f / 1024) * 2 ** (e - 15);
 }
 
+/** Set an own property, including "__proto__", which plain assignment would swallow. */
+export function setKey(obj, key, value) {
+  Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+const hasKeys = (v, keys) => Object.keys(v).length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(v, k));
+
 /** Convert a decoded JS value to plain JSON. Non-JSON types use $-prefixed wrappers the encoders accept back. */
 export function jsonSafe(v) {
   if (v === null || v === undefined) return null;
@@ -172,12 +179,13 @@ export function jsonSafe(v) {
   }
   if (v instanceof Uint8Array) return { $hex: toHex(v) };
   if (Array.isArray(v)) return v.map(jsonSafe);
-  if (v.__simple !== undefined) return { $simple: v.__simple };
-  if (v.$tag !== undefined) return { $tag: v.$tag, $value: jsonSafe(v.$value) };
-  if (v.$ext !== undefined) return { $ext: v.$ext, $hex: v.$hex };
+  // decoder wrappers are recognised by their exact keys, so a real map with a "$tag" key is kept whole
+  if (hasKeys(v, ['__simple'])) return { $simple: v.__simple };
+  if (hasKeys(v, ['$tag', '$value'])) return { $tag: v.$tag, $value: jsonSafe(v.$value) };
+  if (hasKeys(v, ['$ext', '$hex'])) return { $ext: v.$ext, $hex: v.$hex };
   if (typeof v === 'object') {
     const out = {};
-    for (const k of Object.keys(v)) out[k] = jsonSafe(v[k]);
+    for (const k of Object.keys(v)) setKey(out, k, jsonSafe(v[k]));
     return out;
   }
   return String(v);

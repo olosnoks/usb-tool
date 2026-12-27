@@ -1,0 +1,5 @@
+192.0.2.10 GET /index.html 200
+192.0.2.11 POST /login 401
+198.51.100.7 GET /firmware.bin 200
+203.0.113.42 GET /admin 403
+192.0.2.10 GET /style.css 304

@@ -302,16 +302,21 @@ export function decodeBuildInfo(p) {
 const SENSOR_BITS = ['ACC', 'BARO', 'MAG', 'GPS', 'SONAR'];
 
 /**
- * MSP_STATUS_EX (150), fixed prefix only: cycleTime(u16 us) i2cErrors(u16) sensors(u16 bitmask)
- * flightModeFlags(u32, raw) and, when present, the PID profile index (u8).
- * The arming-disabled reasons and later fields are NOT decoded here; the raw flag word is kept.
+ * MSP_STATUS_EX (150). Fixed prefix: cycleTime(u16 us) i2cErrors(u16) sensors(u16 bitmask)
+ * flightModeFlags(u32, raw), then the PID profile index (u8) and CPU load (u16, percent).
+ *
+ * What follows depends on the firmware, so it is only decoded when `variant` says which one it is:
+ *  - BTFL: profileCount(u8) rateProfile(u8) extraFlagBytes(u8, low nibble) that many bytes,
+ *    armingDisableFlagCount(u8) armingDisableFlags(u32)
+ *  - INAV: armingFlags(u16)
+ * Flag words are kept raw: the meaning of each bit changes between firmware versions.
  */
-export function decodeStatusEx(p) {
+export function decodeStatusEx(p, variant) {
   if (!p || p.length < 10) return null;
   const v = view(p);
   const sensorMask = v.getUint16(4, true);
   const cycleTimeUs = v.getUint16(0, true);
-  return {
+  const out = {
     cycleTimeUs,
     sampleRateHz: cycleTimeUs > 0 ? 1e6 / cycleTimeUs : 0,
     i2cErrors: v.getUint16(2, true),
@@ -319,7 +324,18 @@ export function decodeStatusEx(p) {
     sensors: SENSOR_BITS.map((name, bit) => ({ name, present: Boolean(sensorMask & (1 << bit)) })),
     flightModeFlagsRaw: v.getUint32(6, true),
     pidProfile: p.length >= 11 ? p[10] : undefined,
+    cpuLoadPct: p.length >= 13 ? v.getUint16(11, true) : undefined,
+    rateProfile: undefined,
+    armingDisableFlags: undefined,
+    inavArmingFlags: undefined,
   };
+  if (variant === 'BTFL' && p.length >= 16) {
+    out.rateProfile = p[14];
+    const at = 16 + (p[15] & 0x0f);
+    if (p.length >= at + 5) out.armingDisableFlags = v.getUint32(at + 1, true);
+  }
+  if (variant === 'INAV' && p.length >= 15) out.inavArmingFlags = v.getUint16(13, true);
+  return out;
 }
 
 /** MSP_ATTITUDE (108): roll and pitch in 0.1 degree, yaw in whole degrees, all signed 16-bit. */
@@ -354,12 +370,15 @@ export function decodeChannels(p) {
 /** MSP_MOTOR (104): one unsigned 16-bit output value per motor slot. Readout only. */
 export const decodeMotors = decodeChannels;
 
-/** MSP_ANALOG (110): vbat(u8, 0.1 V) mAhDrawn(u16) rssi(u16, raw) amperage(i16, 0.01 A). */
+/**
+ * MSP_ANALOG (110): vbat(u8, 0.1 V) mAhDrawn(u16) rssi(u16, raw) amperage(i16, 0.01 A), and on
+ * Betaflight a further voltage(u16, 0.01 V). The u8 cannot go past 25.5 V, so the u16 wins when sent.
+ */
 export function decodeAnalog(p) {
   if (!p || p.length < 7) return null;
   const v = view(p);
   return {
-    voltageV: p[0] / 10,
+    voltageV: p.length >= 9 ? v.getUint16(7, true) / 100 : p[0] / 10,
     mahDrawn: v.getUint16(1, true),
     rssiRaw: v.getUint16(3, true),
     currentA: v.getInt16(5, true) / 100,

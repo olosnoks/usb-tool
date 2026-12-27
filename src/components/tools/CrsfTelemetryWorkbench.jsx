@@ -1,188 +1,94 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Radio, Activity, Battery, Compass, Satellite, Search, Download, Trash2, Usb, Terminal, Play, Square, Pencil, ListTree, Plane, Signal, ShieldAlert } from 'lucide-react';
+import { Activity, AlertTriangle, Download, FlaskConical, ListTree, Play, Radio, RotateCcw, Search, ShieldAlert, Square, Terminal, Trash2, Unplug, Usb } from 'lucide-react';
+import { ProductShell, SplitPane, EmptyState, ToolbarButton, ToolbarSeparator } from '../common/product';
+import { DemoBanner } from '../common/DemoNotice';
 import { useOptionalSerial } from '../../context/SerialContext';
+import { confirmAction } from '../../utils/sessionLog';
 import {
-  CRSF_BAUD_RATES, CRSF_DEFAULT_BAUD, CRSF_SYNC, FRAME_TYPE, FRAME_TYPE_NAMES, ADDRESS_NAMES, PARAM_TYPE, PARAM_TYPE_NAMES,
-  createCrsfParser, createParamClient, buildDevicePing, decodeTelemetry, encodeParamValue, toHex,
+  CRSF_BAUD_RATES, CRSF_DEFAULT_BAUD, CRSF_SYNC, FRAME_TYPE, ADDRESS_NAMES, PARAM_TYPE,
+  createCrsfParser, createParamClient, buildDevicePing, encodeParamValue,
 } from '../../utils/crsfProtocol';
+import {
+  DEFAULT_ALARMS, LOG_LIMIT, emptyStore, applyFrame, logFrame, snapshotOf, alarmsFor, crsfLamp,
+  frameName, frameLogText, telemetryCsv, paramTree, paramBackup, activeRssi,
+} from '../../utils/crsfTelemetry';
+import { loadSample } from '../../data/samples/elrs-crsfSample';
+import { Cell, Gauge, Stat, Horizon, ChannelMonitor, LinkTrend, ParamTree, FrameLog, hex2 } from './CrsfViews';
 
 const SYNC_OPTIONS = [
   [CRSF_SYNC.TX_MODULE, 'TX module (0xEE)'],
   [CRSF_SYNC.FLIGHT_CONTROLLER, 'Flight controller (0xC8)'],
   [CRSF_SYNC.RECEIVER, 'Receiver (0xEC)'],
 ];
-const TABS = [['live', 'LIVE TELEMETRY', Activity], ['params', 'DEVICE PARAMETERS', ListTree], ['log', 'RAW FRAMES', Terminal]];
-const LOG_LIMIT = 300;
-const HIST_LIMIT = 120;
+const TABS = [['live', 'Live telemetry', Activity], ['params', 'Device parameters', ListTree], ['log', 'Raw frames', Terminal]];
 const FLUSH_MS = 150;
-
-const hex2 = (n) => `0x${n.toString(16).padStart(2, '0').toUpperCase()}`;
-const fmt = (v, digits = 1, unit = '') => (typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(digits)}${unit}` : '—');
-const stamp = () => new Date().toLocaleTimeString();
-
-function emptyStore() {
-  return {
-    link: null, linkHist: [], rc: null, battery: null, gps: null, attitude: null, flightMode: null,
-    devices: new Map(), counts: {}, log: [], dirty: false,
-  };
-}
-
-function snapshotOf(store, parser) {
-  return {
-    link: store.link,
-    linkHist: store.linkHist.slice(),
-    rc: store.rc,
-    battery: store.battery,
-    gps: store.gps,
-    attitude: store.attitude,
-    flightMode: store.flightMode,
-    devices: new Map(store.devices),
-    counts: { ...store.counts },
-    log: store.log.slice(),
-    parser: parser ? parser.stats : { frames: 0, badCrc: 0, skipped: 0 },
-  };
-}
-
+const SAMPLE_REASON = 'Sample device: nothing is transmitted. Exit the sample to use hardware.';
 const EMPTY_SNAP = snapshotOf(emptyStore(), null);
+const FIELD = 'rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-xs text-slate-100 disabled:opacity-50';
+const LABEL = 'flex items-center gap-1.5 text-xs text-slate-300';
 
-/** Link quality (0..100) and uplink RSSI (-120..0 dBm) over the last few seconds of link frames. */
-function LinkTrend({ hist }) {
-  if (hist.length < 2) {
-    return (
-      <div className="h-28 flex items-center justify-center text-[11px] text-slate-600 border border-slate-800 rounded bg-black">
-        The LQ / RSSI chart fills in as link statistics frames arrive.
-      </div>
-    );
-  }
-  const W = 600;
-  const H = 120;
-  const pts = (pick) => hist.map((h, i) => {
-    const v = Math.max(0, Math.min(1, pick(h)));
-    return `${((i / (hist.length - 1)) * W).toFixed(1)},${(H - v * H).toFixed(1)}`;
-  }).join(' ');
-  const lq = pts((h) => (h.lq ?? 0) / 100);
-  const rssi = pts((h) => ((h.rssi ?? -120) + 120) / 120);
-  return (
-    <div className="relative">
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="w-full bg-black border border-slate-800 rounded" style={{ height: H }}>
-        {[0.25, 0.5, 0.75].map((f) => <line key={f} x1="0" x2={W} y1={H * f} y2={H * f} stroke="#1e293b" />)}
-        <polyline points={rssi} fill="none" stroke="#22d3ee" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-        <polyline points={lq} fill="none" stroke="#34d399" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-      </svg>
-      <div className="absolute top-1 left-2 text-[10px] text-slate-500">100% LQ / 0 dBm</div>
-      <div className="absolute bottom-1 left-2 text-[10px] text-slate-500">0% LQ / -120 dBm</div>
-      <div className="absolute top-1 right-2 text-[10px]"><span className="text-emerald-400">LQ</span> <span className="text-cyan-400">uplink RSSI ant.1</span></div>
-    </div>
-  );
+function save(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function ChannelBars({ us }) {
-  if (!us) {
-    return <div className="text-[11px] text-slate-600">No RC channel frames yet.</div>;
-  }
-  return (
-    <div className="flex items-end gap-1 h-32">
-      {us.map((v, i) => {
-        const pct = Math.max(0, Math.min(100, ((v - 988) / (2012 - 988)) * 100));
-        return (
-          <div key={i} className="flex-1 flex flex-col items-center gap-1 min-w-0">
-            <div className="w-full flex-1 bg-slate-900 rounded-sm flex items-end overflow-hidden">
-              <div className="w-full bg-cyan-500/70" style={{ height: `${pct}%` }} />
-            </div>
-            <div className="text-[9px] text-slate-500 font-mono">{i + 1}</div>
-            <div className="text-[9px] text-slate-400 font-mono">{v}</div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
+const show = (v, digits = 0) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '--');
 
-function Stat({ label, value, sub }) {
-  return (
-    <div className="bg-slate-900/60 border border-slate-800 rounded p-2 min-w-0">
-      <div className="text-[10px] uppercase tracking-wider text-slate-500">{label}</div>
-      <div className="text-sm font-mono text-slate-100 truncate">{value}</div>
-      {sub && <div className="text-[10px] text-slate-500 font-mono truncate">{sub}</div>}
-    </div>
-  );
-}
-
-export default function CrsfTelemetryWorkbench({ onLogMessage }) {
+/** initialSample / initialTab exist for tests and deep links. */
+export default function CrsfTelemetryWorkbench({ onLogMessage, initialSample = false, initialTab = 'live' }) {
   const serial = useOptionalSerial();
   const isConnected = !!serial?.isConnected;
-  const [tab, setTab] = useState('live');
-  const [snap, setSnap] = useState(EMPTY_SNAP);
+  const activeBoardId = serial?.activeBoardId;
+  const [tab, setTab] = useState(initialTab);
+  const [liveSnap, setSnap] = useState(EMPTY_SNAP);
+  const [sample, setSample] = useState(() => (initialSample ? loadSample() : null));
+  const [sampleAddr, setSampleAddr] = useState(CRSF_SYNC.TX_MODULE);
   const [syncByte, setSyncByte] = useState(CRSF_SYNC.TX_MODULE);
   const [selectedAddr, setSelectedAddr] = useState(null);
-  const [params, setParams] = useState(new Map());
+  const [liveParams, setParams] = useState(new Map());
   const [paramErrors, setParamErrors] = useState(new Map());
   const [showHidden, setShowHidden] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => new Set());
   const [drafts, setDrafts] = useState({});
   const [reading, setReading] = useState(false);
   const [readProgress, setReadProgress] = useState(0);
   const [writeMsg, setWriteMsg] = useState('');
   const [hideRc, setHideRc] = useState(true);
+  const [typeFilter, setTypeFilter] = useState('');
   const [pingCount, setPingCount] = useState(0);
+  const [alarmCfg, setAlarmCfg] = useState(DEFAULT_ALARMS);
+  const [now, setNow] = useState(0);
   // Baud shown and used when connecting. Starts at the ELRS default; while connected the port's rate is shown.
   const [baudPref, setBaudPref] = useState(CRSF_DEFAULT_BAUD);
+  const [connectPending, setConnectPending] = useState(false);
 
   const storeRef = useRef(emptyStore());
   const parserRef = useRef(null);
   const clientRef = useRef(null);
   const serialRef = useRef(serial);
-  const syncRef = useRef(syncByte);
   const cancelReadRef = useRef(false);
+  const generationRef = useRef(0); // bumps when the device or port changes, so a late read is dropped
   serialRef.current = serial;
-  syncRef.current = syncByte;
 
   const notify = (text, level = 'sys') => { if (typeof onLogMessage === 'function') onLogMessage(text, level); };
-
-  // Frame sink: shared between the RX subscription and the param client.
-  const logFrame = (dir, bytes, type) => {
-    const s = storeRef.current;
-    s.log.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, t: stamp(), dir, type, hex: toHex(bytes) });
-    if (s.log.length > LOG_LIMIT) s.log.splice(0, s.log.length - LOG_LIMIT);
-    s.dirty = true;
-  };
 
   const sendFrame = (bytes, type) => {
     const s = serialRef.current;
     if (!s?.isConnected) throw new Error('Port is not connected.');
-    logFrame('tx', bytes, type);
+    logFrame(storeRef.current, 'tx', bytes, type);
     const r = s.sendRawBytes(bytes);
     if (r && typeof r.catch === 'function') r.catch((err) => notify(`CRSF send failed: ${err.message}`, 'err'));
-  };
-
-  const handleFrame = (frame) => {
-    const s = storeRef.current;
-    s.counts[frame.type] = (s.counts[frame.type] || 0) + 1;
-    logFrame('rx', frame.raw, frame.type);
-    const t = decodeTelemetry(frame);
-    if (t && t.data) {
-      switch (t.kind) {
-        case 'rc': s.rc = t.data; break;
-        case 'link':
-          s.link = t.data;
-          s.linkHist.push({ lq: t.data.upLq, rssi: t.data.upRssi1 });
-          if (s.linkHist.length > HIST_LIMIT) s.linkHist.splice(0, s.linkHist.length - HIST_LIMIT);
-          break;
-        case 'battery': s.battery = t.data; break;
-        case 'gps': s.gps = t.data; break;
-        case 'attitude': s.attitude = t.data; break;
-        case 'flightMode': s.flightMode = t.data; break;
-        case 'device': s.devices.set(t.data.address, { ...t.data, seen: stamp() }); break;
-        default: break;
-      }
-    }
-    clientRef.current?.feed(frame);
-    s.dirty = true;
   };
 
   // Periodic UI flush so a 400 Hz RC stream does not re-render React 400 times a second.
   useEffect(() => {
     const id = setInterval(() => {
       const s = storeRef.current;
+      if (serialRef.current?.isConnected && s.lastRxAt) setNow(Math.floor(Date.now() / 500) * 500);
       if (!s.dirty) return;
       s.dirty = false;
       setSnap(snapshotOf(s, parserRef.current));
@@ -190,54 +96,91 @@ export default function CrsfTelemetryWorkbench({ onLogMessage }) {
     return () => clearInterval(id);
   }, []);
 
-  // Subscribe to the shared port while connected. A fresh parser and store per connection.
-  useEffect(() => {
-    if (!isConnected || !serial?.subscribeRx) return undefined;
-    storeRef.current = emptyStore();
-    const parser = createCrsfParser();
-    parserRef.current = parser;
-    setSnap(snapshotOf(storeRef.current, parser));
-    const unsub = serial.subscribeRx((bytes) => {
-      for (const frame of parser.push(bytes)) handleFrame(frame);
-    });
-    return () => {
-      unsub();
-      parser.reset();
-      parserRef.current = null;
-      clientRef.current?.reset('Port disconnected.');
-      clientRef.current = null;
-      cancelReadRef.current = true;
-      setReading(false);
-      setParams(new Map());
-      setParamErrors(new Map());
-      setSelectedAddr(null);
-    };
-    // handleFrame only touches refs, so it is safe to capture from this render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isConnected, serial?.subscribeRx]);
-
-  const devices = Array.from(snap.devices.values());
-  const selected = selectedAddr !== null ? snap.devices.get(selectedAddr) : null;
-
-  const selectDevice = (addr) => {
+  const dropDevice = () => {
+    generationRef.current += 1;
     cancelReadRef.current = true;
     clientRef.current?.reset('Device changed.');
+    clientRef.current = null;
+    setReading(false);
     setParams(new Map());
     setParamErrors(new Map());
     setDrafts({});
     setWriteMsg('');
-    setSelectedAddr(addr);
-    clientRef.current = createParamClient({
-      send: (bytes) => sendFrame(bytes, FRAME_TYPE.PARAMETER_READ),
-      dest: addr,
-      sync: syncRef.current,
+    setSelectedAddr(null);
+  };
+
+  // Subscribe to the shared port while connected. A fresh parser and store per connection.
+  useEffect(() => {
+    if (!isConnected || !serial?.subscribeRx) return undefined;
+    setSample(null);
+    storeRef.current = emptyStore();
+    const parser = createCrsfParser();
+    parserRef.current = parser;
+    setSnap(snapshotOf(storeRef.current, parser));
+    const unsub = serial.subscribeRx((bytes, boardId) => {
+      // Every board's bytes arrive here; only the active board is this tool's link.
+      if (boardId && activeBoardId && boardId !== activeBoardId) return;
+      for (const frame of parser.push(bytes)) {
+        applyFrame(storeRef.current, frame);
+        clientRef.current?.feed(frame);
+      }
     });
+    return () => {
+      unsub();
+      // Keep the last telemetry and the log for export; the devices can no longer be reached.
+      storeRef.current.devices.clear();
+      setSnap(snapshotOf(storeRef.current, parser));
+      parser.reset();
+      parserRef.current = null;
+      dropDevice();
+    };
+    // The callbacks only touch refs and state setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isConnected, serial?.subscribeRx, activeBoardId]);
+
+  // connect() reads the baud rate from the render it came from, so wait for the new rate first.
+  useEffect(() => {
+    if (!connectPending || !serial || serial.baudRate !== baudPref) return;
+    setConnectPending(false);
+    Promise.resolve(serial.connect()).catch((err) => notify(`Connect failed: ${err.message}`, 'err'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectPending, serial?.baudRate]);
+
+  const snap = sample ? sample.snap : liveSnap;
+  const addr = sample ? sampleAddr : selectedAddr;
+  const devices = Array.from(snap.devices.values());
+  const selected = addr !== null ? snap.devices.get(addr) : null;
+  const params = sample ? sample.params.get(addr) || new Map() : liveParams;
+  const selectedBaud = isConnected ? serial.baudRate : baudPref;
+  const alarms = alarmsFor(snap, alarmCfg, !sample && isConnected ? now : null);
+  const lamp = crsfLamp({ sample: !!sample, connected: isConnected, baud: selectedBaud, reading, snap, alarms });
+  const hasData = snap.parser.frames > 0 || snap.log.length > 0;
+  const apiMissing = typeof navigator !== 'undefined' && !('serial' in navigator);
+
+  const makeClient = (dest, sync) => createParamClient({ send: (bytes) => sendFrame(bytes, FRAME_TYPE.PARAMETER_READ), dest, sync });
+
+  const selectDevice = (a) => {
+    if (sample) { setSampleAddr(a); return; }
+    if (a === selectedAddr) return;
+    dropDevice();
+    setSelectedAddr(a);
+    clientRef.current = makeClient(a, syncByte);
+  };
+
+  const onSyncChange = (e) => {
+    const next = Number(e.target.value);
+    setSyncByte(next);
+    if (selectedAddr !== null) {
+      clientRef.current?.reset('Host sync changed.');
+      clientRef.current = makeClient(selectedAddr, next);
+    }
   };
 
   const ping = () => {
     try {
       sendFrame(buildDevicePing(syncByte), FRAME_TYPE.DEVICE_PING);
       setPingCount((n) => n + 1);
+      setTab('params');
     } catch (err) { notify(err.message, 'err'); }
   };
 
@@ -258,30 +201,40 @@ export default function CrsfTelemetryWorkbench({ onLogMessage }) {
       notify('Web Serial is not available in this browser. Use Chrome, Edge or Opera on desktop.', 'err');
       return;
     }
-    if (serial.baudRate !== baudPref) serial.setBaudRate(baudPref);
+    setSample(null);
+    if (serial.baudRate !== baudPref) {
+      serial.setBaudRate(baudPref);
+      setConnectPending(true);
+      return;
+    }
     try { await serial.connect(); } catch (err) { notify(`Connect failed: ${err.message}`, 'err'); }
   };
+
+  const enterSample = () => { dropDevice(); setSample(loadSample()); setSampleAddr(CRSF_SYNC.TX_MODULE); };
 
   // Sequential read of every parameter the device advertised in its device info.
   const readAll = async () => {
     const client = clientRef.current;
-    const info = selected;
-    if (!client || !info) return;
-    const count = info.paramCount;
+    if (!client || !selected) return;
+    const count = selected.paramCount;
     if (!count) { setWriteMsg('This device reports 0 parameters.'); return; }
+    const generation = generationRef.current;
+    const stale = () => generation !== generationRef.current;
     cancelReadRef.current = false;
     setReading(true);
+    setDrafts({});
+    setWriteMsg('');
     setParamErrors(new Map());
     const collected = new Map();
     const errors = new Map();
     for (let n = 1; n <= count && !cancelReadRef.current; n++) {
       setReadProgress(n);
       try {
-        const p = await client.readParam(n);
-        collected.set(n, p);
+        collected.set(n, await (clientRef.current || client).readParam(n));
       } catch (err) {
         errors.set(n, err.message);
       }
+      if (stale()) return;
       if (n % 5 === 0 || n === count) {
         setParams(new Map(collected));
         setParamErrors(new Map(errors));
@@ -293,13 +246,12 @@ export default function CrsfTelemetryWorkbench({ onLogMessage }) {
     if (cancelReadRef.current) setWriteMsg('Read stopped.');
   };
 
-  const stopRead = () => { cancelReadRef.current = true; };
-
   const writeParam = async (p) => {
     const client = clientRef.current;
-    if (!client) return;
+    if (!client || sample) return;
     const raw = p.type === PARAM_TYPE.COMMAND ? null : drafts[p.paramNum] ?? String(p.value);
-    const value = p.type === PARAM_TYPE.COMMAND ? 1 : Number(raw);
+    // An emptied field must not be sent as 0.
+    const value = p.type === PARAM_TYPE.COMMAND ? 1 : raw.trim() === '' ? NaN : Number(raw);
     try {
       encodeParamValue(p, value);
     } catch (err) {
@@ -307,13 +259,16 @@ export default function CrsfTelemetryWorkbench({ onLogMessage }) {
       return;
     }
     const shown = p.type === PARAM_TYPE.COMMAND ? 'run command' : `${p.type === PARAM_TYPE.TEXT_SELECTION ? p.options[value] : value}${p.unit ? ` ${p.unit}` : ''}`;
-    const ok = typeof window !== 'undefined' && window.confirm(
-      `Write ${shown} to parameter ${p.paramNum} "${p.name}" on device ${hex2(selected.address)}?\n\nThis changes the device's configuration and can affect the link.`
+    const ok = confirmAction(
+      `Write ${shown} to parameter ${p.paramNum} "${p.name}" on device ${hex2(selected.address)}?\n\nThis changes the device's configuration and can affect the link.`,
+      'elrs-crsf'
     );
     if (!ok) return;
     try {
       const rb = await client.writeParam(p, value);
       setParams((prev) => new Map(prev).set(p.paramNum, rb));
+      // Show what the device reports, not what was typed.
+      setDrafts((d) => { const next = { ...d }; delete next[p.paramNum]; return next; });
       setWriteMsg(`Parameter ${p.paramNum} written. Device reports: ${rb.type === PARAM_TYPE.TEXT_SELECTION ? rb.options[rb.value] : rb.value}${rb.unit ? ` ${rb.unit}` : ''}`);
       notify(`CRSF parameter ${p.paramNum} "${p.name}" written and read back.`, 'sys');
     } catch (err) {
@@ -321,307 +276,262 @@ export default function CrsfTelemetryWorkbench({ onLogMessage }) {
     }
   };
 
-  const downloadLog = () => {
-    const text = snap.log.map((e) => `${e.t}\t${e.dir.toUpperCase()}\t${FRAME_TYPE_NAMES[e.type] || hex2(e.type)}\t${e.hex}`).join('\n');
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `crsf-frames-${Date.now()}.txt`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const prefix = sample ? 'sample-' : '';
+  const exportLog = () => save(`${prefix}crsf-frames-${Date.now()}.txt`, `${sample ? '# SAMPLE DATA - not from a device\n' : ''}${frameLogText(snap.log)}\n`, 'text/plain');
+  const exportCsv = () => save(`${prefix}crsf-telemetry-${Date.now()}.csv`, telemetryCsv(snap.csv, { sample: !!sample }), 'text/csv');
+  const exportParams = () => save(`${prefix}crsf-parameters-${hex2(selected.address)}-${Date.now()}.json`, JSON.stringify(paramBackup(selected, params, { sample: !!sample }), null, 2), 'application/json');
+  const resetExtremes = () => {
+    storeRef.current.extremes = {};
+    storeRef.current.dirty = true;
+    if (sample) setSample({ ...sample, snap: { ...sample.snap, extremes: {} } });
+  };
+  const clearLog = () => {
+    storeRef.current.log = [];
+    storeRef.current.rcLog = [];
+    storeRef.current.dirty = true;
+    if (sample) setSample({ ...sample, snap: { ...sample.snap, log: [] } });
   };
 
-  const apiMissing = typeof navigator !== 'undefined' && !('serial' in navigator);
-  const link = snap.link;
-  const rc = snap.rc;
-  const gps = snap.gps;
-  const bat = snap.battery;
-  const att = snap.attitude;
-  const counts = snap.counts;
-  const paramList = Array.from(params.values())
-    .filter((p) => showHidden || !p.hidden)
-    .sort((a, b) => a.paramNum - b.paramNum);
-  const folderNames = new Map(Array.from(params.values()).filter((p) => p.type === PARAM_TYPE.FOLDER).map((p) => [p.paramNum, p.name]));
-  const selectedBaud = isConnected ? serial.baudRate : baudPref;
+  const exitSampleButton = (variant) => <ToolbarButton icon={Unplug} label="Exit sample" variant={variant} onClick={() => setSample(null)} />;
+  const connectButton = <ToolbarButton icon={Usb} label="Connect port" variant="primary" onClick={connect} disabled={!serial || connectPending} />;
+  const sampleButton = <ToolbarButton icon={FlaskConical} label="Sample device" onClick={enterSample} disabled={isConnected} title={isConnected ? 'Disconnect the port first.' : 'Fill the tool with made-up data'} />;
 
-  return (
-    <div className="flex flex-col gap-3 p-3 text-slate-200 bg-slate-950 min-h-full font-sans">
-      <div className="flex flex-wrap items-center gap-2 bg-slate-900/70 border border-slate-800 rounded p-2">
-        <Radio className="w-4 h-4 text-cyan-400" />
-        <span className="text-sm font-semibold tracking-wide">ELRS / CRSF</span>
-        <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${isConnected ? 'border-emerald-700 text-emerald-300' : 'border-slate-700 text-slate-500'}`}>
-          {isConnected ? `CONNECTED @ ${selectedBaud} bps` : 'NOT CONNECTED'}
-        </span>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <label className="text-[11px] text-slate-400 flex items-center gap-1">
-            Baud
-            <select value={selectedBaud} onChange={onBaudChange} disabled={!serial} className="bg-slate-950 border border-slate-700 rounded px-1 py-0.5 text-xs font-mono">
-              {CRSF_BAUD_RATES.map((b) => <option key={b} value={b}>{b}</option>)}
-            </select>
-          </label>
-          <label className="text-[11px] text-slate-400 flex items-center gap-1">
-            Host sync
-            <select value={syncByte} onChange={(e) => setSyncByte(Number(e.target.value))} className="bg-slate-950 border border-slate-700 rounded px-1 py-0.5 text-xs">
-              {SYNC_OPTIONS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-            </select>
-          </label>
-          {!isConnected ? (
-            <button type="button" onClick={connect} disabled={!serial} className="flex items-center gap-1 px-3 py-1 rounded bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-semibold">
-              <Usb className="w-3.5 h-3.5" /> CONNECT PORT
-            </button>
-          ) : (
-            <button type="button" onClick={() => serial.disconnect()} className="flex items-center gap-1 px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs">
-              DISCONNECT
-            </button>
-          )}
-        </div>
-      </div>
+  // One primary action per state.
+  let primary;
+  if (sample) primary = exitSampleButton('primary');
+  else if (!isConnected) primary = connectButton;
+  else if (reading) primary = <ToolbarButton icon={Square} label="Stop" variant="primary" onClick={() => { cancelReadRef.current = true; }} />;
+  else if (selected && params.size === 0) primary = <ToolbarButton icon={Play} label="Read all parameters" variant="primary" onClick={readAll} />;
+  else primary = <ToolbarButton icon={Search} label="Ping devices" variant="primary" onClick={ping} />;
 
-      {!serial && (
-        <div className="text-xs text-amber-300 bg-amber-950/40 border border-amber-900 rounded p-2 flex gap-2">
-          <ShieldAlert className="w-4 h-4 shrink-0" />
-          The shared serial port is not available in this view, so nothing can be connected here.
-        </div>
-      )}
-      {serial && apiMissing && (
-        <div className="text-xs text-amber-300 bg-amber-950/40 border border-amber-900 rounded p-2 flex gap-2">
-          <ShieldAlert className="w-4 h-4 shrink-0" />
-          Web Serial is not available in this browser. Use Chrome, Edge or Opera on desktop.
-        </div>
-      )}
+  const actions = (
+    <>
+      {primary}
+      {isConnected && <ToolbarButton icon={Unplug} label="Disconnect" onClick={() => serial.disconnect()} />}
+      {!sample && !isConnected && sampleButton}
+    </>
+  );
 
-      <div className="flex gap-1 border-b border-slate-800">
+  const toolbar = (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <div role="tablist" aria-label="Views" className="flex flex-wrap gap-1">
         {TABS.map(([id, label, Icon]) => (
-          <button key={id} type="button" onClick={() => setTab(id)}
-            className={`flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold border-b-2 -mb-px ${tab === id ? 'border-cyan-400 text-cyan-300' : 'border-transparent text-slate-500 hover:text-slate-300'}`}>
-            <Icon className="w-3.5 h-3.5" /> {label}
+          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+            className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-bold uppercase tracking-wide ${tab === id ? 'border-pink-500/40 bg-pink-500/10 text-pink-300' : 'border-transparent text-slate-300 hover:bg-slate-800'}`}>
+            <Icon className="h-3.5 w-3.5" aria-hidden="true" /> {label}
           </button>
         ))}
       </div>
+      <ToolbarSeparator />
+      <label className={LABEL}>Baud
+        <select value={selectedBaud} onChange={onBaudChange} disabled={!serial || !!sample} className={FIELD}>
+          {CRSF_BAUD_RATES.map((b) => <option key={b} value={b}>{b}</option>)}
+        </select>
+      </label>
+      <label className={LABEL}>Host sync
+        <select value={syncByte} onChange={onSyncChange} disabled={!!sample || reading} className={FIELD}>
+          {SYNC_OPTIONS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+        </select>
+      </label>
+    </div>
+  );
 
-      {tab === 'live' && (
-        <div className="flex flex-col gap-3">
-          {!isConnected && (
-            <div className="text-xs text-slate-500 border border-dashed border-slate-800 rounded p-4 text-center">
-              Connect a port carrying CRSF (an ELRS TX module, a receiver or a flight controller on the CRSF line) to see live data.
-              Values appear only when frames arrive; nothing here is simulated.
-            </div>
-          )}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-            <Stat label="Uplink LQ" value={fmt(link?.upLq, 0, '%')} sub={`SNR ${fmt(link?.upSnr, 0, ' dB')}`} />
-            <Stat label="Uplink RSSI" value={link ? `${link.upRssi1} / ${link.upRssi2} dBm` : '—'} sub={`ant ${link?.antenna ?? '—'}`} />
-            <Stat label="Downlink LQ" value={fmt(link?.downLq, 0, '%')} sub={`RSSI ${link ? `${link.downRssi} dBm` : '—'}`} />
-            <Stat label="TX power" value={link?.upPowerMw != null ? `${link.upPowerMw} mW` : '—'} sub={link ? `RF mode index ${link.rfMode}` : ''} />
-          </div>
-          <div className="bg-slate-900/50 border border-slate-800 rounded p-3">
-            <div className="flex items-center gap-2 text-[11px] text-slate-400 mb-2"><Signal className="w-3.5 h-3.5" /> LINK TREND</div>
-            <LinkTrend hist={snap.linkHist} />
-          </div>
-          <div className="grid md:grid-cols-2 gap-3">
-            <div className="bg-slate-900/50 border border-slate-800 rounded p-3">
-              <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2">
-                <span className="flex items-center gap-2"><Activity className="w-3.5 h-3.5" /> RC CHANNELS (µs)</span>
-                <span className="font-mono text-slate-500">{rc ? 'frames received' : ''}</span>
-              </div>
-              <ChannelBars us={rc?.us} />
-            </div>
-            <div className="flex flex-col gap-3">
-              <div className="bg-slate-900/50 border border-slate-800 rounded p-3 grid grid-cols-2 gap-2">
-                <Stat label="Battery" value={bat ? fmt(bat.voltageV, 1, ' V') : '—'} sub={bat ? `${fmt(bat.currentA, 1, ' A')} · ${bat.capacityMah} mAh used · ${bat.remainingPct}%` : ''} />
-                <Stat label="Flight mode" value={snap.flightMode ?? '—'} />
-                <Stat label="Attitude (deg)" value={att ? `P ${att.pitchDeg.toFixed(1)} R ${att.rollDeg.toFixed(1)}` : '—'} sub={att ? `Y ${att.yawDeg.toFixed(1)}` : ''} />
-                <Stat label="GPS" value={gps ? `${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)}` : '—'} sub={gps ? `${gps.satellites} sats · ${gps.altitudeM} m · ${gps.groundspeedKmh.toFixed(1)} km/h` : ''} />
-              </div>
-              <div className="bg-slate-900/50 border border-slate-800 rounded p-3">
-                <div className="flex items-center gap-2 text-[11px] text-slate-400 mb-2"><Compass className="w-3.5 h-3.5" /> FRAMES SEEN</div>
-                <div className="text-[11px] font-mono text-slate-400 grid grid-cols-2 gap-x-3 gap-y-0.5 max-h-28 overflow-auto">
-                  {Object.keys(counts).length === 0 && <span className="text-slate-600 col-span-2">None yet.</span>}
-                  {Object.entries(counts).map(([t, n]) => (
-                    <span key={t} className="flex justify-between gap-2"><span>{FRAME_TYPE_NAMES[t] || hex2(Number(t))}</span><span>{n}</span></span>
-                  ))}
-                </div>
-                <div className="text-[10px] font-mono text-slate-600 mt-2">
-                  valid {snap.parser.frames} · bad CRC {snap.parser.badCrc} · skipped bytes {snap.parser.skipped}
-                </div>
-              </div>
-            </div>
-          </div>
+  const footer = (
+    <>
+      <span>Frames <b className="text-slate-100">{snap.parser.frames}</b></span>
+      <span>Bad CRC <b className={snap.parser.badCrc ? 'text-rose-300' : 'text-slate-100'}>{snap.parser.badCrc}</b></span>
+      <span>Skipped bytes <b className="text-slate-100">{snap.parser.skipped}</b></span>
+      {Object.entries(snap.counts).map(([t, n]) => <span key={t}>{frameName(Number(t))} <b className="text-pink-300">{n}</b></span>)}
+      <span className="ml-auto">{sample ? 'Sample data. Nothing is transmitted.' : 'Nothing is sent unless you press a button.'}</span>
+    </>
+  );
+
+  const link = snap.link;
+  const bat = snap.battery;
+  const gps = snap.gps;
+  const att = snap.attitude;
+  const x = snap.extremes;
+  const rssi = link ? activeRssi(link) : null;
+  const cells = alarmCfg.cells || snap.cellsSeen;
+  const alarmed = (id) => alarms.some((a) => a.id === id);
+  const setAlarm = (key) => (e) => {
+    const n = Number(e.target.value);
+    if (e.target.value !== '' && Number.isFinite(n)) setAlarmCfg((c) => ({ ...c, [key]: n }));
+  };
+
+  const emptyState = (
+    <EmptyState
+      icon={Radio}
+      title={isConnected ? 'Listening for CRSF frames' : 'No link yet'}
+      body={isConnected
+        ? `The port is open at ${selectedBaud} bps. Power the device. If nothing arrives, check wiring (RX to TX, shared GND) and the baud rate.`
+        : 'Wire a USB-UART to an ELRS TX module, a receiver or a flight controller CRSF UART, then press Connect port. Or explore every panel with the sample device.'}
+      action={!isConnected && sampleButton}
+    />
+  );
+
+  return (
+    <ProductShell title="ELRS / CRSF" subtitle="Radio link telemetry and device configurator" icon={Radio} accent="pink" surface="carbon" brand="LINK-TLM"
+      status={lamp} actions={actions} toolbar={toolbar} footer={footer}>
+      {sample && <DemoBanner className="shrink-0">Sample device: made-up telemetry and parameters. Nothing is read from or sent to hardware.</DemoBanner>}
+      {(!serial || apiMissing) && !sample && (
+        <p className="flex shrink-0 items-center gap-2 text-xs text-amber-300">
+          <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {!serial ? 'The shared serial port is not available in this view, so nothing can be connected here.' : 'Web Serial is not available in this browser. Use Chrome, Edge or Opera on desktop.'}
+        </p>
+      )}
+      {!sample && !isConnected && hasData && <p className="shrink-0 text-xs text-amber-300">Port closed: the values shown are the last ones received.</p>}
+      {alarms.length > 0 && (
+        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 rounded border border-rose-500/50 bg-rose-500/10 px-3 py-1.5 text-xs font-bold text-rose-300">
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {alarms.map((a) => <span key={a.id}>{a.text}</span>)}
         </div>
       )}
 
-      {tab === 'params' && (
-        <div className="flex flex-col gap-3">
-          <div className="bg-slate-900/50 border border-slate-800 rounded p-3 flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" onClick={ping} disabled={!isConnected || reading} className="flex items-center gap-1 px-3 py-1 rounded bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-semibold">
-                <Search className="w-3.5 h-3.5" /> PING DEVICES
-              </button>
-              <span className="text-[11px] text-slate-500 font-mono">{pingCount ? `${pingCount} ping(s) sent · ${devices.length} answered` : 'Send a device ping to list devices on the link.'}</span>
-            </div>
-            {devices.length === 0 ? (
-              <div className="text-[11px] text-slate-600">No device info received yet. Devices answer a ping with a device info frame (0x29).</div>
-            ) : (
-              <div className="grid md:grid-cols-2 gap-2">
-                {devices.map((d) => {
-                  const active = d.address === selectedAddr;
-                  return (
-                    <div key={d.address} className={`border rounded p-2 text-xs ${active ? 'border-cyan-600 bg-cyan-950/30' : 'border-slate-800 bg-slate-950'}`}>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-200 truncate">{d.name || 'Unnamed device'}</span>
-                        <button type="button" onClick={() => selectDevice(d.address)} disabled={reading}
-                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-[11px]">
-                          {active ? 'SELECTED' : 'USE'}
-                        </button>
-                      </div>
-                      <div className="font-mono text-[11px] text-slate-500 mt-1">
-                        address {hex2(d.address)} ({ADDRESS_NAMES[d.address] || 'unknown'}) · {d.paramCount} params · param v{d.paramVersion}
-                      </div>
-                      <div className="font-mono text-[10px] text-slate-600">
-                        serial {d.serial} · hw {d.hardwareId.toString(16)} · fw {d.firmwareId.toString(16)}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800">
-              <button type="button" onClick={readAll} disabled={!selected || reading || !isConnected}
-                className="flex items-center gap-1 px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-xs font-semibold">
-                <Play className="w-3.5 h-3.5" /> READ ALL PARAMETERS
-              </button>
-              <button type="button" onClick={stopRead} disabled={!reading}
-                className="flex items-center gap-1 px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs">
-                <Square className="w-3.5 h-3.5" /> STOP
-              </button>
-              {reading && <span className="text-[11px] font-mono text-amber-300">reading {readProgress} / {selected?.paramCount}</span>}
-              <label className="text-[11px] text-slate-400 flex items-center gap-1 ml-auto">
-                <input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} /> show hidden
-              </label>
-            </div>
-            <div className="text-[10px] text-slate-600">
-              Parameters are read one at a time with a timeout and retries. Writes ask for confirmation, then read the value back from the device.
-            </div>
+      {tab === 'live' && (!hasData ? emptyState : (
+        <>
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-300">
+            <b className="uppercase tracking-wider text-slate-100">Alarms</b>
+            <label className={LABEL}>LQ below <input type="number" aria-label="LQ alarm percent" defaultValue={alarmCfg.lq} onChange={setAlarm('lq')} className={`w-16 ${FIELD}`} />%</label>
+            <label className={LABEL}>RSSI below <input type="number" aria-label="RSSI alarm dBm" defaultValue={alarmCfg.rssi} onChange={setAlarm('rssi')} className={`w-16 ${FIELD}`} />dBm</label>
+            <label className={LABEL}>Cell below <input type="number" step="0.1" aria-label="Cell voltage alarm" defaultValue={alarmCfg.cellV} onChange={setAlarm('cellV')} className={`w-16 ${FIELD}`} />V</label>
+            <label className={LABEL}>Cells
+              <select aria-label="Battery cell count" value={alarmCfg.cells} onChange={setAlarm('cells')} className={FIELD}>
+                <option value={0}>Auto{snap.cellsSeen ? ` (${snap.cellsSeen}S)` : ''}</option>
+                {[1, 2, 3, 4, 5, 6, 8, 10, 12].map((n) => <option key={n} value={n}>{n}S</option>)}
+              </select>
+            </label>
+            <span className="ml-auto flex flex-wrap gap-1.5">
+              <ToolbarButton icon={RotateCcw} label="Reset min/max" onClick={resetExtremes} />
+              <ToolbarButton icon={Download} label={`Telemetry CSV (${snap.csv.length})`} onClick={exportCsv} disabled={!snap.csv.length} />
+            </span>
           </div>
+          <div className="grid shrink-0 gap-px border border-slate-800 bg-slate-800 @md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+            <Cell title="Link" aside={link ? `RF mode ${link.rfMode} · antenna ${link.antenna + 1}` : 'no link statistics'}>
+              <div className="grid grid-cols-3 gap-1">
+                <Gauge label="Uplink LQ" value={link?.upLq ?? null} unit="%" frac={(link?.upLq ?? 0) / 100} warnAt={alarmCfg.lq / 100} alarm={alarmed('lq')} note={`min ${show(x.lqMin)}`} />
+                <Gauge label="Uplink RSSI" value={rssi} unit="dBm" frac={link ? (rssi + 120) / 120 : 0} warnAt={(alarmCfg.rssi + 120) / 120} alarm={alarmed('rssi')} note={link ? `ant 1 ${link.upRssi1} · ant 2 ${link.upRssi2}` : 'min --'} />
+                <Gauge label="Downlink LQ" value={link?.downLq ?? null} unit="%" frac={(link?.downLq ?? 0) / 100} note={link ? `RSSI ${link.downRssi} dBm` : ''} />
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2 border-t border-slate-800 pt-2 @md:grid-cols-4">
+                <Stat label="Uplink SNR" value={link ? `${link.upSnr} dB` : '--'} sub={`min ${show(x.snrMin)} dB`} />
+                <Stat label="Downlink SNR" value={link ? `${link.downSnr} dB` : '--'} sub={`LQ min ${show(x.downLqMin)}%`} />
+                <Stat label="TX power" value={link?.upPowerMw != null ? `${link.upPowerMw} mW` : '--'} sub={`max ${show(x.powerMax)} mW`} />
+                <Stat label="RSSI min" value={`${show(x.rssiMin)} dBm`} sub="active antenna" />
+              </div>
+            </Cell>
+            <Cell title="Aircraft" aside={snap.flightMode ? `Flight mode ${snap.flightMode}` : 'no flight mode'}>
+              <div className="flex flex-wrap items-center gap-3">
+                <Horizon attitude={att} />
+                <div className="grid min-w-0 flex-1 basis-40 grid-cols-2 gap-x-3 gap-y-2">
+                  <Stat label="Battery" alarm={alarmed('battery')} value={bat ? `${bat.voltageV.toFixed(1)} V` : '--'} sub={bat && cells ? `${(bat.voltageV / cells).toFixed(2)} V × ${cells}S` : ''} />
+                  <Stat label="Current" value={bat ? `${bat.currentA.toFixed(1)} A` : '--'} sub={`max ${show(x.currentMax, 1)} A`} />
+                  <Stat label="Used" value={bat ? `${bat.capacityMah} mAh` : '--'} sub={bat ? `${bat.remainingPct}% left` : ''} />
+                  <Stat label="Attitude" value={att ? `${att.pitchDeg.toFixed(0)}° / ${att.rollDeg.toFixed(0)}°` : '--'} sub={att ? `yaw ${att.yawDeg.toFixed(0)}°` : 'pitch / roll'} />
+                </div>
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2 border-t border-slate-800 pt-2">
+                <Stat label="GPS position" value={gps ? `${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)}` : '--'} sub={gps ? `${gps.satellites} sats · heading ${gps.headingDeg.toFixed(0)}°` : ''} />
+                <Stat label="Altitude / speed" value={gps ? `${gps.altitudeM} m · ${gps.groundspeedKmh.toFixed(1)} km/h` : '--'} sub={gps ? `max ${show(x.altMax)} m · ${show(x.speedMax, 1)} km/h` : ''} />
+              </div>
+            </Cell>
+            <Cell title="Channel monitor" aside={snap.rc ? 'microseconds, centre 1500' : 'no RC frames'}><ChannelMonitor us={snap.rc?.us} /></Cell>
+            <Cell title="Link trend"><LinkTrend hist={snap.linkHist} /></Cell>
+          </div>
+        </>
+      ))}
 
-          {writeMsg && <div className="text-xs font-mono text-slate-300 bg-slate-900 border border-slate-800 rounded p-2">{writeMsg}</div>}
-
-          {paramList.length === 0 ? (
-            <div className="text-xs text-slate-600 border border-dashed border-slate-800 rounded p-4 text-center">
-              {selected ? 'Read the parameters to list them here.' : 'Ping devices and select one to browse its parameters.'}
-            </div>
-          ) : (
-            <div className="overflow-auto border border-slate-800 rounded">
-              <table className="w-full text-xs font-mono">
-                <thead className="bg-slate-900 text-slate-500 text-left">
-                  <tr>
-                    <th className="p-2">#</th><th className="p-2">Name</th><th className="p-2">Type</th><th className="p-2">Folder</th>
-                    <th className="p-2">Value</th><th className="p-2">Range / unit</th><th className="p-2" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {paramList.map((p) => {
-                    const isFolder = p.type === PARAM_TYPE.FOLDER;
-                    const draftVal = drafts[p.paramNum] ?? String(p.value ?? '');
-                    return (
-                      <tr key={p.paramNum} className="border-t border-slate-800 align-top">
-                        <td className="p-2 text-slate-500">{p.paramNum}</td>
-                        <td className={`p-2 ${isFolder ? 'text-amber-300' : 'text-slate-200'}`}>
-                          {p.name}{p.hidden && <span className="ml-1 text-[9px] text-slate-500">[hidden]</span>}
-                        </td>
-                        <td className="p-2 text-slate-500">{p.typeName || PARAM_TYPE_NAMES[p.type]}</td>
-                        <td className="p-2 text-slate-500">{p.parent ? (folderNames.get(p.parent) ?? `#${p.parent}`) : 'root'}</td>
-                        <td className="p-2">
-                          {isFolder && <span className="text-slate-500">{p.children.length} item(s)</span>}
-                          {p.type === PARAM_TYPE.INFO && <span className="text-slate-300">{p.value}</span>}
-                          {p.type === PARAM_TYPE.STRING && <span className="text-slate-300">{p.value}</span>}
-                          {p.type === PARAM_TYPE.COMMAND && <span className="text-slate-300">{p.info} (status {p.status})</span>}
-                          {p.type === PARAM_TYPE.TEXT_SELECTION && (
-                            <select value={drafts[p.paramNum] ?? String(p.value)} onChange={(e) => setDrafts((d) => ({ ...d, [p.paramNum]: e.target.value }))}
-                              className="bg-slate-950 border border-slate-700 rounded px-1 py-0.5">
-                              {p.options.map((o, i) => <option key={i} value={i}>{o}</option>)}
-                            </select>
-                          )}
-                          {p.writable && p.type <= PARAM_TYPE.FLOAT && (
-                            <input type="number" value={draftVal} step={p.type === PARAM_TYPE.FLOAT ? p.step || 0.1 : 1}
-                              onChange={(e) => setDrafts((d) => ({ ...d, [p.paramNum]: e.target.value }))}
-                              className="w-24 bg-slate-950 border border-slate-700 rounded px-1 py-0.5" />
-                          )}
-                          {p.raw && <span className="text-slate-500">{p.raw.map((b) => b.toString(16).padStart(2, '0')).join(' ')}</span>}
-                        </td>
-                        <td className="p-2 text-slate-500">
-                          {p.min !== undefined && p.max !== undefined ? `${p.min} … ${p.max}` : ''}{p.unit ? ` ${p.unit}` : ''}
-                          {p.options && <div className="text-[10px]">{p.options.join(' / ')}</div>}
-                          {p.note && <div className="text-[10px]">{p.note}</div>}
-                        </td>
-                        <td className="p-2">
-                          {p.writable && p.type === PARAM_TYPE.COMMAND && (
-                            <button type="button" onClick={() => writeParam(p)} disabled={reading}
-                              className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-700 hover:bg-amber-600 disabled:opacity-40 text-[11px]">
-                              <Play className="w-3 h-3" /> RUN
-                            </button>
-                          )}
-                          {p.writable && p.type !== PARAM_TYPE.COMMAND && (
-                            <button type="button" onClick={() => writeParam(p)} disabled={reading}
-                              className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-[11px]">
-                              <Pencil className="w-3 h-3" /> WRITE
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+      {tab === 'params' && (
+        <SplitPane initial={0.24} min={200}
+          left={(
+            <div className="flex min-h-0 flex-col border border-slate-800 bg-slate-950 @md:flex-1">
+              <h3 className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/70 px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                <span>Devices ({devices.length})</span>
+                <ToolbarButton icon={Search} label="Ping" onClick={ping} disabled={!isConnected || reading || !!sample} title={sample ? SAMPLE_REASON : 'Send a device ping'} />
+              </h3>
+              <ul>
+                {devices.map((d) => (
+                  <li key={d.address}>
+                    <button type="button" onClick={() => selectDevice(d.address)} disabled={reading} aria-pressed={d.address === addr}
+                      className={`block w-full border-b border-l-2 border-b-slate-800 px-2 py-1.5 text-left disabled:opacity-60 ${d.address === addr ? 'border-l-pink-400 bg-pink-500/10' : 'border-l-transparent hover:bg-slate-900'}`}>
+                      <span className="block truncate text-sm font-bold text-slate-50">{d.name || 'Unnamed device'}</span>
+                      <span className="block text-xs text-slate-300">{hex2(d.address)} {ADDRESS_NAMES[d.address] || 'unknown'}</span>
+                      <span className="block text-xs text-slate-300">{d.paramCount} params · v{d.paramVersion} · fw {d.firmwareId.toString(16)}</span>
+                      <span className="block text-xs text-slate-300">serial {d.serial} · hw {d.hardwareId.toString(16)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {devices.length === 0 && (
+                <p className="p-2 text-xs leading-relaxed text-slate-300">
+                  {pingCount ? `${pingCount} ping(s) sent, no answer yet. ` : ''}Devices answer a ping with a device info frame (0x29). Connect the port, then press Ping.
+                </p>
+              )}
             </div>
           )}
-
-          {paramErrors.size > 0 && (
-            <div className="text-[11px] font-mono text-rose-300 bg-rose-950/30 border border-rose-900 rounded p-2 max-h-28 overflow-auto">
-              {Array.from(paramErrors.entries()).map(([n, msg]) => <div key={n}>parameter {n}: {msg}</div>)}
+          right={(
+            <div className="flex min-h-[18rem] flex-1 flex-col border border-slate-800 bg-slate-950">
+              <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900/70 px-2 py-1">
+                <b className="text-xs uppercase tracking-wider text-slate-100">{selected ? selected.name || 'Unnamed device' : 'Parameters'}</b>
+                {reading && <span className="text-xs font-bold text-amber-300">reading {readProgress} / {selected?.paramCount}</span>}
+                <span className="ml-auto flex flex-wrap items-center gap-1.5">
+                  <label className={LABEL}><input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} /> show hidden</label>
+                  <ToolbarButton icon={RotateCcw} label="Re-read" onClick={readAll} disabled={!selected || !params.size || reading || !isConnected || !!sample} title={sample ? SAMPLE_REASON : 'Read every parameter again'} />
+                  <ToolbarButton icon={Download} label="Save JSON" onClick={exportParams} disabled={!selected || !params.size || reading} title="Record of the values read" />
+                </span>
+              </div>
+              {writeMsg && <p role="status" className="border-b border-slate-800 px-2 py-1 text-xs text-amber-300">{writeMsg}</p>}
+              <div className="min-h-0 flex-1 overflow-auto">
+                {params.size === 0 ? (
+                  <p className="p-4 text-center text-xs text-slate-300">
+                    {selected ? 'Press Read all parameters to list them here.' : 'Ping devices and select one to browse its parameters.'}
+                  </p>
+                ) : (
+                  <ParamTree
+                    rows={paramTree(params, { showHidden, collapsed })}
+                    collapsed={collapsed}
+                    onToggle={(n) => setCollapsed((c) => { const next = new Set(c); if (!next.delete(n)) next.add(n); return next; })}
+                    drafts={drafts}
+                    onDraft={(n, v) => setDrafts((d) => ({ ...d, [n]: v }))}
+                    onWrite={writeParam}
+                    disabled={reading || !!sample || !isConnected}
+                    reason={sample ? SAMPLE_REASON : ''}
+                  />
+                )}
+              </div>
+              {paramErrors.size > 0 && !sample && (
+                <div className="max-h-24 overflow-auto border-t border-rose-500/40 bg-rose-500/10 px-2 py-1 text-xs text-rose-300">
+                  {Array.from(paramErrors.entries()).map(([n, msg]) => <div key={n}>parameter {n}: {msg}</div>)}
+                </div>
+              )}
+              <p className="border-t border-slate-800 px-2 py-1 text-xs text-slate-300">
+                Read one at a time with a timeout and retries. Writes ask for confirmation, then read the value back.
+              </p>
             </div>
           )}
-        </div>
+        />
       )}
 
       {tab === 'log' && (
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            <label className="flex items-center gap-1 text-slate-400">
-              <input type="checkbox" checked={hideRc} onChange={(e) => setHideRc(e.target.checked)} /> hide RC channel frames
+        <>
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+            <label className={LABEL}><input type="checkbox" checked={hideRc} onChange={(e) => setHideRc(e.target.checked)} /> hide RC channel frames</label>
+            <label className={LABEL}>Type
+              <select aria-label="Frame type filter" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className={FIELD}>
+                <option value="">All</option>
+                {Array.from(new Set(snap.log.map((e) => e.type))).sort((a, b) => a - b).map((t) => <option key={t} value={t}>{frameName(t)}</option>)}
+              </select>
             </label>
-            <span className="font-mono text-slate-600">{snap.log.length} entries kept (last {LOG_LIMIT})</span>
-            <button type="button" onClick={() => { storeRef.current.log = []; storeRef.current.dirty = true; }}
-              className="ml-auto flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700">
-              <Trash2 className="w-3 h-3" /> CLEAR
-            </button>
-            <button type="button" onClick={downloadLog} disabled={snap.log.length === 0}
-              className="flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40">
-              <Download className="w-3 h-3" /> DOWNLOAD .TXT
-            </button>
+            <span className="text-xs text-slate-300">{snap.log.length} kept (last {LOG_LIMIT}, plus the newest RC frames)</span>
+            <span className="ml-auto flex gap-1.5">
+              <ToolbarButton icon={Trash2} label="Clear" onClick={clearLog} />
+              <ToolbarButton icon={Download} label="Download .txt" onClick={exportLog} disabled={snap.log.length === 0} />
+            </span>
           </div>
-          <div className="font-mono text-[11px] bg-black border border-slate-800 rounded h-96 overflow-auto p-2">
-            {snap.log.length === 0 && <div className="text-slate-600">No frames yet.</div>}
-            {snap.log.filter((e) => !(hideRc && e.type === FRAME_TYPE.RC_CHANNELS_PACKED)).slice().reverse().map((e) => (
-              <div key={e.id} className="whitespace-nowrap">
-                <span className="text-slate-600">{e.t}</span>{' '}
-                <span className={e.dir === 'tx' ? 'text-amber-300' : 'text-cyan-300'}>{e.dir.toUpperCase()}</span>{' '}
-                <span className="text-slate-400 inline-block w-28">{FRAME_TYPE_NAMES[e.type] || hex2(e.type)}</span>{' '}
-                <span className="text-slate-300">{e.hex}</span>
-              </div>
-            ))}
-          </div>
-          <div className="text-[10px] text-slate-600">
-            Frames are shown as received after the CRC check; frames with a bad CRC are counted on the Live tab but not listed.
-            TX rows are frames this tool sent.
-          </div>
-        </div>
+          <FrameLog log={snap.log} hideRc={hideRc} typeFilter={typeFilter} />
+          <p className="shrink-0 text-xs text-slate-300">Received frames are listed after the CRC check; bad ones are only counted. TX rows are frames this tool sent.</p>
+        </>
       )}
-
-      <div className="text-[10px] text-slate-600 flex items-center gap-1">
-        <Plane className="w-3 h-3" /> Decoded: RC channels, link statistics, battery, GPS, attitude, flight mode, device info.
-        <Battery className="w-3 h-3 ml-2" /> Parameter write support: integer, float, text select and command.
-        <Satellite className="w-3 h-3 ml-2" /> Frames are not sent unless you press a button.
-      </div>
-    </div>
+    </ProductShell>
   );
 }

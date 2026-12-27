@@ -2,87 +2,145 @@ export default {
   id: 'esp-backtrace',
   toolId: 'esp-backtrace',
   category: 'core',
-  title: 'ESP Backtrace Decoder — Crash Text + ELF to Function and File:Line',
-  summary: 'Offline decoder for ESP32 (Xtensa and RISC-V) and ESP8266 crashes. Paste a Guru Meditation or Exception block, or take the latest one from the serial port, load the firmware .elf, and get function names, file:line, registers and stack-dump code candidates.',
-  tags: ['ESP32', 'ESP8266', 'Backtrace', 'Crash', 'Guru Meditation', 'Exception Decoder', 'addr2line', 'DWARF', 'ELF', 'RISC-V', 'Xtensa', 'Panic', 'Stack Trace', 'idf.py monitor'],
-  readTime: '8 min read',
+  title: 'ESP Backtrace Decoder — Turn an ESP32 or ESP8266 Crash into File and Line',
+  summary: 'Step-by-step offline crash decoding: load the firmware .elf, paste a serial log, and read the exception in plain words, the call stack with file:line, registers and each core. Includes a made-up example crash.',
+  tags: ['ESP32', 'ESP8266', 'Backtrace', 'Crash', 'Guru Meditation', 'Exception Decoder', 'addr2line', 'DWARF', 'ELF', 'RISC-V', 'Xtensa', 'Panic', 'Stack Trace', 'idf.py monitor', 'Demangle'],
+  readTime: '9 min read',
   content: `
 # ESP Backtrace Decoder
 
-When an ESP32 or ESP8266 crashes it prints raw addresses: a program counter, a return address, a stack dump. The **ESP Backtrace Decoder** turns those into function names and source lines using the firmware **.elf** from the build that crashed. It does what \`idf.py monitor\` does with \`addr2line\` and what the Arduino "EspExceptionDecoder" does, but in the browser and fully offline. Nothing you paste or load is uploaded.
+When an ESP32 or ESP8266 crashes it prints raw addresses. The **ESP Backtrace Decoder** turns them into function names and source lines using the firmware **.elf** from the build that crashed. It is the browser version of an exception decoder: what \`idf.py monitor\` does with \`addr2line\`, or what the Arduino "EspExceptionDecoder" does. Your crash text and ELF are never uploaded.
 
 ## What you need
 
-| Input | Where it comes from | Required? |
+| Item | Where it comes from | Required? |
 |---|---|---|
-| Crash text | Copied from the serial monitor, or captured from the shared serial port | Yes |
-| Firmware \`.elf\` | The \`build/<app>.elf\` (ESP-IDF) or the \`.elf\` from your Arduino build folder | Optional, but without it you only get raw addresses |
+| Crash text | Your serial monitor, a log file you open and copy, or the app's shared serial port | Yes |
+| Firmware \`.elf\` | ESP-IDF: \`build/<app>.elf\`. Arduino or PlatformIO: the \`.elf\` in the build folder | No, but without it you only see addresses |
+| Browser | Any current browser. Live serial capture needs Web Serial (Chrome or Edge on desktop) and the usual USB-serial driver for your board | - |
 
-The ELF must come from **the same build** that crashed. A different build shifts every address and produces plausible but wrong names.
+The ELF must be from **the same build** that crashed. Another build moves every address and gives believable but wrong names.
+
+## The screen
+
+![The empty decoder: ELF slot and crash text on the left, results on the right](/wiki/shots/esp-backtrace-start.png)
+
+- **ELF slot** (top left): open or drop the \`.elf\`.
+- **Crash text** (left): paste here, or fill it from the serial port.
+- **Results** (right): the exception, then the *Call stack*, *Registers*, *Stack scan*, *Lookup* and *Notes* tabs.
+- **Status lamp** (top right): *No crash loaded*, *ELF ready*, *Decoded*, *Addresses only* (no ELF), *Wrong ELF* (different chip family), *Not a crash dump*, *Bad ELF* or *SAMPLE*.
+
+## How to decode a crash
+
+1. Press **Choose .elf file** (or **Open** in the ELF slot, or drop the file on the slot). The slot shows the architecture, function count and whether file:line is available.
+
+![ELF loaded and waiting for crash text](/wiki/shots/esp-backtrace-elf.png)
+
+2. Paste the crash into **Crash text**. Paste as much of the log as you like. The decoder starts at once. Monitor time prefixes such as \`12:00:01.123 ->\` and colour codes are ignored.
+
+![A pasted LoadProhibited crash decoded to four frames](/wiki/shots/esp-backtrace-paste.png)
+
+3. Read the **Exception** box: the cause name, what it means, and for memory faults what the fault address suggests (NULL pointer, a member offset from NULL, freed heap pattern). Then read the **Call stack** from the top: frame 0 is where it crashed.
+4. Press **Copy report** for a text version to paste into an issue, or **Save report** to download it.
+
+## How to capture a crash from the serial port
+
+1. Connect your board with **Connect** in the app's taskbar, at the baud rate of its console.
+2. Keep this tool open and reproduce the crash. Text is buffered only while the tool is open and the port is connected.
+3. Press **Use latest from serial**. The most recent crash block is copied into *Crash text*.
+
+![The toolbar with Use latest from serial, and the buffer count over the crash text](/wiki/shots/esp-backtrace-elf.png)
+
+**Clear buffer** forgets what has been received; do it before reproducing a crash so you know the next one is new.
+
+## How to try it with the example
+
+1. Press **Load example**. A made-up ELF and a serial log with two crashes are loaded, a *Simulated data* banner appears and the lamp reads **SAMPLE**. The serial buttons are off.
+
+![The example: a NULL pointer read in sensor::Store::push](/wiki/shots/esp-backtrace-example.png)
+
+2. Press **Exit example** to get your own text and ELF back. Opening your own ELF also leaves the example.
+
+## How to inspect frames, crashes and cores
+
+1. Click a row in **Call stack**. The strip under the table shows the full function name, the mangled C++ name, the full source path and which address was looked up.
+
+![Details of frame 1](/wiki/shots/esp-backtrace-frame.png)
+
+2. If the log holds more than one crash, pick one under **Crashes in log**. The latest is shown first.
+
+![The earlier watchdog crash selected](/wiki/shots/esp-backtrace-crashes.png)
+
+3. If a crash dumps both cores, switch with **Core 0 / Core 1**. Each core has its own registers and stack.
+
+![Core 1 of the watchdog crash](/wiki/shots/esp-backtrace-core.png)
+
+4. Open **Registers**. Any value that points into code is named. A0 (Xtensa) and RA (RISC-V) are return addresses and are marked.
+
+![Register table with PC and A0 resolved](/wiki/shots/esp-backtrace-registers.png)
+
+## How to look up a single address
+
+1. Open the **Lookup** tab (after decoding a crash, with an ELF loaded).
+2. Type an address from a log line and press **Look up**. An Xtensa value starting 0x8 or 0xC is treated as a raw return address and mapped to its call.
+
+![Looking up one address](/wiki/shots/esp-backtrace-lookup.png)
+
+## Without an ELF
+
+You still get the exception, its explanation, the fault address and the raw addresses. **Notes** says what is missing and why.
+
+![No ELF: the call stack shows addresses only](/wiki/shots/esp-backtrace-no-elf.png)
+
+![Notes for a crash pasted without an ELF](/wiki/shots/esp-backtrace-notes.png)
+
+## Narrow windows
+
+The panes stack, and file:line moves under the function name.
+
+![The decoder in a narrow window](/wiki/shots/esp-backtrace-narrow.png)
 
 ## Supported crash formats
 
-- **Xtensa (ESP32, ESP32-S2, ESP32-S3):** the \`Guru Meditation Error: Core N panic'ed (Cause)\` banner, the \`Core N register dump:\` block (PC, PS, A0 to A15, EXCVADDR, EXCCAUSE), and the \`Backtrace: PC:SP PC:SP ...\` line. A \`|<-CORRUPTED\` marker is reported and the frames after it are not trusted.
-- **RISC-V (ESP32-C3, C6, H2):** the same banner, with MEPC, RA, SP, MTVAL and MCAUSE, plus the \`Stack memory:\` dump. The cause name comes from the banner, or from the MCAUSE table when the banner has none.
-- **ESP8266 (Arduino SDK):** \`Fatal exception (n):\` or \`Exception (n):\` with \`epc1\`, \`excvaddr\` and the \`stack>>>\` ... \`<<<stack<<<\` dump. The cause numbers use the Xtensa LX106 cause table.
-- **ESP-IDF abort and assert:** \`abort() was called at PC 0x... on core N\` (its PC is the exact frame 0) and \`assert failed: func file.c:line (expr)\`.
-- **Reset reason:** \`rst:0x.. (NAME)\` and \`boot:0x.. (NAME)\` (ESP-IDF), or \`rst cause:N\` (ESP8266). The names printed by the boot ROM are shown verbatim; a code without a name is looked up in the ESP32 table.
-
-## Step by step
-
-1. **Load the ELF.** Click *Choose .elf file*. The panel shows the architecture, the number of functions, and whether line numbers are available.
-2. **Get the crash text.** Either paste it into *Crash text*, or:
-   - connect the serial port in the header so the app buffers incoming text, then click *Use latest from serial*. The tool takes the most recent panic block, from the first panic marker after the previous \`Rebooting...\` up to the next one.
-3. **Read the result.** The tool decodes as soon as both the text and the ELF are present (the ELF is optional).
-   - *Cause*: kind, architecture, core, cause name with a short explanation, fault address (EXCVADDR or MTVAL), assert and reset details.
-   - *Backtrace*: frame, address, function and offset, file:line, and where the address came from.
-   - *Registers*: every register in the dump. Any value that points into executable code is symbolised.
-   - *Stack-dump code candidates*: values in the stack dump that point into the ELF's executable sections.
-   - *Notes*: anything the decoder could not do or that looks wrong (no ELF, architecture mismatch, unsupported DWARF, corrupted backtrace).
-4. **Copy as text.** *Copy as text* puts the whole decode on the clipboard as a plain-text report for an issue or chat.
+- **ESP32, S2, S3 (Xtensa):** \`Guru Meditation Error\` banner, \`Core N register dump:\`, \`Backtrace: PC:SP ...\` (also when wrapped over lines). \`|<-CORRUPTED\` is flagged.
+- **ESP32-C3, C6, H2 (RISC-V):** MEPC, RA, MCAUSE, MTVAL and the \`Stack memory:\` dump.
+- **ESP8266 (Arduino SDK):** \`Exception (n):\` or \`Fatal exception (n):\` with \`epc1\`, \`excvaddr\` and \`stack>>>\`.
+- **ESP-IDF abort and assert:** \`abort() was called at PC ...\`, \`assert failed: ...\`.
+- **Reset reason:** \`rst:0x.. (NAME)\` or \`rst cause:N\`.
 
 ## How addresses are looked up
 
-Return addresses are not the call instruction, so they are mapped back before lookup:
+- **Frame 0** is the faulting instruction. ESP-IDF prints it in the Backtrace line as PC minus 3, so the exact PC register is used.
+- **Later Backtrace entries** are already call addresses (the chip converts them) and are looked up as printed, as \`idf.py monitor\` does.
+- **Raw return addresses** are moved back to the call: Xtensa \`((ra & 0x3FFFFFFF) | 0x40000000) - 3\`, ESP8266 \`ra - 3\`, RISC-V \`ra - 1\`.
+- **Stack scan** words are looked up exactly and are candidates, not proven frames.
 
-- **Frame 0** (PC, MEPC, epc1, or the abort PC) is the faulting instruction and is looked up as it is.
-- **Xtensa return address** (Backtrace entries after the first, and A0): the top two bits carry the windowed-call size, so they are replaced with \`0x40000000\` and the 3-byte call is backed up: \`site = ((ra & 0x3FFFFFFF) | 0x40000000) - 3\`.
-- **ESP8266 return address** (call0 ABI): \`site = ra - 3\`.
-- **RISC-V return address** (RA): \`site = ra - 1\`, which stays inside the 2- or 4-byte call.
-- **Stack-dump candidates** are looked up at their exact value and labelled as candidates, because they may be data or stale return addresses.
+C++ names are demangled to \`namespace::Class::method\`. Parameter types are left out and template arguments show as \`<>\`. A name the demangler does not understand is shown as it is in the ELF.
 
-Function names come from the ELF \`.symtab\` FUNC symbols: the nearest symbol at or below the address whose size covers it. An address past the end of a function's size shows \`??\`.
+## Limits
 
-File and line numbers come from DWARF \`.debug_line\`, versions 2 to 5, 32- and 64-bit DWARF, including the DWARF 5 directory and file entry formats (\`line_strp\`, \`strp\`, \`string\`, \`udata\`, \`data1/2/4/8/16\`, \`block\`). Sequences that start at address 0 (sections removed by \`--gc-sections\`) are dropped.
-
-## Limits (read these before trusting a result)
-
-- **Multi-core dumps:** only the first register dump and the first Backtrace line are read. A crash on core 1 that prints both cores is decoded for the first dump only.
-- **Line info needs debug info.** Build with \`-g\`. Without \`.debug_line\` you get function names only, and the notes say so.
-- **Unsupported DWARF** (strx and addrx forms, compressed debug sections, DWARF below 2 or above 5) falls back to function names only. The note names the construct.
-- **VLIW op_index** is not modelled. ESP targets are not VLIW, so this does not matter for them.
-- **Stripped ELF:** if \`.symtab\` was removed there are no function names. The decoder says so.
-- **Architecture mismatch:** an ESP8266 or Xtensa crash decoded against a RISC-V ELF (or the reverse) prints a warning. The names will be wrong in that case.
-- **No stack unwinding.** The decoder does not walk the stack itself. It shows the frames the chip printed, plus candidates from the dump. A corrupted stack gives an incomplete backtrace, and the decoder cannot repair it.
-- **Serial capture** only fills while the shared serial port is connected, and only holds the last 200,000 characters.
-- **Not tested on hardware in this app.** The decoder is verified against crafted ELF images and crash text written to ESP-IDF and ESP8266 SDK output formats. Compare a real crash from your own build with \`idf.py monitor\` before relying on it for a release.
+- **No stack unwinding.** You see the frames the chip printed, plus candidates from a stack dump. RISC-V panics print no Backtrace line, so you get MEPC, RA and candidates.
+- **No source code view.** File and line are shown; open the file in your editor.
+- **Line info needs debug info** (\`-g\`). DWARF 2 to 5 is read; compressed debug sections and some forms fall back to function names, and *Notes* says so.
+- **Stripped ELF:** no symbol table means no function names.
+- **Serial buffer:** last 200,000 characters, only while the tool is open and the port connected.
+- **Not tested against a physical board in this app.** It is checked with test ELF files and crash text in the ESP-IDF and ESP8266 formats. Compare one crash from your build with \`idf.py monitor\` before relying on it.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | What to do |
 |---|---|---|
-| Every address shows \`??\` | ELF from a different build, or stripped | Use the \`.elf\` from the exact build that crashed |
-| Names but no file:line | No \`-g\`, or unsupported DWARF | Rebuild with debug info; read the note for the reason |
-| "architecture mismatch" note | ELF is for another chip | Load the ELF for the chip that crashed |
-| "No ESP panic markers" | Text is only a log line, or the block was cut | Copy the whole block from the Guru Meditation line to the end |
-| Serial button finds nothing | Port not connected when the crash happened | Connect before reproducing the crash, or paste the text |
-| Frames after \`|<-CORRUPTED\` look wrong | The stack was overwritten | Trust only the frames before the marker |
+| Names are nonsense or \`??\` | ELF from another build | Use the \`.elf\` of the exact build that crashed |
+| Names but no file:line | Built without \`-g\` | Rebuild with debug info; see *Notes* |
+| Lamp says *Wrong ELF* | ELF is for the other chip family | Open the ELF for the chip that crashed |
+| *Not a crash dump* | Only ordinary log lines were pasted | Copy from the Guru Meditation or Exception line to the end |
+| Serial button finds nothing | Tool closed or port not connected at the crash | Connect first, then reproduce |
+| Frames after *CORRUPTED* look wrong | The stack was overwritten | Trust only the frames before it |
 
 ## Related tools
 
-- **Terminal & Console:** the source of most crash text. This tool's serial buffer is the same shared port the console uses.
-- **ELF / Map Size Analyzer:** the same ELF, for FLASH and RAM budgets.
-- **Firmware Flasher:** for re-flashing the build that matches the ELF you are decoding.
-- **Silicon Memory Dump:** reads eFuse and flash from a live chip, useful when the crash may come from a bad partition or image.
+- **Terminal & Console:** the same serial port, for watching the log live.
+- **ELF / Map Size Analyzer:** FLASH and RAM use of the same ELF.
+- **Firmware Flasher:** put the matching build back on the board.
 `,
 };

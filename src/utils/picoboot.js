@@ -8,15 +8,13 @@
  *   3. a zero-length ACK in the reverse direction of the data phase.
  *
  * Constants come from the pico-sdk boot_picoboot_headers (picoboot.h, picoboot_constants.h).
- * The ACK direction and the RP2040 REBOOT arguments are taken from the picotool design and are
- * NOT verified against real hardware yet (see the Picoboot workbench wiki article).
+ * The ACK direction, the RP2040 REBOOT arguments, the flash size probe and the binary_info layout
+ * are taken from the picotool / pico-sdk design and are NOT verified against real hardware yet (see the Picoboot workbench wiki article).
  *
  * This module has no React code. The transport only needs a WebUSB-like object with
  * transferOut(endpoint, data), transferIn(endpoint, length), controlTransferOut(setup) and
  * claimInterface/open helpers, so Vitest can drive it with a fake device.
  */
-import { parseUF2 } from './firmwareParser';
-
 export const PICOBOOT_MAGIC = 0x431fd10b;
 export const PICOBOOT_RESET_REQUEST = 0x41; // vendor, interface-recipient OUT control request
 export const PICOBOOT_CMD = Object.freeze({
@@ -166,18 +164,128 @@ export function planFlashWrite(data, flashOffset, { sector = FLASH_SECTOR_SIZE, 
   };
 }
 
-/**
- * Convert a UF2 file to a flash image. UF2 target addresses must lie in flash (>= XIP_BASE).
- * Returns the bytes plus the offset from XIP_BASE where they belong. Gaps between blocks are 0xFF.
- */
-export function uf2ToFlashImage(buffer) {
-  const parsed = parseUF2(buffer);
-  if (parsed.size === 0) throw new PicobootError('UF2 file contains no data blocks');
-  const flashEnd = XIP_BASE + MAX_FLASH_WINDOW;
-  if (parsed.startAddress < XIP_BASE || parsed.startAddress + parsed.size > flashEnd) {
-    throw new PicobootError(`UF2 target 0x${parsed.startAddress.toString(16)} is outside the flash window 0x${XIP_BASE.toString(16)}-0x${flashEnd.toString(16)} (RAM images are not supported)`);
+export const UF2_FAMILIES = Object.freeze({
+  0xe48bff56: 'RP2040',
+  0xe48bff57: 'ABSOLUTE',
+  0xe48bff58: 'DATA',
+  0xe48bff59: 'RP2350 Arm-S',
+  0xe48bff5a: 'RP2350 RISC-V',
+  0xe48bff5b: 'RP2350 Arm-NS',
+});
+const FAMILY_RP2040 = 0xe48bff56;
+const FAMILY_ABSOLUTE = 0xe48bff57;
+const E10_BLOCK_ADDRESS = 0x10ffff00; // RP2350-E10 workaround block that SDK-built UF2 files carry
+
+export const familyName = (id) => (id == null ? 'no family id' : UF2_FAMILIES[id] ?? `unknown (0x${id.toString(16).padStart(8, '0')})`);
+
+/** Whether blocks of these UF2 families belong on this chip. A file without a family id is allowed. */
+export function familyMatchesChip(chip, families) {
+  if (!chip || !families?.length) return true;
+  if (chip === 'RP2040') return families.every((f) => f === FAMILY_RP2040);
+  return families.every((f) => f !== FAMILY_RP2040 && UF2_FAMILIES[f] !== undefined);
+}
+
+/** Join blocks that touch or overlap into contiguous segments; a later block wins an overlap. */
+function mergeSegments(blocks) {
+  const groups = [];
+  for (const b of [...blocks].sort((x, y) => x.offset - y.offset)) {
+    const g = groups[groups.length - 1];
+    if (g && b.offset <= g.end) {
+      g.end = Math.max(g.end, b.offset + b.data.length);
+      g.blocks.push(b);
+    } else {
+      groups.push({ offset: b.offset, end: b.offset + b.data.length, blocks: [b] });
+    }
   }
-  return { data: parsed.data, flashOffset: parsed.startAddress - XIP_BASE, familyId: parsed.familyId };
+  return groups.map((g) => {
+    const data = new Uint8Array(g.end - g.offset).fill(0xff);
+    for (const b of g.blocks.sort((x, y) => x.order - y.order)) data.set(b.data, b.offset - g.offset);
+    return { offset: g.offset, data };
+  });
+}
+
+/**
+ * Read a UF2 file into flash segments (offsets from XIP_BASE). Blocks flagged "not main flash" and
+ * the RP2350-E10 workaround block are left out. Targets outside flash are refused.
+ */
+export function parseUf2Flash(buffer) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length === 0 || bytes.length % 512 !== 0) {
+    throw new PicobootError(`Invalid UF2 file: ${bytes.length} bytes is not a whole number of 512-byte blocks`);
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const blocks = [];
+  for (let at = 0; at < bytes.length; at += 512) {
+    const where = `UF2 block ${at / 512} (file offset 0x${at.toString(16)})`;
+    if (dv.getUint32(at, true) !== 0x0a324655 || dv.getUint32(at + 4, true) !== 0x9e5d5157 || dv.getUint32(at + 508, true) !== 0x0ab16f30) {
+      throw new PicobootError(`${where}: magic number mismatch`);
+    }
+    const flags = dv.getUint32(at + 8, true);
+    if (flags & 0x1) continue; // not main flash
+    const address = dv.getUint32(at + 12, true);
+    const size = dv.getUint32(at + 16, true);
+    if (size === 0 || size > 476) throw new PicobootError(`${where}: invalid payload size ${size}`);
+    const family = flags & 0x2000 ? dv.getUint32(at + 28, true) : null;
+    blocks.push({ address, family, data: bytes.subarray(at + 32, at + 32 + size), order: blocks.length });
+  }
+  const others = blocks.some((b) => b.family !== FAMILY_ABSOLUTE);
+  const used = blocks.filter((b) => !(others && b.family === FAMILY_ABSOLUTE && b.address === E10_BLOCK_ADDRESS));
+  if (used.length === 0) throw new PicobootError('UF2 file contains no data blocks');
+  const flashEnd = XIP_BASE + MAX_FLASH_WINDOW;
+  for (const b of used) {
+    if (b.address < XIP_BASE || b.address + b.data.length > flashEnd) {
+      throw new PicobootError(`UF2 target 0x${b.address.toString(16)} is outside the flash window 0x${XIP_BASE.toString(16)}-0x${flashEnd.toString(16)} (RAM images are not supported)`);
+    }
+  }
+  return {
+    segments: mergeSegments(used.map((b) => ({ offset: b.address - XIP_BASE, data: b.data, order: b.order }))),
+    families: [...new Set(used.map((b) => b.family).filter((f) => f !== null))],
+    blocks: used.length,
+    skipped: bytes.length / 512 - used.length,
+  };
+}
+
+/** A UF2 file as one flat image: bytes plus their offset from XIP_BASE. Gaps between blocks are 0xFF. */
+export function uf2ToFlashImage(buffer) {
+  const parsed = parseUf2Flash(buffer);
+  const first = parsed.segments[0].offset;
+  const last = parsed.segments[parsed.segments.length - 1];
+  const data = new Uint8Array(last.offset + last.data.length - first).fill(0xff);
+  for (const s of parsed.segments) data.set(s.data, s.offset - first);
+  return { data, flashOffset: first, familyId: parsed.families[0] ?? 0 };
+}
+
+/**
+ * Plan a write of several segments. Only sectors that hold data are erased, so a UF2 with two
+ * far-apart regions leaves the flash between them alone.
+ */
+export function planFlashSegments(segments) {
+  if (!segments?.length) throw new PicobootError('Nothing to write: image is empty');
+  const sectors = []; // merged erase ranges
+  const pages = [];
+  segments.forEach((seg, order) => {
+    const p = planFlashWrite(seg.data, seg.offset);
+    const end = p.eraseStart + p.eraseSize;
+    const prev = sectors[sectors.length - 1];
+    if (prev && p.eraseStart <= prev.start + prev.size) prev.size = Math.max(prev.size, end - prev.start);
+    else sectors.push({ start: p.eraseStart, size: p.eraseSize });
+    // Page ranges may overlap when two segments share a page, so overlay the real bytes.
+    pages.push({ offset: p.writeStart, data: new Uint8Array(p.image.length).fill(0xff), order });
+  });
+  const writes = mergeSegments(pages).map((w) => {
+    for (const seg of segments) {
+      if (seg.offset >= w.offset && seg.offset < w.offset + w.data.length) w.data.set(seg.data, seg.offset - w.offset);
+    }
+    return w;
+  });
+  const sum = (list, f) => list.reduce((n, x) => n + f(x), 0);
+  return {
+    erases: sectors,
+    writes,
+    eraseBytes: sum(sectors, (x) => x.size),
+    writeBytes: sum(writes, (x) => x.data.length),
+    dataBytes: sum(segments, (x) => x.data.length),
+  };
 }
 
 /** Offset/length to a hex-friendly label, e.g. "0x000000 - 0x0001ff". */
@@ -191,91 +299,250 @@ export function formatRange(offset, length) {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * pico-sdk binary_info: a header in flash holds pointers to the start and end of a table of
- * pointers to binary_info entries. The entry structs (core {u16 type, u16 tag}, then type-specific
- * fields) follow structure.h. The header marker and layout below are as recalled from the pico-sdk
- * and are NOT verified against a real binary; treat parsed results as best effort.
+ * pico-sdk binary_info. crt0 places a five-word header near the start of the image:
+ *   marker_start, table start, table end, RAM copy table, marker_end
+ * The table holds pointers to entries ({u16 type, u16 tag} then type-specific fields).
+ * Layout and ids follow structure.h as recalled; not verified against a real binary.
  */
 export const BINARY_INFO_MARKER_START = 0x7188ebf2;
+export const BINARY_INFO_MARKER_END = 0xe71aa390;
 export const BINARY_INFO_TYPE = Object.freeze({
   ID_AND_INT: 5,
   ID_AND_STRING: 6,
+  PINS_WITH_FUNC: 8,
+  PINS_WITH_NAME: 9,
 });
+export const BINARY_INFO_ID = Object.freeze({
+  name: 0x02031c86,
+  version: 0x11a9bc3a,
+  buildDate: 0x9da22254,
+  binaryEnd: 0x68f465de,
+  url: 0x1856239a,
+  description: 0xb6a07c19,
+  feature: 0xa1f4b453,
+  attribute: 0x4275f0d3,
+  sdkVersion: 0x5360b3ab,
+  board: 0xb63cffbb,
+  boot2: 0x7f8882e1,
+});
+
+const PIN_FUNCTIONS = {
+  RP2040: ['XIP', 'SPI', 'UART', 'I2C', 'PWM', 'SIO', 'PIO0', 'PIO1', 'CLOCK', 'USB'],
+  RP2350: ['HSTX', 'SPI', 'UART', 'I2C', 'PWM', 'SIO', 'PIO0', 'PIO1', 'PIO2', 'CLOCK', 'USB', 'UART AUX'],
+};
 
 /** Tag is two ASCII characters packed as BINARY_INFO_MAKE_TAG(c1, c2): c1 low byte, c2 high byte. */
 export function binaryInfoTagString(tag) {
   return String.fromCharCode(tag & 0xff, (tag >> 8) & 0xff);
 }
 
-function readCString(bytes, offset, max = 256) {
-  let s = '';
-  for (let i = 0; i < max && offset + i < bytes.length; i++) {
-    const c = bytes[offset + i];
-    if (c === 0) break;
-    s += c >= 0x20 && c < 0x7f ? String.fromCharCode(c) : '?';
+/** Decode a PINS_WITH_FUNC word: 3 bits encoding, 4 bits function, then 5-bit GPIO numbers. */
+export function decodePinsWithFunc(word) {
+  const kind = word & 7;
+  const func = (word >>> 3) & 0xf;
+  const pins = [];
+  if (kind === 1) { // range: low, high
+    for (let p = (word >>> 7) & 0x1f; p <= ((word >>> 12) & 0x1f); p++) pins.push(p);
+  } else if (kind === 2) { // list; a repeated pin ends it
+    let rest = word >>> 7;
+    let last = -1;
+    for (let i = 0; i < 5; i++) {
+      const p = rest & 0x1f;
+      if (p === last) break;
+      pins.push(p);
+      last = p;
+      rest >>>= 5;
+    }
   }
-  return s;
+  return { func, pins };
+}
+
+/** One row per GPIO from the pin entries of a parsed table. */
+export function binaryInfoPins(entries, chip = 'RP2040') {
+  const byPin = new Map();
+  const row = (pin) => {
+    if (!byPin.has(pin)) byPin.set(pin, { pin, func: '', labels: [] });
+    return byPin.get(pin);
+  };
+  for (const e of entries) {
+    if (e.pinsWithFunc !== undefined) {
+      const { func, pins } = decodePinsWithFunc(e.pinsWithFunc);
+      pins.forEach((p) => { row(p).func = (PIN_FUNCTIONS[chip] ?? PIN_FUNCTIONS.RP2040)[func] ?? `function ${func}`; });
+    } else if (e.pinMask !== undefined) {
+      const labels = (e.label || '').split('|'); // one label for all pins, or one per pin in order
+      let n = 0;
+      for (let p = 0; p < 32; p++) {
+        if (!((e.pinMask >>> p) & 1)) continue;
+        const label = labels[Math.min(n++, labels.length - 1)];
+        if (label) row(p).labels.push(label);
+      }
+    }
+  }
+  return [...byPin.values()].sort((a, b) => a.pin - b.pin);
+}
+
+/** Reader over an in-memory image: returns `length` bytes at `offset`, or null when not held. */
+export function imageReader(segments) {
+  return (offset, length) => {
+    const s = segments.find((x) => offset >= x.offset && offset + length <= x.offset + x.data.length);
+    return s ? s.data.subarray(offset - s.offset, offset - s.offset + length) : null;
+  };
 }
 
 /**
  * Parse binary_info from a flash image read starting at XIP_BASE (bytes[0] = flash 0x10000000).
- * Returns { found, headerOffset, entries: [{ type, tag, tagText, id?, value?, text? , raw? }], program }.
- * Entries of type PINS_* and other types are returned with `raw: true` (not decoded).
+ * `readAt(offset, length)` supplies anything past `bytes`, e.g. a table near the end of a large program.
+ * Returns { found, headerOffset, entries, program }. Entry types it does not decode are `raw: true`.
  */
-export function parseBinaryInfo(bytes, { base = XIP_BASE, maxEntries = 256 } = {}) {
+export function parseBinaryInfo(bytes, { base = XIP_BASE, maxEntries = 256, readAt } = {}) {
   const result = { found: false, headerOffset: -1, entries: [], program: {} };
-  if (!(bytes instanceof Uint8Array) || bytes.length < 16) return result;
+  if (!(bytes instanceof Uint8Array) || bytes.length < 20) return result;
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
   let header = -1;
-  for (let off = 0; off + 16 <= bytes.length; off += 4) {
-    if (dv.getUint32(off, true) === BINARY_INFO_MARKER_START) { header = off; break; }
+  for (let off = 0; off + 20 <= bytes.length; off += 4) {
+    if (dv.getUint32(off, true) === BINARY_INFO_MARKER_START && dv.getUint32(off + 16, true) === BINARY_INFO_MARKER_END) { header = off; break; }
   }
   if (header < 0) return result;
+  result.found = true;
+  result.headerOffset = header;
 
-  const startPtr = dv.getUint32(header + 8, true);
-  const endPtr = dv.getUint32(header + 12, true);
-  const tableStart = startPtr - base;
-  const tableEnd = endPtr - base;
-  if (startPtr < base || endPtr <= startPtr || tableEnd > bytes.length) {
-    return { ...result, found: true, headerOffset: header };
+  const local = imageReader([{ offset: 0, data: bytes }]);
+  const get = (offset, length) => (offset < 0 ? null : local(offset, length) ?? readAt?.(offset, length) ?? null);
+  const view = (offset, length) => {
+    const b = get(offset, length);
+    return b ? new DataView(b.buffer, b.byteOffset, b.byteLength) : null;
+  };
+  const u32at = (offset) => view(offset, 4)?.getUint32(0, true);
+
+  // Pointers into RAM (initialised data) are mapped back to their flash source through crt0's copy table.
+  const copies = [];
+  const tablePtr = dv.getUint32(header + 12, true);
+  for (let i = 0; i < 16 && tablePtr >= base; i++) {
+    const at = tablePtr - base + i * 12;
+    const source = u32at(at);
+    if (!source) break;
+    copies.push({ source, start: u32at(at + 4), end: u32at(at + 8) });
   }
+  const flashOffset = (ptr) => {
+    const c = copies.find((x) => ptr >= x.start && ptr < x.end);
+    return (c ? c.source + (ptr - c.start) : ptr) - base;
+  };
+  const cstring = (ptr) => {
+    let s = '';
+    const start = flashOffset(ptr);
+    for (let i = 0; i < 256; i++) {
+      const b = get(start + i, 1);
+      if (!b || b[0] === 0) break;
+      s += b[0] >= 0x20 && b[0] < 0x7f ? String.fromCharCode(b[0]) : '?';
+    }
+    return s;
+  };
+
+  const startPtr = dv.getUint32(header + 4, true);
+  const endPtr = dv.getUint32(header + 8, true);
+  if (startPtr < base || endPtr <= startPtr) return result;
 
   const count = Math.min(maxEntries, Math.floor((endPtr - startPtr) / 4));
   for (let i = 0; i < count; i++) {
-    const ptr = dv.getUint32(tableStart + i * 4, true);
-    const at = ptr - base;
-    if (ptr < base || at + 4 > bytes.length) continue;
-    const type = dv.getUint16(at, true);
-    const tag = dv.getUint16(at + 2, true);
+    const ptr = u32at(startPtr - base + i * 4);
+    if (ptr === undefined) continue;
+    const at = flashOffset(ptr);
+    const core = view(at, 4);
+    if (!core) continue;
+    const type = core.getUint16(0, true);
+    const tag = core.getUint16(2, true);
     const entry = { type, tag, tagText: binaryInfoTagString(tag) };
-    if (type === BINARY_INFO_TYPE.ID_AND_INT && at + 12 <= bytes.length) {
-      entry.id = dv.getUint32(at + 4, true);
-      entry.value = dv.getInt32(at + 8, true);
-    } else if (type === BINARY_INFO_TYPE.ID_AND_STRING && at + 12 <= bytes.length) {
-      entry.id = dv.getUint32(at + 4, true);
-      const sp = dv.getUint32(at + 8, true);
-      entry.text = sp >= base && sp - base < bytes.length ? readCString(bytes, sp - base) : '';
+    const a = u32at(at + 4);
+    const b = view(at + 8, 4);
+    if (type === BINARY_INFO_TYPE.ID_AND_INT && b) {
+      entry.id = a;
+      entry.value = b.getInt32(0, true);
+    } else if (type === BINARY_INFO_TYPE.ID_AND_STRING && b) {
+      entry.id = a;
+      entry.text = cstring(b.getUint32(0, true));
+    } else if (type === BINARY_INFO_TYPE.PINS_WITH_FUNC && a !== undefined) {
+      entry.pinsWithFunc = a;
+    } else if (type === BINARY_INFO_TYPE.PINS_WITH_NAME && b) {
+      entry.pinMask = a;
+      entry.label = cstring(b.getUint32(0, true));
     } else {
       entry.raw = true;
     }
     result.entries.push(entry);
   }
 
-  result.found = true;
-  result.headerOffset = header;
   result.program = summarizeBinaryInfo(result.entries);
   return result;
 }
 
-/**
- * Pick the entries that are most likely the program identity. Only the 'RP' tag (reserved for
- * Raspberry Pi use) is trusted; string entries are listed as-is so the user can read them.
- */
+/** The program identity from the entries. Only the 'RP' tag (reserved for Raspberry Pi use) is trusted. */
 export function summarizeBinaryInfo(entries) {
-  const strings = entries.filter((e) => e.text !== undefined && e.tagText === 'RP').map((e) => e.text);
-  const ints = entries.filter((e) => e.value !== undefined && e.tagText === 'RP');
-  return { strings, ints, pinEntries: entries.filter((e) => e.raw).length };
+  const rp = entries.filter((e) => e.tagText === 'RP');
+  const texts = rp.filter((e) => e.text !== undefined);
+  const one = (id) => texts.find((e) => e.id === id)?.text ?? null;
+  const all = (id) => texts.filter((e) => e.id === id).map((e) => e.text);
+  const end = rp.find((e) => e.id === BINARY_INFO_ID.binaryEnd && e.value !== undefined);
+  return {
+    name: one(BINARY_INFO_ID.name),
+    version: one(BINARY_INFO_ID.version),
+    buildDate: one(BINARY_INFO_ID.buildDate),
+    description: one(BINARY_INFO_ID.description),
+    url: one(BINARY_INFO_ID.url),
+    sdkVersion: one(BINARY_INFO_ID.sdkVersion),
+    board: one(BINARY_INFO_ID.board),
+    boot2: one(BINARY_INFO_ID.boot2),
+    features: all(BINARY_INFO_ID.feature),
+    attributes: all(BINARY_INFO_ID.attribute),
+    binaryEnd: end ? end.value >>> 0 : null,
+    strings: texts.map((e) => e.text),
+    ints: rp.filter((e) => e.value !== undefined),
+    pinEntries: entries.filter((e) => e.pinsWithFunc !== undefined || e.pinMask !== undefined).length,
+    otherEntries: entries.filter((e) => e.raw).length,
+  };
+}
+
+/**
+ * parseBinaryInfo against a device: `head` is the start of flash, `read(offset, length)` fetches more
+ * as the parser asks for it, in 4 KB blocks.
+ */
+export async function loadBinaryInfo(head, read) {
+  const size = FLASH_SECTOR_SIZE;
+  const cache = new Map();
+  for (let round = 0; ; round++) {
+    const missing = new Set();
+    const readAt = (offset, length) => {
+      if (offset + length > MAX_FLASH_WINDOW) return null;
+      const out = new Uint8Array(length);
+      let ok = true;
+      for (let done = 0; done < length;) {
+        const at = offset + done;
+        const block = Math.floor(at / size);
+        const n = Math.min(length - done, size - (at % size));
+        const held = cache.get(block);
+        if (held) out.set(held.subarray(at % size, (at % size) + n), done);
+        else { missing.add(block); ok = false; }
+        done += n;
+      }
+      return ok ? out : null;
+    };
+    const info = parseBinaryInfo(head, { readAt });
+    if (!missing.size || round >= 8 || cache.size >= 64) return info;
+    for (const block of missing) cache.set(block, await read(block * size, size));
+  }
+}
+
+/**
+ * Stack pointer and reset vector of the program in flash. RP2040 images built with the pico-sdk
+ * start with the 256-byte second-stage bootloader, so the vector table is at 0x100 there.
+ */
+export function readVectors(head, chip) {
+  const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  const at = (offset) => ({ offset, sp: dv.getUint32(offset, true), reset: dv.getUint32(offset + 4, true) });
+  const plausible = (v) => v.sp >= 0x20000000 && v.sp <= 0x20082000 && (v.reset >>> 24) === 0x10;
+  const order = chip === 'RP2040' && head.length >= 0x108 ? [at(0x100), at(0)] : [at(0)];
+  const v = order.find(plausible) ?? order[0];
+  return { ...v, spInRam: v.sp >= 0x20000000 && v.sp <= 0x20082000, resetInFlash: (v.reset >>> 24) === 0x10 };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -422,4 +689,116 @@ export class PicobootConnection {
     }
     return { disconnectedAfterCommand: false };
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Flash jobs (offsets are from XIP_BASE; `conn` is a PicobootConnection)
+// ---------------------------------------------------------------------------------------------
+
+const ERASE_STEP = 64 * 1024;
+
+/** Read `length` bytes at flash offset `offset` in READ_CHUNK_SIZE pieces. */
+export async function readFlash(conn, offset, length, onProgress) {
+  const out = new Uint8Array(length);
+  for (let done = 0; done < length; done += READ_CHUNK_SIZE) {
+    const n = Math.min(READ_CHUNK_SIZE, length - done);
+    const part = await conn.read(XIP_BASE + offset + done, n);
+    if (!part || part.length !== n) throw new PicobootError(`Short read at 0x${(offset + done).toString(16)}: got ${part?.length ?? 0} of ${n}`);
+    out.set(part, done);
+    onProgress?.(done + n, length);
+  }
+  return out;
+}
+
+/**
+ * Flash size from address wrap-around, as picotool guesses it: smaller flash repeats through the
+ * XIP window, so the first two pages show up again. Returns 0 when it cannot tell (blank flash).
+ */
+export async function detectFlashSize(conn) {
+  const length = 2 * FLASH_PAGE_SIZE;
+  const same = (a, b) => a.every((v, i) => v === b[i]);
+  const first = await readFlash(conn, 0, length);
+  if (same(first.subarray(0, FLASH_PAGE_SIZE), first.subarray(FLASH_PAGE_SIZE))) return 0;
+  let size = MAX_FLASH_WINDOW / 2;
+  for (; size >= 16 * FLASH_PAGE_SIZE; size /= 2) {
+    if (!same(await readFlash(conn, size, length), first)) break;
+  }
+  return size * 2;
+}
+
+/** A range widened to whole 4 KB sectors. */
+export function sectorRange(offset, length) {
+  if (!Number.isInteger(offset) || !Number.isInteger(length) || offset < 0 || length <= 0) throw new PicobootError('Enter an offset and a length greater than zero');
+  const start = Math.floor(offset / FLASH_SECTOR_SIZE) * FLASH_SECTOR_SIZE;
+  const size = Math.ceil((offset + length) / FLASH_SECTOR_SIZE) * FLASH_SECTOR_SIZE - start;
+  if (start + size > MAX_FLASH_WINDOW) throw new PicobootError('Range runs past 16 MB');
+  return { start, size };
+}
+
+/** Run a job that needs flash in command mode, then put XIP back even when it fails. */
+async function outsideXip(conn, onWarn, job) {
+  try {
+    await conn.exitXip();
+    await job();
+  } finally {
+    try { await conn.enterCmdXip(); } catch (e) { onWarn?.(`Could not restore XIP mode: ${e.message}`); }
+  }
+}
+
+async function eraseRanges(conn, ranges, onProgress) {
+  const total = ranges.reduce((n, r) => n + r.size, 0);
+  let done = 0;
+  onProgress?.(0, total);
+  for (const r of ranges) {
+    for (let at = 0; at < r.size; at += ERASE_STEP) {
+      const n = Math.min(ERASE_STEP, r.size - at);
+      await conn.flashErase(XIP_BASE + r.start + at, n);
+      done += n;
+      onProgress?.(done, total);
+    }
+  }
+}
+
+export function eraseFlash(conn, ranges, { onProgress, onWarn } = {}) {
+  return outsideXip(conn, onWarn, () => eraseRanges(conn, ranges, onProgress));
+}
+
+/** Erase the sectors of a plan and program its pages. */
+export function programFlash(conn, plan, { onErase, onProgram, onWarn } = {}) {
+  return outsideXip(conn, onWarn, async () => {
+    await eraseRanges(conn, plan.erases, onErase);
+    let done = 0;
+    onProgram?.(0, plan.writeBytes);
+    for (const w of plan.writes) {
+      for (let at = 0; at < w.data.length; at += WRITE_CHUNK_SIZE) {
+        const part = w.data.subarray(at, Math.min(at + WRITE_CHUNK_SIZE, w.data.length));
+        await conn.write(XIP_BASE + w.offset + at, part);
+        done += part.length;
+        onProgram?.(done, plan.writeBytes);
+      }
+    }
+  });
+}
+
+/** Compare flash with segments. Returns { total, mismatches, first } (first = flash offset or -1). */
+export async function compareFlash(conn, segments, onProgress) {
+  const total = segments.reduce((n, s) => n + s.data.length, 0);
+  let before = 0;
+  let mismatches = 0;
+  let first = -1;
+  for (const s of segments) {
+    const back = await readFlash(conn, s.offset, s.data.length, (done) => onProgress?.(before + done, total));
+    for (let i = 0; i < s.data.length; i++) {
+      if (back[i] !== s.data[i]) { mismatches++; if (first < 0) first = s.offset + i; }
+    }
+    before += s.data.length;
+  }
+  return { total, mismatches, first };
+}
+
+/** Parse "0x1000" or "4096" (decimal). Returns null when invalid. */
+export function parseNum(s) {
+  const t = String(s).trim();
+  if (/^0x[0-9a-f]+$/i.test(t)) return parseInt(t.slice(2), 16);
+  return /^\d+$/.test(t) ? parseInt(t, 10) : null;
 }

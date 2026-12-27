@@ -365,7 +365,7 @@ describe('entropy', () => {
 
   it('auto block size keeps the block count near 2048', () => {
     expect(autoBlockSize(16 * 1024 * 1024)).toBe(8192);
-    expect(autoBlockSize(1000)).toBe(256);
+    expect(autoBlockSize(1000)).toBe(1024);
   });
 });
 

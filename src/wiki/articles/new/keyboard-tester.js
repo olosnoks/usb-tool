@@ -3,112 +3,135 @@ export default {
   toolId: 'keyboard-tester',
   category: 'utilities',
   title: 'Keyboard Tester & VIA Configurator — key events, rollover, chatter and VIA keymaps',
-  summary: 'Test any keyboard in the browser with no hardware: see which keys register, log events, check rollover and chatter. With a VIA-enabled keyboard over WebHID, read and edit its keymap and run a live switch-matrix test.',
-  tags: ['keyboard', 'keyboard tester', 'VIA', 'QMK', 'WebHID', 'keymap', 'rollover', 'NKRO', '6KRO', 'chatter', 'key matrix', 'keycode'],
-  readTime: '6 min read',
+  summary: 'Test any keyboard in the browser (held and tested keys, rollover, chatter, timed event log) and, with a VIA keyboard over WebHID, view its keymap on the real layout, change single keys and test the switch matrix.',
+  tags: ['keyboard', 'keyboard tester', 'VIA', 'QMK', 'WebHID', 'keymap', 'rollover', 'NKRO', '6KRO', 'chatter', 'ISO', 'ANSI', '60%', 'TKL', 'keycode picker', 'key matrix', 'keycode'],
+  readTime: '7 min read',
   content: `
 # Keyboard Tester & VIA Configurator
 
-The **Keyboard Tester** is two tools in one window.
+A keyboard test page and a keymap configurator in one window. It stands in for an online key tester plus a VIA-style configurator.
 
-1. **Key tester.** Runs entirely in the browser. It shows which keys your browser receives. It needs no device and no permission prompt.
-2. **VIA panel.** Talks to a VIA-enabled keyboard over **WebHID**. It reads and writes the keymap, decodes QMK keycodes and polls the switch matrix.
+- **Key test** runs entirely in the browser. It shows the keys your browser receives. No device or permission is needed.
+- **Keymap** and **Matrix** talk to a VIA-enabled keyboard over WebHID.
 
-Nothing is simulated. The key tester only reports events you press. The VIA panel only shows bytes the keyboard sends back.
+## What you need
 
-## Key tester
+- Key test: any keyboard and any modern browser.
+- Keymap and Matrix: Chrome or Edge over HTTPS or localhost, and a keyboard running VIA-enabled QMK firmware (raw HID usage page \`0xFF60\`, usage \`0x61\`). No driver is needed. Firefox and Safari have no WebHID.
+- No hardware: press **Sample device** to fill all three views with made-up data. While it is on, a "Simulated data" notice is shown, the lamp reads SAMPLE, and everything that would talk to a keyboard is off.
 
-Click the grey test area to focus it, then press keys. The area captures every key, including Tab, so click outside it to stop. Browser and OS shortcuts (for example Ctrl+W or Alt+F4) may never reach the page at all.
+## Test every key
 
-- **Board.** An ANSI 104-key layout by default. Tick **TKL (no numpad)** for 87 keys. Tick **ISO layout** to add the ISO keys (IntlBackslash and the ISO hash key). The ISO shape is simplified: the key codes are correct, but the Enter key is not drawn tall.
-- **Colours.** Cyan means held now. Green means pressed at least once. Rose means a chatter flag. The small number on a key is its press count, and hovering a key shows the count too.
-- **Held now.** The keys currently down, in the order they were pressed.
-- **Event log.** The newest 150 of up to 300 events: type (down or up), \`code\` (the physical key, for example \`KeyA\` or \`NumpadEnter\`), \`key\` (the character or name the layout produced), location (standard, left, right or numpad), repeat (auto-repeat while held), and a timestamp in milliseconds from the page clock.
-- **Press counts.** Each real press is counted once. Auto-repeat is logged but never counted.
+1. Open the tool. The lamp reads **Click to test**.
 
-### Rollover
+![The key test before any key is pressed](/wiki/shots/keyboard-tester-start.png)
 
-The rollover figure is the most keys the browser reported as held at the same time. Hold 6 or more keys together to test it.
+2. Press **Start test** (or click the drawn keyboard) and press keys. The lamp reads **Listening**. Held keys are pink, and keys you have released stay green. Every key stays in the test, Tab included, so click outside the keyboard or press **Stop** to leave.
 
-- Fewer than 6 keys: the test is not conclusive yet.
-- Exactly 6: at least 6-key rollover (6KRO).
-- 7 or more: more than 6KRO, which is consistent with NKRO (N-key rollover).
+![Keys held in pink and keys already tested in green](/wiki/shots/keyboard-tester-listening.png)
 
-This test sees what the browser receives. A 6KRO board that ghosts (drops a key in a bad combination) looks the same as a dropped key here. Use the VIA matrix test below to look at the switch matrix directly.
+3. Choose the board that matches yours: **Full**, **TKL** or **60%**, and **ANSI** or **ISO**. The counter "Keys tested" follows the board you pick.
 
-### Chatter
+![A 60% ISO board selected](/wiki/shots/keyboard-tester-layout.png)
 
-Chatter is flagged when a key goes down again within the **chatter window** (default 20 ms, adjustable from 1 to 200 ms) of its own release. Flagged events show the gap in the log.
+Keys you press that are not drawn (F13, media keys) are listed under **Also seen**.
 
-This is measured from browser key events, not from the electrical signal, so it is an approximation. A genuinely fast double tap can be flagged if the window is set too wide. Keep the window small (5 to 15 ms) when hunting for real bounce.
+## Check rollover and chatter
 
-Press **RESET** to clear everything: pressed state, counts, chatter, rollover and the log.
+1. Hold six or more keys together and read **Most at once**. Fewer than 6 is inconclusive, 6 means at least 6-key rollover (6KRO), and 7 or more is consistent with N-key rollover (NKRO).
+2. Press each suspect key many times. A key that goes down again within the **Chatter** window of its own release turns amber and is counted. The default is 20 ms; type a whole number from 1 to 200. Use 5 to 15 ms when hunting real switch bounce, because a fast double tap can be flagged if the window is wide.
 
-## VIA panel
+The picture below is the sample device: E has bounced once and eight keys were held together.
 
-### Requirements
+![A chattering E key and the rollover figures in the sample](/wiki/shots/keyboard-tester-chatter.png)
 
-- Chrome or Edge (Chromium) over HTTPS or localhost. WebHID is not available in Firefox or Safari.
-- A keyboard running **VIA-enabled QMK firmware** with the VIA raw HID interface (usage page \`0xFF60\`, usage \`0x61\`). Keyboards without VIA are not listed in the device picker.
-- Click **OPEN VIA KEYBOARD** and choose the keyboard. The browser only lists devices from a click.
+3. Scroll to the **Event log** and the list of keys not yet tested. **Reset** clears everything.
 
-### What it reads on connect
+![Event log with timings and the keys still to test](/wiki/shots/keyboard-tester-log.png)
 
-- **VIA protocol version**, as a number (VIA protocol 13 is \`0x000D\`).
-- **Layer count** (\`dynamic_keymap_get_layer_count\`).
-- **Uptime** (\`get_keyboard_value\` with \`uptime\`), from the QMK timer in milliseconds. Use refresh to read it again.
-- **Layout options** (\`get_keyboard_value\` with \`layout_options\`), as a raw 32-bit value.
+| Column | Meaning |
+|---|---|
+| Type | down or up; auto-repeat is marked and never counted as a press |
+| Code | physical key, for example \`KeyA\` or \`NumpadEnter\` |
+| Key | the character or name your OS layout produced |
+| Side | standard, left, right or numpad |
+| Time ms | page clock |
+| + ms | time since the previous event |
+| Held ms | on a release, how long the key was down |
+| Flag | CHATTER and the gap in ms |
 
-### Keymap
+The log holds up to 300 events (the newest 150 are shown). It exists only in this window: it is not saved, sent, written to the Session Log or exported. It does show the characters of keys you press in the test area, so do not type a password there.
 
-Enter **rows** and **columns** (columns up to 32), or paste a VIA keyboard definition JSON and click **use matrix from definition**. Only \`matrix.rows\` and \`matrix.cols\` are read. The grid is drawn by matrix position, not by physical key shape.
+## Read a keymap
 
-**READ KEYMAP** reads every layer in 28-byte chunks (\`dynamic_keymap_get_buffer\`) and shows a byte progress count. Each cell shows the decoded label and the 16-bit hex code.
+1. Choose the **Keymap** view. Press **Load definition** and pick your keyboard's VIA definition JSON, or paste it. Rows, columns and the physical key shapes come from the file. Without a definition, type the rows and columns yourself and the keys are drawn as a grid by matrix position.
 
-Decoded keycodes:
+![A definition loaded before connecting](/wiki/shots/keyboard-tester-definition.png)
 
-- Basic keys: \`KC_A\`..\`KC_Z\`, \`KC_1\`..\`KC_0\`, \`KC_F1\`..\`KC_F24\`, editing and navigation keys, keypad keys, and modifiers \`KC_LCTL\`..\`KC_RGUI\`.
-- Modifier combinations on a basic key, such as \`LCTL(KC_A)\` or \`LCTL|LSFT(KC_A)\` (range \`0x0100\`-\`0x1FFF\`).
-- Mod-tap, \`MT(LSFT, KC_A)\` (range \`0x2000\`-\`0x3FFF\`).
-- Layer-tap, \`LT(2, KC_ENT)\` (range \`0x4000\`-\`0x4FFF\`).
-- Layer keys: \`MO(n)\`, \`DF(n)\`, \`TG(n)\`, \`OSL(n)\` and \`TT(n)\`.
+2. Press **Open VIA keyboard** and choose the keyboard in the browser's list, then press **Read keymap**. The picture shows the sample device after a read. The footer carries the VIA protocol version, layer count, uptime and layout options.
 
-Any other code (for example swap-hands, tap-dance or unicode keycodes) is shown as its hex value only, with no guessed name.
+![Layer 0 drawn as the physical keyboard](/wiki/shots/keyboard-tester-keymap.png)
 
-Select a cell to see its full label, its kind and its hex value. **Read this key from keyboard** reads that single key again.
+3. Choose a layer with the numbered buttons and click a key. The bar below the board shows its full name, hex code and kind. \`▽\` is a transparent key (\`KC_TRNS\`).
 
-### Writing a key
+![Layer 1 with a key selected](/wiki/shots/keyboard-tester-layer.png)
 
-Type a new keycode as a name (\`KC_A\`), hex (\`0x0004\`), or a layer key (\`MO(1)\`). The field shows what it means before you write.
+4. Optional: **Save keymap** downloads every layer as a JSON file, as a record to go back to. It holds the keyboard name, matrix size and keycode names, and nothing you typed. The tool cannot load it back into a keyboard.
 
-**Write to keyboard** asks you to confirm first, because the keyboard saves the change. After the write, the tool reads the key back from the keyboard and reports the value it got. A mismatch is shown as a warning. The set command's own reply only echoes what was sent, so it is not treated as proof.
+## Change one key
 
-### Live matrix test
+1. Click the key, then pick a new keycode from the tabs (Basic, Nav & edit, F keys, Numpad, Modifiers, Layers, Media, Special), or type it: \`KC_A\`, \`0x0004\`, \`MO(1)\`, \`LT(2, KC_ENT)\`, \`MT(LSFT, KC_A)\` or \`LCTL(KC_C)\`. Picking only fills the field.
 
-**start polling** reads the switch matrix state about every 150 ms and lights each switch position that is pressed now. Dark green cells were pressed at least once since the last **clear seen**.
+![A keycode picked from the Modifiers tab](/wiki/shots/keyboard-tester-pick.png)
 
-The matrix is read per row, in chunks sized by the column count. If the keyboard has locked its matrix readout (the secure lock in some firmware builds), it reports nothing pressed. A silent matrix on a locked board is not a dead switch.
+2. Press **Write to keyboard...**, check the position and code, then press **Confirm write**. The keyboard saves the change. The tool reads the key back and warns if it does not match. In sample mode Confirm write is disabled.
+
+![The confirmation before a key is written](/wiki/shots/keyboard-tester-confirm.png)
+
+To undo, write the old code back.
+
+## Test the switch matrix
+
+1. Choose the **Matrix** view, set the matrix size (or load the definition), open the keyboard and press **Start polling**.
+2. Press switches one at a time. Pink is pressed now and green was pressed since **Clear seen**. Press **Stop polling** when done.
+
+![The switch matrix in the sample](/wiki/shots/keyboard-tester-matrix.png)
+
+## Narrow windows
+
+In a narrow window the controls wrap and the board shrinks to fit.
+
+![The key test in a narrow window](/wiki/shots/keyboard-tester-narrow.png)
+
+## Decoded keycodes
+
+- Basic, editing, navigation, F1 to F24, numpad, modifier and media keys.
+- Modified keys such as \`LCTL|LSFT(KC_A)\`, mod-tap, layer-tap, and \`MO\`, \`TO\`, \`DF\`, \`TG\`, \`OSL\`, \`TT\`.
+- Anything else (tap dance, unicode, custom codes) is shown as hex with no guessed name.
+
+\`KC_MUTE\`, \`KC_VOLU\` and \`KC_VOLD\` mean the media codes (\`0x00A8\` to \`0x00AA\`), as in QMK. The keyboard-page volume codes show as \`KC_KB_MUTE\`, \`KC_KB_VOLUME_UP\` and \`KC_KB_VOLUME_DOWN\`.
 
 ## Limits
 
-- The key tester cannot see the physical matrix, only the browser's key events.
-- The keymap is grid-based. Physical key shapes from a VIA layout are not drawn.
-- Only the basic, modifier, mod-tap, layer-tap and layer keycodes above are decoded. Anything else shows hex.
-- The keymap storage order used for reads and writes (layer, then row, then column, 16-bit big-endian) follows the VIA convention. Check one known key after the first read.
-- Writes change the keyboard's saved keymap. Undo means writing the old value back. There is no bulk write or save-to-file yet.
-- Tested without hardware: the packet and parsing logic is unit-tested against a simulated keyboard that follows the firmware's byte layout. Real keyboards have not been exercised from this build.
+- The key test sees browser events, not electrical signals. Chatter is an approximation, and a ghosted key looks like a dropped one.
+- Some OS and browser shortcuts (Alt+F4, Ctrl+W) never reach the page. The Fn key is usually handled inside the keyboard and sends nothing.
+- The ISO board is simplified: the codes are right, but Enter is not drawn tall.
+- From a definition, only the default choice of each layout option is drawn, and encoders are not drawn.
+- One key is written at a time. There is no bulk write or restore, and no macro editing.
+- The VIA code is unit-tested against a simulated keyboard that follows the QMK byte layout. It has not been run against a physical keyboard from this build, so check one known key after your first read.
 
 ## Troubleshooting
 
-- **No VIA device in the picker.** The keyboard is not running VIA firmware, or another app has the raw HID interface open. Close other VIA or Vial tabs, then try again.
-- **"No VIA reply (timeout)".** The keyboard is not answering on the VIA interface. Reconnect the cable and reopen the device.
-- **"unhandled".** The firmware does not support that command, or VIA is disabled in the build.
-- **Keys missing in the key tester.** The page did not have focus, or the OS or a shortcut took the key first.
+- **No VIA device in the picker.** The firmware has no VIA support, or another app holds the interface. Close other VIA or Vial tabs and try again.
+- **"No VIA reply (timeout)".** Reconnect the cable and open the keyboard again.
+- **"unhandled".** The firmware does not support that command.
+- **The lamp reads Keyboard unplugged.** Plug it back in and press Open VIA keyboard.
+- **Keys are wrong or misplaced in the keymap.** The rows and columns do not match the board. Load its definition and read again.
+- **Keys missing in the key test.** Check the lamp reads Listening; otherwise the OS or a shortcut took the key.
 
 ## Related tools
 
-- **HID Inspector**: decodes any HID device's raw reports and descriptors.
-- **USB Descriptor Explorer**: shows the descriptors of the same keyboard.
-- **Logic Analyzer**: for checking matrix scan signals on a bench.
+- **HID Inspector**: raw reports and descriptors of any HID device.
+- **USB Descriptor Explorer**: the descriptors of the same keyboard.
 `,
 };

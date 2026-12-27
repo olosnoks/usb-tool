@@ -3,39 +3,131 @@ export default {
   toolId: 'binary-decoder',
   category: 'analysis',
   title: 'Binary Payload Decoder — Protobuf, CBOR, MessagePack, BSON and framing (offline)',
-  summary: 'Schema-less, offline decoder for serialized binary payloads: protobuf (like protoc --decode_raw), CBOR (RFC 8949), MessagePack and BSON, with byte offsets, auto-detection and COBS, COBS/R, SLIP and HDLC-style framing. Also encodes JSON to CBOR or MessagePack. Runs entirely in the browser.',
+  summary: 'Schema-less, offline inspector for serialized binary payloads with a linked field tree and hex view: protobuf (like protoc --decode_raw), CBOR (RFC 8949), MessagePack and BSON, with byte offsets, auto-detection and COBS, COBS/R, SLIP and HDLC-style framing. Also encodes JSON to CBOR or MessagePack. Runs entirely in the browser.',
   tags: ['Protobuf', 'protoc decode_raw', 'CBOR', 'RFC 8949', 'MessagePack', 'BSON', 'COBS', 'COBS/R', 'SLIP', 'HDLC', 'Framing', 'Deserialize', 'Hex dump', 'Base64', 'Binary Decoder'],
-  readTime: '10 min read',
+  readTime: '12 min read',
   content: `
 # Binary Payload Decoder
 
-The **Binary Payload Decoder** takes a serialized payload and shows what is inside it as a tree, with the byte offset and length of every item. It needs no schema and no device. Everything runs in your browser; the bytes you paste or open are never uploaded.
+The **Binary Payload Decoder** shows what is inside a serialized payload: a tree of fields with their types, byte offsets and lengths, linked to a hex view. It stands in for a protobuf, CBOR or MessagePack inspector of the kind you would use beside a packet analyser. It needs no schema.
 
-It has three tabs:
+## What you need
 
-| Tab | What it does |
+- A browser. No device, driver or serial connection is used.
+- A payload: pasted text (hex, base64, base64url or base32) or a file of up to 16 MB.
+
+Everything runs in your browser. What you paste or open is never uploaded.
+
+## Inspect a payload
+
+1. Open the tool. The lamp reads **No payload**. Paste text into the box, choose **Open file**, or press one of the **Load example** buttons.
+
+![Empty tool with the paste box and the Load example payload button](/wiki/shots/binary-decoder-start.png)
+
+2. For a first look, choose **Protobuf** under Load example. The tree appears on the left and the bytes on the right. A banner says the data is made up and the lamp reads **SAMPLE**.
+
+![Protobuf example decoded into a field tree beside its hex view](/wiki/shots/binary-decoder-loaded.png)
+
+3. Click a row. Its bytes are highlighted: the key and length bytes in amber, the value in indigo. The **Field inspector** shows the wire type, position, every reading of the number and the raw bytes, with copy buttons.
+
+![A fixed32 field selected, its bytes highlighted and listed in the inspector](/wiki/shots/binary-decoder-select-field.png)
+
+4. Work the other way round: click any byte in the hex view. The deepest field that holds it is selected in the tree.
+
+![Clicking a byte selects the varint field that contains it](/wiki/shots/binary-decoder-click-byte.png)
+
+
+## Change how a protobuf field is read
+
+Protobuf carries no schema, so a length-delimited field can be text, a nested message, packed varints or just bytes.
+
+1. Select the field, then pick another reading in **Read as**. Here the nested message in field 3 is shown as raw bytes. Only readings that the bytes can actually satisfy are offered.
+
+![Field 3 switched from nested message to bytes](/wiki/shots/binary-decoder-read-as.png)
+
+
+## Find a field
+
+1. Type part of a field name, type or value into **Find field or value**. Only matches and the fields that contain them remain, with a match count. Clear the box to see the whole tree again. The two arrow buttons expand or collapse everything.
+
+![Searching for degC leaves the matching string and its parent message](/wiki/shots/binary-decoder-find.png)
+
+
+## Decode a file
+
+1. Press **Open file** and choose the capture. Binary files are used as they are. Leave **Format** on Auto-detect and check the **Guess** scores; click another score to force that format.
+
+![A MessagePack file opened and auto-detected](/wiki/shots/binary-decoder-open-file.png)
+
+
+## Read CBOR, MessagePack and BSON maps
+
+1. Map entries are listed by their key, with the value beside it. Open an entry to reach the key and value as separate items, each with its own offset. Tagged times are shown as dates. For CBOR, **Diagnostic** saves RFC 8949 diagnostic notation.
+
+![CBOR example with map keys as field names and a tagged timestamp opened](/wiki/shots/binary-decoder-cbor.png)
+
+
+## Split a framed stream and decode one frame
+
+1. Paste the stream and set **Framing** to COBS, COBS/R, SLIP or HDLC-style. Every frame is listed with its offset, size on the wire, payload and state. Click a frame to decode it. Offsets in the tree then count from the start of that frame's payload. The **COBS stream** example has three frames.
+
+![Three COBS frames listed, the second one decoded](/wiki/shots/binary-decoder-frames.png)
+
+
+## Turn JSON into CBOR or MessagePack
+
+1. Open **Encode JSON**. Type or paste JSON, or load the example.
+
+![Empty Encode JSON tab](/wiki/shots/binary-decoder-encode-empty.png)
+
+2. Choose the output format. The bytes, hex, base64 and (for CBOR) diagnostic notation update as you type, and are decoded again as a check. The header compares the size with minified JSON. Use **Download .bin**, **Copy hex** or **Decode this**.
+
+![Example JSON encoded as CBOR](/wiki/shots/binary-decoder-encode.png)
+
+
+## Frame a payload
+
+1. Open **Framing**, choose the mode, leave Direction on **Encode payload** and enter the bytes. For COBS and COBS/R you can append the 0x00 delimiter. **Send to Framing** on the Decode tab fills this box with the current payload.
+
+![The COBS/R worked example encoded with a delimiter](/wiki/shots/binary-decoder-framing.png)
+
+2. To go the other way, set Direction to **Split / decode stream**. **Decode payload** on a row sends that frame to the Decode tab.
+
+![A SLIP stream split into two frames](/wiki/shots/binary-decoder-split.png)
+
+
+## Narrow windows
+
+In a narrow window the panes stack and the offset and length columns move into the Field inspector.
+
+
+![The tool at phone width](/wiki/shots/binary-decoder-narrow.png)
+
+
+## Panels and controls
+
+| Panel or control | What it does |
 |---|---|
-| **Decode** | Unwraps text encodings, optionally splits frames, detects or forces the payload format and shows a collapsible tree next to a hex view. |
-| **Encode JSON** | Turns JSON text into CBOR or MessagePack bytes, then decodes the result again as a check. |
-| **Framing** | Encodes a payload with COBS, COBS/R, SLIP or HDLC-style stuffing, or splits a stream into frames and decodes each one. |
+| **Decode / Encode JSON / Framing** | Switch task. Each keeps its own input. |
+| **Open file** | Loads a file into the Decode tab. |
+| **Clear** | Empties the current tab. |
+| **Input** | Text box, **Encoding** (Auto, raw UTF-8, or forced hex, base64, base64url, base32), **Framing** and **Format**. |
+| **Fields** | The tree: field, type, value, offset, length; find, expand all, collapse all. |
+| **Bytes** | Hex and ASCII in 2 KB pages; **Copy hex**, **Send to Framing**. |
+| **Field inspector** | Position, readings, raw bytes, **Read as**, copy value, bytes or payload. |
+| **Export JSON** | Saves the decoded result. |
 
-## Input
-
-- **Text**: hex (spaces, colons, commas and 0x prefixes are ignored), base64, base64url or base32.
-- **File**: open any file up to 16 MB. Its contents are used as raw bytes, unless it is plain ASCII text that looks like base-N text.
-- **Text encoding** selector: Auto (recommended), Raw bytes / UTF-8, or a forced hex, base64, base64url or base32.
-
-Auto only unwraps text that clearly looks like an encoding. Hex with an even number of digits is taken as hex. Base64 is unwrapped when it contains a digit or one of + / = - _. Plain lower-case words such as test stay text. Choose the encoding yourself when Auto guesses wrong. The candidates and their confidence are listed under the input box.
+Auto only unwraps text that clearly looks like an encoding. Hex with an even number of digits is taken as hex. Base64 is unwrapped when it contains a digit or one of + / = - _. Plain lower-case words such as test stay text. The line at the top of the Input panel says what was done.
 
 ## Formats
 
 ### Protobuf (raw, no schema)
 
-The same idea as protoc --decode_raw. Each field shows its number and wire type.
+The same idea as protoc --decode_raw. Each field shows its number and type; the inspector gives the wire type.
 
-- **Varint** shows uint, sint (zigzag decoded) and bool when the value is 0 or 1.
+- **Varint** shows uint, sint (zigzag decoded) and bool when the value is 0 or 1. When the top bit is set it also shows int, the two's complement reading used by negative int32 and int64 fields.
 - **Fixed32** shows uint, int and float. **Fixed64** shows uint, int and double.
-- **Length-delimited** fields are ambiguous. The default follows protoc: printable UTF-8 text first, then a nested message if the bytes parse as one, then packed varints, then raw bytes. Each length-delimited field has a selector that switches it to bytes, string, nested message or packed varints. Protobuf has no schema, so a message-looking parse is only a suggestion.
+- **Length-delimited** fields are ambiguous. The default follows protoc: printable UTF-8 text first, then a nested message if the bytes parse as one, then packed varints, then raw bytes. **Read as** in the Field inspector switches it to bytes, string, nested message or packed varints. Protobuf has no schema, so a message-looking parse is only a suggestion.
 - **Groups** (deprecated wire types 3 and 4) are supported.
 - Field number 0, wire types 6 and 7, truncated varints and lengths that run past their container are reported with the byte offset.
 
@@ -70,7 +162,7 @@ Very short inputs are capped at a low confidence. Pick a format explicitly when 
 
 ## Framing
 
-Framing wraps a payload so that it can travel over a byte stream. Choose a framing in the Decode tab to split the input into frames. Each frame is listed with its offset, its length and any error. Click a frame to decode its payload. The Framing tab does the same work directly.
+Framing wraps a payload so that it can travel over a byte stream. 
 
 | Mode | Encoding | Notes |
 |---|---|---|
@@ -81,19 +173,11 @@ Framing wraps a payload so that it can travel over a byte stream. Choose a frami
 
 Every encoder result is decoded again as a round-trip check.
 
-## Using the tool
-
-1. Open **Decode**. The example protobuf payload is already loaded. Click another example to try the other formats.
-2. Paste hex or base64, or open a file. Check the text encoding line under the input.
-3. Leave the format on Auto and read the ranking, or force the format.
-4. For a framed stream, choose the framing, then click a frame.
-5. Click a node in the tree. Its bytes are highlighted in the hex view, which pages through the payload in 2 KB blocks.
-6. For protobuf, use the selector on a length-delimited field to change its interpretation.
-7. Export JSON, or the CBOR diagnostic notation. Send the payload to the Framing tab to re-frame it.
-
 ## Limits and what it does not do
 
 - It does not know your schema. Field names, enum values and types are not recovered. Protobuf output is a field-number tree.
+- Clicking a byte selects a field only where the format tracks it; container header bytes select the container.
+- The amber header colouring covers protobuf keys and lengths and container headers, not the leading byte of a CBOR or MessagePack scalar.
 - Heuristic choices (text versus nested message, auto-detected format) can be wrong. The tree always shows the interpretation that was used.
 - The tree shows at most 500 children per node. Export JSON for everything.
 - Inputs above 200,000 items are refused for the tree view to keep the page responsive.

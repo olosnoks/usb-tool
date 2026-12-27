@@ -34,6 +34,8 @@ export function formatFromFilename(name = '') {
   return ISM_FORMATS[ext] ? ext : null;
 }
 
+const MIN_CENTER_MHZ = 24;
+
 /**
  * Parse rtl_433's capture naming convention, e.g. `g001_433.92M_250k.cu8`:
  * centre frequency in MHz after an underscore, sample rate in k or M after it.
@@ -41,7 +43,10 @@ export function formatFromFilename(name = '') {
  */
 export function parseRtl433Filename(name = '') {
   const base = String(name).split(/[\\/]/).pop();
-  const fm = /(?:^|[_\-\s])(\d+(?:\.\d+)?)\s*M(?:Hz)?(?=[_\-\s.]|$)/i.exec(base);
+  // Values under 24 MHz are below what an SDR tunes to, so `_2.048M` is a sample rate, not a frequency.
+  const freqRe = /(?:^|[_\-\s])(\d+(?:\.\d+)?)\s*M(?:Hz)?(?=[_\-\s.]|$)/gi;
+  let fm;
+  while ((fm = freqRe.exec(base)) && parseFloat(fm[1]) < MIN_CENTER_MHZ);
   const centerFreqHz = fm ? Math.round(parseFloat(fm[1]) * 1e6) : null;
   let sampleRate = null;
   const rateRe = /(?:^|[_\-\s])(\d+(?:\.\d+)?)\s*([kKmM])(?:S\/s|sps)?(?=[_\-\s.]|$)/g;
@@ -71,8 +76,11 @@ export function demodBuffer(buffer, format, mode = 'ook') {
   let pQ = 0;
   for (let k = 0; k < n; k++) {
     const o = k * stride;
-    const I = fmt.read(dv, o);
-    const Q = fmt.read(dv, o + fmt.bps);
+    let I = fmt.read(dv, o);
+    let Q = fmt.read(dv, o + fmt.bps);
+    // A NaN or Infinity in a float capture would otherwise poison every later smoothed sample.
+    if (!Number.isFinite(I)) I = 0;
+    if (!Number.isFinite(Q)) Q = 0;
     if (mode === 'fsk') {
       out[k] = Math.atan2(Q * pI - I * pQ, I * pI + Q * pQ);
       pI = I;
@@ -106,9 +114,13 @@ export function boxcar(arr, len) {
 const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(p * (sorted.length - 1))))];
 
 /**
- * Adaptive level per chunk: noise floor = 10th percentile, peak = 98th percentile,
+ * Adaptive level per chunk: noise floor = 10th percentile, peak = 99.5th percentile,
  * threshold = floor + sens * (peak - floor). Chunks are ~50 ms so the floor follows
  * slow drift and fading.
+ *
+ * Squelch: a chunk whose peak is not well above its floor holds only noise. A threshold
+ * between the two would turn that noise into thousands of pulses, so such a chunk takes
+ * the threshold of a neighbouring chunk with signal, or else one well above its floor.
  */
 export function adaptiveThresholds(env, sampleRate, sens = 0.5) {
   const chunk = Math.max(2048, Math.round(sampleRate * 0.05));
@@ -116,7 +128,10 @@ export function adaptiveThresholds(env, sampleRate, sens = 0.5) {
   const thr = new Float32Array(count);
   const floor = new Float32Array(count);
   const peak = new Float32Array(count);
-  const sampleN = 1024;
+  const active = new Uint8Array(count);
+  // Unsmoothed noise (very low sample rates) has a much longer tail than smoothed noise.
+  const ratio = sampleRate * 0.00002 >= 3.5 ? 4 : 10;
+  const sampleN = 8192;
   for (let c = 0; c < count; c++) {
     const from = c * chunk;
     const to = Math.min(env.length, from + chunk);
@@ -124,11 +139,37 @@ export function adaptiveThresholds(env, sampleRate, sens = 0.5) {
     const vals = [];
     for (let i = from; i < to; i += stride) vals.push(env[i]);
     vals.sort((a, b) => a - b);
-    floor[c] = percentile(vals, 0.1);
-    peak[c] = percentile(vals, 0.98);
-    thr[c] = floor[c] + sens * (peak[c] - floor[c]);
+    floor[c] = percentile(vals, 0.1) || 0;
+    peak[c] = percentile(vals, 0.995) || 0;
+    active[c] = peak[c] > ratio * Math.max(floor[c], 0.002) ? 1 : 0;
+    thr[c] = active[c] ? floor[c] + sens * (peak[c] - floor[c]) : ratio * Math.max(floor[c], 0.002);
   }
-  return { chunk, thr, floor, peak };
+  for (let c = 0; c < count; c++) {
+    if (active[c]) continue;
+    const n = active[c - 1] ? c - 1 : active[c + 1] ? c + 1 : -1;
+    if (n >= 0) thr[c] = thr[n];
+  }
+  return { chunk, thr, floor, peak, active };
+}
+
+/**
+ * FSK levels: the discriminator is only meaningful while there is a carrier, so samples
+ * below the amplitude threshold are OFF. The slicing frequency is the midpoint of the two
+ * tones seen during the signal, which tolerates a tuning offset.
+ */
+export function binarizeFsk(disc, amp, levels) {
+  const gate = binarize(amp, 'ook', levels);
+  const stride = Math.max(1, Math.floor(disc.length / 200000));
+  const vals = [];
+  for (let i = 0; i < disc.length; i += stride) if (gate[i]) vals.push(disc[i]);
+  vals.sort((a, b) => a - b);
+  const mid = vals.length ? (percentile(vals, 0.05) + percentile(vals, 0.95)) / 2 : 0;
+  const bin = new Uint8Array(disc.length);
+  for (let i = 0; i < disc.length; i++) bin[i] = gate[i] && disc[i] > mid ? 1 : 0;
+  // For drawing: the discriminator of bare noise is full-scale hash, so show the slicing level there.
+  const shown = new Float32Array(disc.length);
+  for (let i = 0; i < disc.length; i++) shown[i] = gate[i] ? disc[i] : mid;
+  return { bin, mid, shown };
 }
 
 /**
@@ -387,6 +428,117 @@ const deviceCfg = (dev) => ({
   resetUs: dev.resetUs,
 });
 
+const rowSummary = (r) => ({ startUs: r.startUs, bits: r.bits.length, hex: bitsToHex(r.bits), bin: Array.from(r.bits).join('') });
+
+/** Manchester slicing yields one row per alignment; show only the longest for each packet. */
+function longestPerPacket(rows) {
+  const best = new Map();
+  for (const r of rows) {
+    const prev = best.get(r.startUs);
+    if (!prev || r.bits.length > prev.bits.length) best.set(r.startUs, r);
+  }
+  return [...best.values()];
+}
+
+/** Recording levels in dB relative to full scale (null when there is nothing to measure). */
+function levelStats(levels) {
+  const db = (v) => (v > 0 ? 20 * Math.log10(v) : null);
+  const floors = Array.from(levels.floor).sort((a, b) => a - b);
+  let peak = 0;
+  for (const p of levels.peak) if (p > peak) peak = p;
+  const noiseDb = db(percentile(floors, 0.5));
+  const peakDb = db(peak);
+  return { noiseDb, peakDb, snrDb: noiseDb === null || peakDb === null ? null : peakDb - noiseDb };
+}
+
+/** Share of I/Q components at full scale: a sign that the recording gain was too high. */
+export function clippedShare(buffer, format) {
+  const fmt = ISM_FORMATS[format];
+  const dv = new DataView(buffer);
+  const n = Math.floor(buffer.byteLength / fmt.bps);
+  const stride = Math.max(1, Math.floor(n / 500000)) | 1; // odd, so both I and Q are seen
+  let hit = 0;
+  let seen = 0;
+  for (let k = 0; k < n; k += stride) {
+    seen++;
+    if (Math.abs(fmt.read(dv, k * fmt.bps)) >= 0.992) hit++;
+  }
+  return seen ? hit / seen : 0;
+}
+
+/** Group pulses into bursts (transmissions): a gap longer than `gapUs` ends one. */
+export function splitBursts(segs, gapUs = 8000) {
+  const bursts = [];
+  let cur = [];
+  const push = () => {
+    if (!cur.length) return;
+    const first = cur[0];
+    const last = cur[cur.length - 1];
+    bursts.push({
+      n: bursts.length + 1,
+      startUs: first.startUs,
+      endUs: last.startUs + last.markUs,
+      pulses: cur.length,
+      segs: cur,
+    });
+    cur = [];
+  };
+  for (const s of segs) {
+    cur.push(s);
+    if (s.gapUs > gapUs) push();
+  }
+  push();
+  return bursts;
+}
+
+/** Pulse analyzer and bit rows for one burst. The silence after the burst is not part of its timing. */
+export function analyzeBurst(burst, mode = 'ook') {
+  const segs = burst.segs.map((s, i) => (i === burst.segs.length - 1 ? { ...s, gapUs: 0 } : s));
+  const analysis = analyzeSegments(segs, mode);
+  const g = analysis.guess;
+  const rows = g.modulation === 'unknown' ? [] : longestPerPacket(sliceRows(burst.segs, {
+    modulation: g.modulation === 'fsk-pcm' ? 'nrz' : g.modulation,
+    thresholdUs: g.thresholdUs,
+    halfBitUs: g.halfBitUs,
+    resetUs: g.resetUs || 3000,
+  })).map(rowSummary);
+  return { analysis, rows };
+}
+
+/** Device decoders whose messages are sensor readings (the CSV export covers only these). */
+export const SENSOR_DECODERS = ['acurite-txr', 'ambient-f007th', 'fineoffset-wh2', 'nexus-temp', 'prologue'];
+
+/** The decoded fields a message table shows in columns. */
+export function readingOf(decode) {
+  const f = Object.fromEntries(decode.fields.map((x) => [x.k, x.v]));
+  const num = (v) => {
+    const m = /^(-?\d+(?:\.\d+)?)/.exec(String(v ?? ''));
+    return m ? Number(m[1]) : null;
+  };
+  return {
+    id: f.ID ?? null,
+    channel: f.Channel ?? f['Channel bits (CC)'] ?? null,
+    battery: f.Battery ?? null,
+    tempC: num(f.Temperature),
+    humidity: num(f.Humidity),
+  };
+}
+
+/** One CSV line per received sensor message. */
+export function readingsCsv(decodes) {
+  const lines = ['time_ms,protocol,id,channel,battery,temperature_c,humidity_pct,checks'];
+  const all = decodes
+    .filter((d) => SENSOR_DECODERS.includes(d.deviceId))
+    .flatMap((d) => (d.times || [d.startUs]).map((t) => ({ t, d })))
+    .sort((a, b) => a.t - b.t);
+  for (const { t, d } of all) {
+    const r = readingOf(d);
+    lines.push([(t / 1000).toFixed(2), `"${d.deviceName}"`, r.id, r.channel, r.battery, r.tempC, r.humidity, d.ok ? 'pass' : 'fail']
+      .map((v) => (v === null || v === undefined ? '' : v)).join(','));
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 /**
  * Full analysis of one IQ recording.
  * opts: { format, sampleRate, mode: 'ook' | 'fsk', sens (0..1), minPulseUs }
@@ -398,11 +550,13 @@ export function analyzeIqBuffer(buffer, opts) {
   if (buffer.byteLength > ISM_MAX_BYTES) {
     throw new Error(`File is ${(buffer.byteLength / 1048576).toFixed(1)} MiB; the limit is ${ISM_MAX_BYTES / 1048576} MiB. Trim the capture or lower the sample rate.`);
   }
-  const raw = demodBuffer(buffer, format, mode);
-  const smoothLen = Math.max(1, sampleRate * 0.00002); // 20 us boxcar
-  const data = mode === 'fsk' ? boxcar(raw, Math.max(1, sampleRate * 0.00001)) : boxcar(raw, smoothLen);
-  const levels = mode === 'fsk' ? null : adaptiveThresholds(data, sampleRate, sens);
-  const bin = binarize(data, mode, levels || { thr: [0], floor: [0], peak: [0], chunk: data.length });
+  if (buffer.byteLength < ISM_FORMATS[format].bps * 2) throw new Error('The file holds no complete I/Q sample.');
+  const amp = boxcar(demodBuffer(buffer, format, 'ook'), Math.max(1, sampleRate * 0.00002)); // 20 us boxcar
+  const ampLevels = adaptiveThresholds(amp, sampleRate, sens);
+  const data = mode === 'fsk' ? boxcar(demodBuffer(buffer, format, 'fsk'), Math.max(1, sampleRate * 0.00001)) : amp;
+  const fsk = mode === 'fsk' ? binarizeFsk(data, amp, ampLevels) : null;
+  const levels = fsk ? null : ampLevels;
+  const bin = fsk ? fsk.bin : binarize(data, mode, levels);
   const minSamples = Math.max(1, Math.round((minPulseUs * sampleRate) / 1e6));
   const runs = despikeRuns(runsFromLevels(bin), minSamples);
   const segsAll = segmentsFromRuns(runs, sampleRate);
@@ -440,13 +594,14 @@ export function analyzeIqBuffer(buffer, opts) {
       }
     }
   }
-  // Collapse repeats of the same decoded message (rtl_433 style "repeats").
+  // Collapse repeats of the same decoded message (rtl_433 style "repeats"). The same packet
+  // sliced at two Manchester alignments is one transmission, not two.
   const byKey = new Map();
   for (const d of decodes) {
     const key = `${d.deviceId}|${d.fieldsKey}`;
     const prev = byKey.get(key);
-    if (prev) prev.repeats++;
-    else byKey.set(key, { ...d, repeats: 1 });
+    if (!prev) byKey.set(key, { ...d, repeats: 1, times: [d.startUs] });
+    else if (!prev.times.includes(d.startUs)) { prev.repeats++; prev.times.push(d.startUs); }
   }
   const dedup = [...byKey.values()].sort((a, b) => a.startUs - b.startUs);
 
@@ -454,8 +609,14 @@ export function analyzeIqBuffer(buffer, opts) {
     format,
     sampleRate,
     mode,
-    samples: raw.length,
-    durationS: raw.length / sampleRate,
+    samples: amp.length,
+    durationS: amp.length / sampleRate,
+    minPulseUs,
+    amp,
+    levels: levelStats(ampLevels),
+    clipped: clippedShare(buffer, format),
+    discMid: fsk ? fsk.mid : null,
+    discShown: fsk ? fsk.shown : null,
     sens,
     envelope: data,
     thresholds: levels,
@@ -465,8 +626,8 @@ export function analyzeIqBuffer(buffer, opts) {
     truncated,
     segments: segs,
     analysis,
-    analyzerRows: analyzerRows.slice(0, 60).map((r) => ({ startUs: r.startUs, bits: r.bits.length, hex: bitsToHex(r.bits) })),
-    analyzerRowCount: analyzerRows.length,
+    analyzerRows: longestPerPacket(analyzerRows).slice(0, 60).map(rowSummary),
+    analyzerRowCount: longestPerPacket(analyzerRows).length,
     decodes: dedup,
   };
 }

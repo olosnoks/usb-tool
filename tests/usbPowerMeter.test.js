@@ -11,7 +11,17 @@ import {
   samplesToCsv,
   RUIDENG_FRAME_LEN,
   RUIDENG_MODELS,
+  sessionAverage,
+  breakIntegration,
+  windowStats,
+  lowerBound,
+  bucketSeries,
+  formatElapsed,
+  guessChargingProtocol,
+  scanAlarms,
 } from '../src/utils/usbPowerMeter';
+import { RuiDengPoller, watchUnplug } from '../src/utils/usbPowerMeter/driver';
+import { SerialLink, FakeSerialPort } from '../src/utils/serialLink';
 
 // Build a RuiDeng 130-byte dump from the documented layout (big-endian).
 function ruiDengDump(f = {}) {
@@ -258,5 +268,126 @@ describe('CSV export', () => {
     expect(lines[0]).toBe('time_iso,elapsed_s,source,volts,amps,watts,temp_c,d_plus_v,d_minus_v,device_mah,device_mwh,computed_mah,computed_mwh');
     expect(lines[1]).toBe('2026-01-01T00:00:00.000Z,0.000,fnirsi,5.1000,1.20000,6.1200,31.5,2.70,2.60,,,0.0000,0.0000');
     expect(lines[2]).toMatch(/^2026-01-01T00:00:01\.000Z,1\.000,ruideng,5\.1000,1\.20000,6\.1200,31\.0,2\.70,2\.60,12\.500,64\.250,/);
+  });
+});
+
+describe('FNIRSI timestamps when reports arrive in bunches', () => {
+  const four = Array.from({ length: 4 }, () => ({ volts: 5, amps: 1, watts: 5, tempC: 30 }));
+
+  it('never runs backwards, so no interval is integrated twice', () => {
+    const stats = createSessionStats();
+    let prev = null;
+    const times = [];
+    // Three packets delivered 1 ms apart: they really cover 120 ms of sampling.
+    for (const now of [1000, 1001, 1002]) {
+      const rows = fnirsiSamples(four, now, prev);
+      prev = rows[rows.length - 1].tMs;
+      rows.forEach((r) => { times.push(r.tMs); addSessionSample(stats, r); });
+    }
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    expect(times[times.length - 1] - times[0]).toBe(110);
+    expect(stats.mAh).toBeCloseTo(0.11 / 3.6, 9);
+  });
+});
+
+describe('statistics, windows and charging guess', () => {
+  const rows = [0, 1, 2, 3].map((i) => ({ tMs: i * 1000, volts: 5 + i, amps: i, watts: i * 2, tempC: 30 }));
+
+  it('averages the session and a window', () => {
+    const s = createSessionStats();
+    rows.forEach((r) => addSessionSample(s, r));
+    expect(sessionAverage(s, 'volts')).toBeCloseTo(6.5);
+    expect(windowStats(rows, lowerBound(rows, 2000)).amps).toEqual({ min: 2, max: 3, avg: 2.5 });
+    expect(windowStats([]).volts).toEqual({});
+  });
+
+  it('keeps the spike when downsampling', () => {
+    const many = Array.from({ length: 10000 }, (_, i) => ({ tMs: i, amps: i === 5000 ? 9 : 1 }));
+    const b = bucketSeries(many, 'amps', 0, many.length, 0, 9999, 100);
+    expect(b).toHaveLength(100);
+    expect(Math.max(...b.map((p) => p.max))).toBe(9);
+  });
+
+  it('adds no charge across a reconnect', () => {
+    const s = createSessionStats();
+    addSessionSample(s, { tMs: 0, amps: 1, watts: 5 });
+    breakIntegration(s);
+    addSessionSample(s, { tMs: 3000, amps: 1, watts: 5 });
+    expect(s.mAh).toBe(0);
+  });
+
+  it('formats elapsed time', () => {
+    expect(formatElapsed(249000)).toBe('04:09');
+    expect(formatElapsed(3723000)).toBe('1:02:03');
+    expect(formatElapsed(NaN)).toBe('00:00');
+  });
+
+  it('reads common D+/D- signatures and admits it does not know others', () => {
+    const g = (volts, dPlus, dMinus) => guessChargingProtocol({ volts, dPlus, dMinus });
+    expect(g(9, 3.3, 0.6)).toBe('QC 2.0 9 V levels');
+    expect(g(12, 0.6, 0.6)).toBe('QC 2.0 12 V levels');
+    expect(g(5, 2.7, 2.7)).toBe('Apple 2.4 A divider');
+    expect(g(5, 2.0, 2.7)).toBe('Apple 1 A divider');
+    expect(g(9, 0, 0)).toMatch(/often USB PD/);
+    expect(g(5, 1.7, 0.4)).toBe('Unrecognised levels');
+    expect(guessChargingProtocol({ volts: 5 })).toBeNull();
+  });
+});
+
+describe('threshold alarms', () => {
+  const rows = [1, 2.2, 2.5, 1, 2.1].map((amps, i) => ({ tMs: i * 1000, volts: 5, amps, watts: 5 * amps, tempC: 30 }));
+
+  it('records one event per excursion with the worst value', () => {
+    const s = scanAlarms(rows, { overA: '2', overV: '' });
+    expect(s.events).toHaveLength(2);
+    expect(s.events[0]).toMatchObject({ rule: 'overA', startMs: 1000, endMs: 3000, worst: 2.5 });
+    expect(s.events[1].endMs).toBeNull();
+    expect(Object.keys(s.active)).toEqual(['overA']);
+  });
+
+  it('supports under-voltage and ignores blank limits', () => {
+    expect(scanAlarms(rows, { underV: '4.75' }).events).toHaveLength(0);
+    expect(scanAlarms(rows, { underV: 5.5 }).events).toHaveLength(1);
+    expect(scanAlarms(rows, {}).events).toHaveLength(0);
+  });
+});
+
+describe('driver: stray bytes, lost port and unplug', () => {
+  const nextTick = () => new Promise((r) => setTimeout(r, 0));
+
+  it('resyncs past a stray byte in front of a RuiDeng dump', async () => {
+    const port = new FakeSerialPort((_, p) => p.feed([0xff, ...ruiDengDump({ voltRaw: 5000 })]));
+    const link = new SerialLink(port);
+    await link.open({ baudRate: 9600 });
+    const volts = await new Promise((resolve, reject) => {
+      const poller = new RuiDengPoller(link, { pollMs: 5, onError: reject, onDump: (d) => { poller.stop(); resolve(d.volts); } });
+      poller.start();
+    });
+    expect(volts).toBeCloseTo(5);
+    await link.close();
+  });
+
+  it('stops polling and reports a port that has gone', async () => {
+    let writes = 0;
+    const link = { port: { readable: null }, drain: async () => {}, write: async () => { writes++; throw new Error('gone'); } };
+    let lost = 0;
+    const poller = new RuiDengPoller(link, { pollMs: 1, onLost: () => lost++ });
+    poller.start();
+    await poller.loop;
+    await nextTick();
+    expect([lost, writes, poller.running]).toEqual([1, 1, false]);
+  });
+
+  it('only reacts to the unplug of its own device', () => {
+    const api = new EventTarget();
+    const mine = {};
+    let lost = 0;
+    const stop = watchUnplug(api, mine, () => lost++);
+    const fire = (device) => api.dispatchEvent(Object.assign(new Event('disconnect'), { device }));
+    fire({});
+    fire(mine);
+    stop();
+    fire(mine);
+    expect(lost).toBe(1);
   });
 });
